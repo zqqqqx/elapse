@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/brand/banner.svg" alt="Cutline – the open video editor for creators" width="100%">
+  <img src="docs/brand/banner.svg" alt="Elapse – the open video editor for creators" width="100%">
 </p>
 
 <p align="center">
@@ -8,26 +8,30 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zqqqqx/cutline/releases/latest"><img src="https://img.shields.io/github/v/release/zqqqqx/cutline?label=download&color=F4F4F6&labelColor=17171A" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS%20preview-F4F4F6?labelColor=17171A" alt="Windows, Linux and macOS (preview)">
-  <img src="https://img.shields.io/badge/price-free-F4F4F6?labelColor=17171A" alt="Free">
-  <img src="https://img.shields.io/badge/license-MPL--2.0-F4F4F6?labelColor=17171A" alt="MPL-2.0">
+  <sub>Formerly <b>Cutline</b>. Same app, new name: existing installations update on their own, and your projects, settings and downloads move along.</sub>
 </p>
 
 <p align="center">
-  <a href="https://github.com/zqqqqx/cutline/releases/latest/download/cutline-windows-x64-setup.exe"><b>Download for Windows</b></a> ·
-  <a href="https://github.com/zqqqqx/cutline/releases/latest/download/cutline-linux-x64.zip"><b>Download for Linux</b></a> ·
-  <a href="https://github.com/zqqqqx/cutline/releases/latest/download/Cutline-macos-arm64-app.zip"><b>macOS (preview)</b></a> ·
-  <a href="https://github.com/zqqqqx/cutline/wiki"><b>Guide</b></a> ·
+  <a href="https://github.com/zqqqqx/elapse/releases/latest"><img src="https://img.shields.io/github/v/release/zqqqqx/elapse?label=download&color=FF6B4A&labelColor=111113" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS%20preview-F4F4F6?labelColor=111113" alt="Windows, Linux and macOS (preview)">
+  <img src="https://img.shields.io/badge/price-free-F4F4F6?labelColor=111113" alt="Free">
+  <img src="https://img.shields.io/badge/license-MPL--2.0-F4F4F6?labelColor=111113" alt="MPL-2.0">
+</p>
+
+<p align="center">
+  <a href="https://github.com/zqqqqx/elapse/releases/latest/download/elapse-windows-x64-setup.exe"><b>Download for Windows</b></a> ·
+  <a href="https://github.com/zqqqqx/elapse/releases/latest/download/elapse-linux-x64.zip"><b>Download for Linux</b></a> ·
+  <a href="https://github.com/zqqqqx/elapse/releases/latest/download/Elapse-macos-arm64-app.zip"><b>macOS (preview)</b></a> ·
+  <a href="https://github.com/zqqqqx/elapse/wiki"><b>Guide</b></a> ·
   <a href="CHANGELOG.md">What's new</a> ·
   <a href="docs/ROADMAP.md">Roadmap</a>
 </p>
 
 <p align="center">
-  <img src="docs/images/editor.jpg" alt="The Cutline editor: media on the left, the player in the middle, clip settings on the right and the timeline below" width="100%">
+  <img src="docs/images/editor.jpg" alt="The Elapse editor: media on the left, the player in the middle, clip settings on the right and the timeline below" width="100%">
 </p>
 
-## Why Cutline
+## Why Elapse
 
 <table>
   <tr>
@@ -48,11 +52,11 @@
 
 ## Start in three steps
 
-1. **Install.** Windows: run the [installer](https://github.com/zqqqqx/cutline/releases/latest/download/cutline-windows-x64-setup.exe) – it needs no admin rights and brings everything along. Linux: unpack the [zip](https://github.com/zqqqqx/cutline/releases/latest/download/cutline-linux-x64.zip) and run `./cutline` – FFmpeg is included as well.
+1. **Install.** Windows: run the [installer](https://github.com/zqqqqx/elapse/releases/latest/download/elapse-windows-x64-setup.exe) – it needs no admin rights and brings everything along. Linux: unpack the [zip](https://github.com/zqqqqx/elapse/releases/latest/download/elapse-linux-x64.zip) and run `./cutline` – FFmpeg is included as well.
 2. **Drag your files in.** Drop videos, images and audio from the file explorer straight onto the timeline.
 3. **Cut and export.** Split with <kbd>Ctrl</kbd>+<kbd>B</kbd>, delete with <kbd>Del</kbd>, then pick a platform in the export window.
 
-The [guide](https://github.com/zqqqqx/cutline/wiki) walks you through your first video and explains every part of the editor.
+The [guide](https://github.com/zqqqqx/elapse/wiki) walks you through your first video and explains every part of the editor.
 
 ## One click for the tedious parts
 
@@ -90,11 +94,11 @@ voice enhancement, loudness for streaming platforms and voiceover recording.
 <img src="docs/images/export.jpg" alt="The export window with platform, resolution, codec, quality and frame rate" width="70%">
 
 Presets for YouTube (1080p, 1440p, 4K), Shorts/TikTok/Reels, Instagram and Twitch, with transparent video and
-audio-only export. Cutline warns you when the project's aspect ratio does not match the platform.
+audio-only export. Elapse warns you when the project's aspect ratio does not match the platform.
 
 ## Plugins
 
-Integrations ship with Cutline but stay **off** until you turn them on. Keys and sign-ins stay on your computer.
+Integrations ship with Elapse but stay **off** until you turn them on. Keys and sign-ins stay on your computer.
 
 | Plugin | What it adds |
 |---|---|
@@ -103,7 +107,7 @@ Integrations ship with Cutline but stay **off** until you turn them on. Keys and
 | Pexels | Free stock videos and photos in the Media tab (free key) |
 | Story tools | Characters with name, color and portrait; dialogue boxes and name tags in one click |
 
-## Everything Cutline can do
+## Everything Elapse can do
 
 <details>
 <summary><b>Full feature list</b></summary>
@@ -121,14 +125,14 @@ Integrations ship with Cutline but stay **off** until you turn them on. Keys and
 | **Local AI** | Auto captions with NVIDIA Parakeet TDT 0.6B v3 (25 European languages, word timing), with Whisper as the fallback · background removal without a green screen (RobustVideoMatting), with blurred or colored background and person outline · chroma key with eyedropper · stabilization · object tracking · auto reframe for 9:16 · scene detection · beat detection |
 | **Export** | MP4, MOV, MKV, WebM, GIF · audio-only WAV, MP3, M4A, FLAC · H.264, HEVC, AV1, VP9, ProRes · hardware encoding with NVIDIA, Intel and AMD encoders or the encoder built into Windows · up to 4K · export queue for several versions in a row · split into numbered parts · target file size · another aspect ratio (9:16, 1:1, 4:5) with fill or fit · transparent video (ProRes 4444, VP9 with alpha) · SRT side file |
 | **Projects** | Project overview with search, duplicate and trash · project templates · autosave and automatic backups with restore · relink missing media · archive a project with its files · guided import of projects from other editors |
-| **App** | Skippable introduction and a guided tour · command search (Ctrl+K) for every command · Brand Kit for your colors, fonts and logo · customizable shortcuts (Cutline, Premiere-like, Resolve-like) · English and German interface · themes, accent color and adjustable interface size · built-in updater with "What's new" · log export for troubleshooting, without project names, file paths or keys |
+| **App** | Skippable introduction and a guided tour · command search (Ctrl+K) for every command · Brand Kit for your colors, fonts and logo · customizable shortcuts (Elapse, Premiere-like, Resolve-like) · English and German interface · themes, accent color and adjustable interface size · built-in updater with "What's new" · log export for troubleshooting, without project names, file paths or keys |
 
 </details>
 
 ## Help and feedback
 
-- **Guide:** the [wiki](https://github.com/zqqqqx/cutline/wiki) covers installation, a first video, every area of the editor, shortcuts and troubleshooting.
-- **Something does not work:** open an [issue](https://github.com/zqqqqx/cutline/issues/new/choose) and attach the log from **Settings → About Cutline → Export log**. It contains no project names, file paths or keys.
+- **Guide:** the [wiki](https://github.com/zqqqqx/elapse/wiki) covers installation, a first video, every area of the editor, shortcuts and troubleshooting.
+- **Something does not work:** open an [issue](https://github.com/zqqqqx/elapse/issues/new/choose) and attach the log from **Settings → About Elapse → Export log**. It contains no project names, file paths or keys.
 - **An idea:** feature requests are welcome as issues too. The [roadmap](docs/ROADMAP.md) shows what is planned.
 
 ## System requirements
@@ -136,23 +140,25 @@ Integrations ship with Cutline but stay **off** until you turn them on. Keys and
 | | |
 |---|---|
 | **Windows** | 64-bit Windows. FFmpeg and everything else is included. |
-| **macOS (preview)** | macOS 11 or newer on Apple Silicon (M1 and later). Unzip, move `Cutline.app` to Applications and start it. The app is not signed: on the first start macOS blocks it; open **System Settings → Privacy & Security** and click **Open Anyway**. Not yet tested on a real Mac. FFmpeg is included. |
-| **Linux** | x86-64. FFmpeg is included in the `ffmpeg/` folder. If you remove that folder, Cutline uses the FFmpeg on your system instead, which must be 7 or newer. The included FFmpeg has no Whisper filter, so captions use Parakeet; the Whisper fallback needs a system FFmpeg 8 built with it; the FFmpeg of Debian 13 works, Ubuntu 24.04 and older are too old, and Cutline says so at startup. |
+| **macOS (preview)** | macOS 11 or newer on Apple Silicon (M1 and later). Unzip, move `Elapse.app` to Applications and start it. The app is not signed: on the first start macOS blocks it; open **System Settings → Privacy & Security** and click **Open Anyway**. Not yet tested on a real Mac. FFmpeg is included. |
+| **Linux** | x86-64. FFmpeg is included in the `ffmpeg/` folder. If you remove that folder, Elapse uses the FFmpeg on your system instead, which must be 7 or newer. The included FFmpeg has no Whisper filter, so captions use Parakeet; the Whisper fallback needs a system FFmpeg 8 built with it; the FFmpeg of Debian 13 works, Ubuntu 24.04 and older are too old, and Elapse says so at startup. |
 | **Graphics** | A graphics card helps with the preview, shader transitions and export, but is not required. |
 | **AI models** | Not bundled. Download the ones you need under **Settings → Models (local AI)**. |
 
 ## For developers
 
-Cutline is written in Rust and open source under the MPL-2.0. Building, testing and the rules for changes are in
+Elapse is written in Rust and open source under the MPL-2.0. Building, testing and the rules for changes are in
 [CONTRIBUTING.md](CONTRIBUTING.md), the structure of the code in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
-Cutline can also be controlled by other programs over MCP – see
-[Automation (MCP)](https://github.com/zqqqqx/cutline/wiki/Automation-MCP).
+Elapse can also be controlled by other programs over MCP – see
+[Automation (MCP)](https://github.com/zqqqqx/elapse/wiki/Automation-MCP).
 
 ## License
 
-Cutline is licensed under the [Mozilla Public License 2.0](LICENSE). FFmpeg, ONNX Runtime and the AI models are
+Elapse is licensed under the [Mozilla Public License 2.0](LICENSE). FFmpeg, ONNX Runtime and the AI models are
 separate programs and files under their own licenses; bundled content is listed in [THIRD_PARTY.md](THIRD_PARTY.md).
 
 ---
 
 <sub>Footage in the screenshots: "Sunset timelapse on the beach in Libreville, Gabon" and "Ocean surface waves 06" from Wikimedia Commons, both CC0. Brand assets and guidelines: [`docs/BRAND.md`](docs/BRAND.md).</sub>
+
+<sub>Built with the help of AI.</sub>
