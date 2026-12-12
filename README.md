@@ -2,110 +2,99 @@
   <img src="docs/brand/banner.svg" alt="Elapse – the open video editor for creators" width="100%">
 </p>
 
+<h3 align="center">Edit videos for YouTube, Shorts and TikTok.<br>Free, on your own computer, without an account.</h3>
+
 <p align="center">
-  <b>The open video editor for creators.</b><br>
-  Easy to use, fast, and entirely on your machine.
+  Elapse is the open video editor for creators: easy to use, fast, and entirely on your machine.
 </p>
 
 <p align="center">
-  <sub>Formerly <b>Cutline</b>. Same app, new name: existing installations update on their own, and your projects, settings and downloads move along.</sub>
+  <a href="https://github.com/zqqqqx/elapse/releases/latest/download/elapse-windows-x64-setup.exe"><img src="docs/brand/button-windows.svg" alt="Download for Windows" height="56"></a>
+</p>
+<p align="center">
+  <a href="https://github.com/zqqqqx/elapse/releases/latest/download/elapse-linux-x64.zip"><img src="docs/brand/button-linux.svg" alt="Download for Linux" height="44"></a>
+  <a href="https://github.com/zqqqqx/elapse/releases/latest/download/Elapse-macos-arm64-app.zip"><img src="docs/brand/button-macos.svg" alt="Download for macOS (preview)" height="44"></a>
+  <a href="https://github.com/zqqqqx/elapse/wiki"><img src="docs/brand/button-guide.svg" alt="Guide" height="44"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/zqqqqx/elapse/releases/latest"><img src="https://img.shields.io/github/v/release/zqqqqx/elapse?label=download&color=FF6B4A&labelColor=111113" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS%20preview-F4F4F6?labelColor=111113" alt="Windows, Linux and macOS (preview)">
-  <img src="https://img.shields.io/badge/price-free-F4F4F6?labelColor=111113" alt="Free">
-  <img src="https://img.shields.io/badge/license-MPL--2.0-F4F4F6?labelColor=111113" alt="MPL-2.0">
+  <sub>No account · No subscription · No watermark · Local AI, nothing is uploaded · Open source (MPL-2.0)</sub>
 </p>
 
-<p align="center">
-  <a href="https://github.com/zqqqqx/elapse/releases/latest/download/elapse-windows-x64-setup.exe"><b>Download for Windows</b></a> ·
-  <a href="https://github.com/zqqqqx/elapse/releases/latest/download/elapse-linux-x64.zip"><b>Download for Linux</b></a> ·
-  <a href="https://github.com/zqqqqx/elapse/releases/latest/download/Elapse-macos-arm64-app.zip"><b>macOS (preview)</b></a> ·
-  <a href="https://github.com/zqqqqx/elapse/wiki"><b>Guide</b></a> ·
-  <a href="CHANGELOG.md">What's new</a> ·
-  <a href="docs/ROADMAP.md">Roadmap</a>
-</p>
-
+<!-- Screenshot: replace with the current Elapse interface -->
 <p align="center">
   <img src="docs/images/editor.jpg" alt="The Elapse editor: media on the left, the player in the middle, clip settings on the right and the timeline below" width="100%">
 </p>
 
-## Why Elapse
+<p align="center">
+  <a href="https://github.com/zqqqqx/elapse/releases/latest"><img src="https://img.shields.io/github/v/release/zqqqqx/elapse?label=latest&color=FF6B4A&labelColor=19191C" alt="Latest release"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/what's_new-changelog-ECECEE?labelColor=19191C" alt="What's new"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MPL--2.0-ECECEE?labelColor=19191C" alt="MPL-2.0"></a>
+</p>
+
+> **Formerly Cutline.** Same app, new name. Installed Cutline updates to Elapse on its own, and your projects,
+> settings and downloads move along. [What changes for you](https://github.com/zqqqqx/elapse/wiki/From-Cutline-to-Elapse)
+
+## Made for creators
 
 <table>
   <tr>
-    <td width="33%" valign="top">
-      <h3>Simple</h3>
-      A familiar layout: drag your footage in, cut, export. Every function is unlocked from the first start. Presets for YouTube, Shorts, TikTok, Reels and Twitch.
-    </td>
-    <td width="33%" valign="top">
-      <h3>Fast</h3>
-      Playback starts right away, also with large recordings: proxies are usable seconds after the import. Hardware encoders make exports quick.
-    </td>
-    <td width="33%" valign="top">
-      <h3>Open</h3>
-      No account, no subscription, no watermark, no ads. Local AI for captions, cut-outs and noise removal – nothing is uploaded; no generative AI.
-    </td>
+    <td width="25%" valign="top"><b>YouTube</b><br>Long videos with chapters from your markers, captions and 4K export.</td>
+    <td width="25%" valign="top"><b>Shorts, TikTok, Reels</b><br>Vertical layout with the facecam on top, word-by-word captions, one click per platform.</td>
+    <td width="25%" valign="top"><b>Streams</b><br>The loud moments of a long recording become markers, ready to cut into clips.</td>
+    <td width="25%" valign="top"><b>Podcasts</b><br>Sync several recordings by their audio and switch between speakers while it plays.</td>
   </tr>
 </table>
 
-## Start in three steps
+## Cut a video in an afternoon, not an evening
 
-1. **Install.** Windows: run the [installer](https://github.com/zqqqqx/elapse/releases/latest/download/elapse-windows-x64-setup.exe) – it needs no admin rights and brings everything along. Linux: unpack the [zip](https://github.com/zqqqqx/elapse/releases/latest/download/elapse-linux-x64.zip) and run `./cutline` – FFmpeg is included as well.
-2. **Drag your files in.** Drop videos, images and audio from the file explorer straight onto the timeline.
-3. **Cut and export.** Split with <kbd>Ctrl</kbd>+<kbd>B</kbd>, delete with <kbd>Del</kbd>, then pick a platform in the export window.
-
-The [guide](https://github.com/zqqqqx/elapse/wiki) walks you through your first video and explains every part of the editor.
-
-## One click for the tedious parts
-
+<!-- Screenshot: replace with the current Quick Actions menu -->
 <img src="docs/images/tools.jpg" alt="The Quick Actions menu: remove pauses, remove filler words, lower music under speech, find highlights, sync recordings, multicam, punch-in, vertical layout, thumbnail and recap" width="100%">
 
-The **Quick Actions** menu in the timeline does the work that usually eats an evening: remove pauses from talking
-parts, cut filler words, lower music under speech, turn the loud moments of a long recording into markers, sync
-several recordings by their audio and cut between them live, switch to a 9:16 layout with the facecam on top, or
-save the current frame as a thumbnail.
+The **Quick Actions** do the tedious parts in one click: remove pauses from talking parts, cut filler words, lower
+the music under speech, find the highlights of a long recording, and switch to a 9:16 layout with the facecam on top.
 
 ## Captions without uploading anything
 
+<!-- Screenshot: replace with the current Captions tab -->
 <img src="docs/images/captions.jpg" alt="The Captions tab with automatic captions and caption styles" width="100%">
 
-Automatic captions run on your computer, in 25 European languages with word timing, and in 99 languages with the
-fallback model. Pick a style, from classic to word by word, and edit the text like any other clip. The same goes for
-removing a background without a green screen and for cleaning up a noisy voice track.
+Automatic captions run on your computer: 25 European languages with word timing, 99 with the fallback model. Pick
+a style from classic to word by word and edit the text like any other clip. Removing a background without a green
+screen and cleaning up a noisy voice work the same way. Nothing is uploaded, and there is no generative AI.
+
+## Smooth playback, quick exports
+
+<!-- Screenshot: replace with the current export window -->
+<img src="docs/images/export.jpg" alt="The export window with platform, resolution, codec, quality and frame rate" width="80%">
+
+Large recordings play right away: small preview copies are ready seconds after the import, and the export always
+uses your originals. The graphics card speeds up the export, and presets for YouTube, Shorts, TikTok, Reels,
+Instagram and Twitch pick the right size. Elapse warns you when the format does not match the platform.
 
 ## Everything to dress up a video
 
+<!-- Screenshot: replace with the current library -->
 <img src="docs/images/library.jpg" alt="Text templates, elements, effects and transitions in the library" width="100%">
 
-Text templates, stickers and animated elements, effects, filters, transitions, sound effects and music sit in one
-library with search, favorites and your own folders. Add your own fonts, stickers, sounds and presets.
+Text templates, animated elements, stickers, effects, filters, transitions, sound effects and music in one library
+with search and favorites. Adjust light and color, load a LUT, mask and animate with keyframes, add your own fonts,
+sounds and presets.
 
-## Look and sound
+## Free means free
 
-<img src="docs/images/look-sound.jpg" alt="Sound effects, filters, color adjustments and audio clean-up" width="100%">
+- **No account, no subscription, no watermark, no ads.** Every function works from the first start.
+- **Your files stay yours.** Projects are plain files on your computer. Integrations such as stock footage or music
+  stay off until you turn them on, and your keys stay on your computer.
+- **Open source.** The code is public under the MPL-2.0, so anyone can check what Elapse does.
 
-Adjust light and color, load a LUT, mask, blend and animate with keyframes. For sound: fades, noise reduction,
-voice enhancement, loudness for streaming platforms and voiceover recording.
+## Start in three steps
 
-## Export for every platform
+1. **Install.** Windows: run the [installer](https://github.com/zqqqqx/elapse/releases/latest/download/elapse-windows-x64-setup.exe). It needs no admin rights and brings everything along, FFmpeg included.
+2. **Drag your files in.** Drop videos, images and audio from the file explorer onto the timeline.
+3. **Cut and export.** Split with <kbd>Ctrl</kbd>+<kbd>B</kbd>, delete with <kbd>Del</kbd>, then pick a platform in the export window.
 
-<img src="docs/images/export.jpg" alt="The export window with platform, resolution, codec, quality and frame rate" width="70%">
-
-Presets for YouTube (1080p, 1440p, 4K), Shorts/TikTok/Reels, Instagram and Twitch, with transparent video and
-audio-only export. Elapse warns you when the project's aspect ratio does not match the platform.
-
-## Plugins
-
-Integrations ship with Elapse but stay **off** until you turn them on. Keys and sign-ins stay on your computer.
-
-| Plugin | What it adds |
-|---|---|
-| Epidemic Sound | Music and sound effects in the Audio tab (your own account) |
-| Freesound | Hundreds of thousands of Creative Commons sound effects with license info (free key) |
-| Pexels | Free stock videos and photos in the Media tab (free key) |
-| Story tools | Characters with name, color and portrait; dialogue boxes and name tags in one click |
+The [guide](https://github.com/zqqqqx/elapse/wiki) takes you from an empty project to an exported video in ten minutes.
 
 ## Everything Elapse can do
 
@@ -129,21 +118,53 @@ Integrations ship with Elapse but stay **off** until you turn them on. Keys and 
 
 </details>
 
-## Help and feedback
+## Questions
 
-- **Guide:** the [wiki](https://github.com/zqqqqx/elapse/wiki) covers installation, a first video, every area of the editor, shortcuts and troubleshooting.
-- **Something does not work:** open an [issue](https://github.com/zqqqqx/elapse/issues/new/choose) and attach the log from **Settings → About Elapse → Export log**. It contains no project names, file paths or keys.
-- **An idea:** feature requests are welcome as issues too. The [roadmap](docs/ROADMAP.md) shows what is planned.
+<details>
+<summary><b>Is Elapse really free?</b></summary>
 
-## System requirements
+Yes. No account, no subscription, no watermark, no ads, no locked features. Elapse is open source under the
+MPL-2.0.
+</details>
+
+<details>
+<summary><b>Are my videos uploaded anywhere?</b></summary>
+
+No. Editing, captions, background removal and noise reduction all run on your computer. Elapse only goes online to
+check for updates, to download the AI models and content packs you ask for, and for integrations you switch on
+yourself. Error reports are off unless you turn them on. Details: [SECURITY.md](SECURITY.md).
+</details>
+
+<details>
+<summary><b>What computer do I need?</b></summary>
 
 | | |
 |---|---|
 | **Windows** | 64-bit Windows. FFmpeg and everything else is included. |
 | **macOS (preview)** | macOS 11 or newer on Apple Silicon (M1 and later). Unzip, move `Elapse.app` to Applications and start it. The app is not signed: on the first start macOS blocks it; open **System Settings → Privacy & Security** and click **Open Anyway**. Not yet tested on a real Mac. FFmpeg is included. |
-| **Linux** | x86-64. FFmpeg is included in the `ffmpeg/` folder. If you remove that folder, Elapse uses the FFmpeg on your system instead, which must be 7 or newer. The included FFmpeg has no Whisper filter, so captions use Parakeet; the Whisper fallback needs a system FFmpeg 8 built with it; the FFmpeg of Debian 13 works, Ubuntu 24.04 and older are too old, and Elapse says so at startup. |
+| **Linux** | x86-64. Unpack the zip and run `./elapse`. FFmpeg is included in the `ffmpeg/` folder. If you remove that folder, Elapse uses the FFmpeg on your system instead, which must be 7 or newer. The included FFmpeg has no Whisper filter, so captions use Parakeet; the Whisper fallback needs a system FFmpeg 8 built with it. |
 | **Graphics** | A graphics card helps with the preview, shader transitions and export, but is not required. |
 | **AI models** | Not bundled. Download the ones you need under **Settings → Models (local AI)**. |
+</details>
+
+<details>
+<summary><b>Can I bring projects from another editor?</b></summary>
+
+Yes. Elapse has a guided import for projects from other editors, and you can pick familiar keyboard shortcut presets.
+</details>
+
+<details>
+<summary><b>I used Cutline. What changes?</b></summary>
+
+Nothing you have to do. Cutline updates to Elapse on its own, the data folder moves along, and your `.cutline`
+projects open as before. [From Cutline to Elapse](https://github.com/zqqqqx/elapse/wiki/From-Cutline-to-Elapse)
+</details>
+
+## Help and feedback
+
+- **Guide:** the [wiki](https://github.com/zqqqqx/elapse/wiki) covers installation, a first video, every area of the editor, shortcuts and troubleshooting.
+- **Something does not work:** open an [issue](https://github.com/zqqqqx/elapse/issues/new/choose) and attach the log from **Settings → About Elapse → Export log**. It contains no project names, file paths or keys.
+- **An idea:** feature requests are welcome as issues too. The [roadmap](docs/ROADMAP.md) shows what is planned.
 
 ## For developers
 
