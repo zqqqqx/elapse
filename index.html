@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<html lang="en" data-lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Elapse – the open video editor for creators</title>
+<meta name="description" content="Edit videos for YouTube, Shorts and TikTok. Free, on your own computer, without an account. No subscription, no watermark, local AI, open source.">
+<meta name="theme-color" content="#111113">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Elapse – the open video editor for creators">
+<meta property="og:description" content="Free, on your own computer, without an account. No subscription, no watermark, open source.">
+<meta property="og:image" content="assets/img/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preload" href="assets/fonts/outfit.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="assets/fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/style.css">
+<script>
+  // language before first paint: saved choice, else the browser language
+  (function () {
+    var l = null;
+    try { l = localStorage.getItem("lang"); } catch (e) {}
+    if (l !== "en" && l !== "de") l = /^de\b/i.test(navigator.language || "") ? "de" : "en";
+    document.documentElement.lang = l;
+    document.documentElement.dataset.lang = l;
+    document.documentElement.classList.add("js");
+  })();
+</script>
+</head>
+<body>
+<a class="skip" href="#main"><span lang="en">Skip to content</span><span lang="de">Zum Inhalt</span></a>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="logo" viewBox="8 12 48 40"><path d="M11.84 30.32A16.8 16.8 0 0 1 45.44 30.32Z" fill="#ECECEE"/><path d="M18.56 33.68A16.8 16.8 0 0 0 52.16 33.68Z" fill="#FF6B4A"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-yt" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="2.5" y="5" width="19" height="14" rx="4"/><path d="M10 9.2v5.6l4.8-2.8z" fill="currentColor"/></symbol>
+  <symbol id="i-phone" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M10.5 18.5h3"/></symbol>
+  <symbol id="i-live" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="2.4" fill="currentColor"/><path d="M7.8 7.8a6 6 0 0 0 0 8.4M16.2 7.8a6 6 0 0 1 0 8.4M5 5a10 10 0 0 0 0 14M19 5a10 10 0 0 1 0 14"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></symbol>
+  <symbol id="i-win" viewBox="0 0 24 24" fill="currentColor"><path d="M3 5.5l7.5-1v7H3zM11.5 4.3L21 3v8.5h-9.5zM3 12.5h7.5v7L3 18.5zM11.5 12.5H21V21l-9.5-1.3z"/></symbol>
+  <symbol id="i-apple" viewBox="0 0 24 24" fill="currentColor"><path d="M16.4 12.6c0-2.5 2-3.6 2.1-3.7-1.2-1.7-3-1.9-3.6-1.9-1.5-.2-3 .9-3.8.9-.8 0-2-.9-3.3-.9-1.7 0-3.3 1-4.2 2.5-1.8 3.1-.5 7.7 1.3 10.2.9 1.2 1.9 2.6 3.2 2.6 1.3-.1 1.8-.8 3.3-.8 1.6 0 2 .8 3.4.8 1.4 0 2.3-1.3 3.1-2.5 1-1.4 1.4-2.8 1.4-2.9 0 0-2.9-1.1-2.9-4.3zM13.9 5.2c.7-.9 1.2-2 1.1-3.2-1 0-2.3.7-3 1.6-.7.8-1.3 2-1.1 3.1 1.1.1 2.3-.6 3-1.5z"/></symbol>
+  <symbol id="i-linux" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l6-5-6-5M12 19h8"/></symbol>
+</svg>
+
+<header class="nav" id="nav">
+  <div class="wrap">
+    <a class="brand" href="#top" aria-label="Elapse"><svg aria-hidden="true"><use href="#logo"/></svg>elapse</a>
+    <nav aria-label="Main">
+      <a href="#features"><span lang="en">Features</span><span lang="de">Funktionen</span></a>
+      <a href="#free"><span lang="en">Free</span><span lang="de">Kostenlos</span></a>
+      <a href="#faq">FAQ</a>
+      <a href="https://github.com/zqqqqx/elapse">GitHub</a>
+    </nav>
+    <div class="lang" role="group" aria-label="Language / Sprache">
+      <button type="button" data-set-lang="en" aria-pressed="false">EN</button>
+      <button type="button" data-set-lang="de" aria-pressed="false">DE</button>
+    </div>
+    <a class="btn btn-signal" href="#download"><span lang="en">Download</span><span lang="de">Download</span></a>
+  </div>
+</header>
+
+<main id="main">
+  <!-- ============ hero -->
+  <div class="hero" id="top">
+    <div class="glow" aria-hidden="true"></div>
+    <div class="wrap">
+      <div>
+        <span class="eyebrow"><span lang="en">Free · Open source · Local</span><span lang="de">Kostenlos · Open Source · Lokal</span></span>
+        <h1 style="margin-top:20px">
+          <span lang="en">The open video editor for <span class="accent">creators.</span></span>
+          <span lang="de">Das offene Schnittprogramm für <span class="accent">Creator.</span></span>
+        </h1>
+        <p class="lead">
+          <span lang="en">Edit videos for YouTube, Shorts and TikTok. Free, on your own computer, without an account.</span>
+          <span lang="de">Schneide Videos für YouTube, Shorts und TikTok. Kostenlos, auf deinem eigenen Rechner, ohne Konto.</span>
+        </p>
+        <div class="cta" id="download">
+          <a class="btn btn-signal" data-dl="primary" href="https://github.com/zqqqqx/elapse/releases/latest/download/elapse-windows-x64-setup.exe">
+            <svg aria-hidden="true"><use href="#i-down"/></svg>
+            <span data-dl-label><span lang="en">Download for Windows</span><span lang="de">Für Windows laden</span></span>
+          </a>
+          <a class="btn btn-ghost" href="https://github.com/zqqqqx/elapse/wiki"><span lang="en">Read the guide</span><span lang="de">Zur Anleitung</span></a>
+        </div>
+        <p class="alt" data-dl-alt>
+          <span lang="en">Also for</span><span lang="de">Auch für</span>
+          <a href="https://github.com/zqqqqx/elapse/releases/latest/download/Elapse-macos-arm64-app.zip">macOS <span lang="en">(preview)</span><span lang="de">(Vorschau)</span></a> ·
+          <a href="https://github.com/zqqqqx/elapse/releases/latest/download/elapse-linux-x64.zip">Linux</a> ·
+          <a href="https://github.com/zqqqqx/elapse/releases/latest"><span lang="en">all downloads</span><span lang="de">alle Downloads</span></a>
+        </p>
+        <p class="mobile-note">
+          <span lang="en">Elapse runs on Windows, macOS and Linux. Open this page on your computer to install it.</span>
+          <span lang="de">Elapse läuft auf Windows, macOS und Linux. Öffne die Seite am Computer, um es zu installieren.</span>
+          <button type="button" class="btn btn-ghost" data-share style="margin-top:12px;padding:12px 16px;font-size:14px">
+            <span lang="en">Send link to myself</span><span lang="de">Link an mich senden</span>
+          </button>
+        </p>
+        <ul class="trust">
+          <li><svg aria-hidden="true"><use href="#i-check"/></svg><span lang="en">No account</span><span lang="de">Kein Konto</span></li>
+          <li><svg aria-hidden="true"><use href="#i-check"/></svg><span lang="en">No subscription</span><span lang="de">Kein Abo</span></li>
+          <li><svg aria-hidden="true"><use href="#i-check"/></svg><span lang="en">No watermark</span><span lang="de">Kein Wasserzeichen</span></li>
+          <li><svg aria-hidden="true"><use href="#i-check"/></svg><span lang="en">Local AI</span><span lang="de">Lokale KI</span></li>
+        </ul>
+      </div>
+      <div class="loop" aria-hidden="true">
+        <video autoplay muted loop playsinline preload="auto" poster="assets/video/hero.jpg">
+          <source src="assets/video/hero.webm" type="video/webm">
+          <source src="assets/video/hero.mp4" type="video/mp4">
+        </video>
+      </div>
+    </div>
+  </div>
+
+  <div class="shot" id="shot">
+    <div class="wrap">
+      <div class="frame">
+        <img src="assets/img/editor.webp" width="1440" height="900" fetchpriority="high"
+             alt="The Elapse editor: media on the left, the player in the middle, clip settings on the right and the timeline below">
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ audiences -->
+  <section id="features">
+    <div class="wrap">
+      <div class="head reveal">
+        <span class="eyebrow"><span lang="en">Made for creators</span><span lang="de">Für Creator gemacht</span></span>
+        <h2><span lang="en">One editor for every format you post.</span><span lang="de">Ein Programm für jedes Format, das du postest.</span></h2>
+      </div>
+      <div class="cards">
+        <article class="card reveal">
+          <div class="ic"><svg aria-hidden="true"><use href="#i-yt"/></svg></div>
+          <h3>YouTube</h3>
+          <p lang="en">Long videos with chapters from your markers, captions and 4K export.</p>
+          <p lang="de">Lange Videos mit Kapiteln aus deinen Markern, Untertiteln und 4K-Export.</p>
+        </article>
+        <article class="card reveal">
+          <div class="ic"><svg aria-hidden="true"><use href="#i-phone"/></svg></div>
+          <h3>Shorts, TikTok, Reels</h3>
+          <p lang="en">Vertical layout with the facecam on top, word-by-word captions, one click per platform.</p>
+          <p lang="de">Hochformat mit Facecam oben, Untertitel Wort für Wort, ein Klick pro Plattform.</p>
+        </article>
+        <article class="card reveal">
+          <div class="ic"><svg aria-hidden="true"><use href="#i-live"/></svg></div>
+          <h3>Streams</h3>
+          <p lang="en">The loud moments of a long recording become markers, ready to cut into clips.</p>
+          <p lang="de">Die lauten Momente einer langen Aufnahme werden zu Markern, bereit zum Schneiden.</p>
+        </article>
+        <article class="card reveal">
+          <div class="ic"><svg aria-hidden="true"><use href="#i-mic"/></svg></div>
+          <h3>Podcasts</h3>
+          <p lang="en">Sync several recordings by their audio and switch between speakers while it plays.</p>
+          <p lang="de">Mehrere Aufnahmen über den Ton synchronisieren und beim Abspielen zwischen Sprechern wechseln.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ feature rows -->
+  <section style="padding-top:0">
+    <div class="band reveal" aria-hidden="true">
+      <video autoplay muted loop playsinline preload="metadata" poster="assets/video/timeline.jpg">
+        <source src="assets/video/timeline.webm" type="video/webm">
+        <source src="assets/video/timeline.mp4" type="video/mp4">
+      </video>
+    </div>
+    <div class="wrap">
+      <div class="head center reveal" style="text-align:center">
+        <span class="eyebrow"><span lang="en">Quick Actions</span><span lang="de">Schnellaktionen</span></span>
+        <h2><span lang="en">Cut a video in an afternoon, not an evening.</span><span lang="de">Ein Video an einem Nachmittag, nicht an einem Abend.</span></h2>
+        <p>
+          <span lang="en">One click for the tedious parts: remove pauses, cut filler words, lower the music under speech, find the highlights and switch to 9:16 with the facecam on top.</span>
+          <span lang="de">Ein Klick für die lästigen Teile: Pausen entfernen, Füllwörter schneiden, Musik unter Sprache absenken, Highlights finden und mit Facecam oben auf 9:16 wechseln.</span>
+        </p>
+      </div>
+      <div class="frame reveal"><img src="assets/img/tools.webp" width="1440" height="460" loading="lazy"
+        alt="The Quick Actions menu: remove pauses, remove filler words, lower music under speech, find highlights, sync recordings, multicam, punch-in, vertical layout, thumbnail and recap"></div>
+
+      <div style="margin-top:clamp(96px,12vw,160px)">
+        <div class="row reveal">
+          <div>
+            <span class="eyebrow"><span lang="en">Captions</span><span lang="de">Untertitel</span></span>
+            <h3 style="margin-top:14px"><span lang="en">Captions without uploading anything.</span><span lang="de">Untertitel, ohne etwas hochzuladen.</span></h3>
+            <p lang="en">Automatic captions run on your computer: 25 European languages with word timing, 99 with the fallback model. Pick a style from classic to word by word and edit the text like any other clip.</p>
+            <p lang="de">Automatische Untertitel laufen auf deinem Rechner: 25 europäische Sprachen mit Wort-Timing, 99 mit dem Ersatzmodell. Wähle einen Stil von klassisch bis Wort für Wort und bearbeite den Text wie jeden anderen Clip.</p>
+            <ul class="ticks">
+              <li><span lang="en">Background removal without a green screen</span><span lang="de">Hintergrund entfernen ohne Greenscreen</span></li>
+              <li><span lang="en">Noise removal for a clean voice</span><span lang="de">Entrauschen für eine saubere Stimme</span></li>
+              <li><span lang="en">No generative AI, nothing is uploaded</span><span lang="de">Keine erzeugende KI, nichts wird hochgeladen</span></li>
+            </ul>
+          </div>
+          <div class="frame"><img src="assets/img/captions.webp" width="1124" height="522" loading="lazy" alt="The Captions tab with automatic captions and caption styles"></div>
+        </div>
+
+        <div class="row flip reveal">
+          <div>
+            <span class="eyebrow"><span lang="en">Shorts</span><span lang="de">Shorts</span></span>
+            <h3 style="margin-top:14px"><span lang="en">Vertical in one click.</span><span lang="de">Hochformat mit einem Klick.</span></h3>
+            <p lang="en">Turn a landscape edit into a Short: auto reframe follows the subject, the facecam goes on top, and the export window picks the right size for TikTok, Shorts and Reels.</p>
+            <p lang="de">Aus einem Querformat wird ein Short: Auto-Reframe folgt dem Motiv, die Facecam kommt nach oben, und das Exportfenster wählt die richtige Größe für TikTok, Shorts und Reels.</p>
+          </div>
+          <div class="frame"><img src="assets/img/short.webp" width="1440" height="900" loading="lazy" alt="A vertical Short in the Elapse editor"></div>
+        </div>
+
+        <div class="row reveal">
+          <div>
+            <span class="eyebrow"><span lang="en">Fast</span><span lang="de">Schnell</span></span>
+            <h3 style="margin-top:14px"><span lang="en">Smooth playback, quick exports.</span><span lang="de">Flüssige Vorschau, schneller Export.</span></h3>
+            <p lang="en">Large recordings play right away: small preview copies are ready seconds after the import, and the export always uses your originals. Your graphics card speeds up the export.</p>
+            <p lang="de">Große Aufnahmen laufen sofort: kleine Vorschau-Kopien sind Sekunden nach dem Import fertig, und der Export nutzt immer deine Originale. Die Grafikkarte beschleunigt den Export.</p>
+            <ul class="ticks">
+              <li><span lang="en">Presets for YouTube, Shorts, TikTok, Reels and Twitch</span><span lang="de">Vorlagen für YouTube, Shorts, TikTok, Reels und Twitch</span></li>
+              <li><span lang="en">Hardware encoding with NVIDIA, Intel and AMD</span><span lang="de">Hardware-Encoding mit NVIDIA, Intel und AMD</span></li>
+              <li><span lang="en">Up to 4K, H.264, HEVC, AV1, ProRes</span><span lang="de">Bis 4K, H.264, HEVC, AV1, ProRes</span></li>
+            </ul>
+          </div>
+          <div class="frame"><img src="assets/img/export.webp" width="753" height="600" loading="lazy" alt="The export window with platform, resolution, codec, quality and frame rate"></div>
+        </div>
+
+        <div class="row flip reveal">
+          <div>
+            <span class="eyebrow"><span lang="en">Library</span><span lang="de">Bibliothek</span></span>
+            <h3 style="margin-top:14px"><span lang="en">Everything to dress up a video.</span><span lang="de">Alles, um ein Video aufzuwerten.</span></h3>
+            <p lang="en">Text templates, animated elements, stickers, effects, filters, transitions, sound effects and music in one library with search and favorites. Add your own fonts, sounds and presets.</p>
+            <p lang="de">Textvorlagen, animierte Elemente, Sticker, Effekte, Filter, Übergänge, Soundeffekte und Musik in einer Bibliothek mit Suche und Favoriten. Eigene Schriften, Sounds und Vorlagen kommen dazu.</p>
+          </div>
+          <div class="frame"><img src="assets/img/library.webp" width="1360" height="512" loading="lazy" alt="Text templates, elements, effects and transitions in the library"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ free -->
+  <section id="free">
+    <div class="wrap">
+      <div class="head reveal">
+        <span class="eyebrow"><span lang="en">Free means free</span><span lang="de">Kostenlos heißt kostenlos</span></span>
+        <h2><span lang="en">Every function works from the first start.</span><span lang="de">Jede Funktion läuft ab dem ersten Start.</span></h2>
+      </div>
+      <div class="pillars">
+        <div class="pillar reveal">
+          <div class="big">0<span>€</span></div>
+          <h3><span lang="en">No subscription</span><span lang="de">Kein Abo</span></h3>
+          <p lang="en">No account, no watermark, no ads, no locked features.</p>
+          <p lang="de">Kein Konto, kein Wasserzeichen, keine Werbung, keine gesperrten Funktionen.</p>
+        </div>
+        <div class="pillar reveal">
+          <div class="big">100<span>%</span></div>
+          <h3><span lang="en">On your computer</span><span lang="de">Auf deinem Rechner</span></h3>
+          <p lang="en">Projects are plain files. Integrations stay off until you turn them on, and your keys stay on your computer.</p>
+          <p lang="de">Projekte sind einfache Dateien. Integrationen bleiben aus, bis du sie einschaltest, und deine Schlüssel bleiben auf deinem Rechner.</p>
+        </div>
+        <div class="pillar reveal">
+          <div class="big">MPL<span>·</span>2.0</div>
+          <h3>Open source</h3>
+          <p lang="en">The code is public, so anyone can check what Elapse does.</p>
+          <p lang="de">Der Code ist öffentlich, jeder kann nachsehen, was Elapse tut.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ steps + specs -->
+  <section style="padding-top:0">
+    <div class="wrap">
+      <div class="head reveal">
+        <span class="eyebrow"><span lang="en">Get started</span><span lang="de">Loslegen</span></span>
+        <h2><span lang="en">Three steps to your first video.</span><span lang="de">Drei Schritte zum ersten Video.</span></h2>
+      </div>
+      <ol class="steps">
+        <li class="reveal">
+          <h3><span lang="en">Install</span><span lang="de">Installieren</span></h3>
+          <p lang="en">Run the installer. It needs no admin rights and brings everything along, FFmpeg included.</p>
+          <p lang="de">Starte das Setup. Es braucht keine Adminrechte und bringt alles mit, FFmpeg inklusive.</p>
+        </li>
+        <li class="reveal">
+          <h3><span lang="en">Drag your files in</span><span lang="de">Dateien reinziehen</span></h3>
+          <p lang="en">Drop videos, images and audio from the file explorer onto the timeline.</p>
+          <p lang="de">Zieh Videos, Bilder und Ton aus dem Explorer auf die Zeitleiste.</p>
+        </li>
+        <li class="reveal">
+          <h3><span lang="en">Cut and export</span><span lang="de">Schneiden und exportieren</span></h3>
+          <p lang="en">Split with <kbd>Ctrl</kbd> <kbd>B</kbd>, delete with <kbd>Del</kbd>, then pick a platform in the export window.</p>
+          <p lang="de">Teilen mit <kbd>Strg</kbd> <kbd>B</kbd>, löschen mit <kbd>Entf</kbd>, dann im Exportfenster die Plattform wählen.</p>
+        </li>
+      </ol>
+
+      <div class="specs" style="margin-top:64px" id="systems">
+        <div class="spec reveal">
+          <h3><svg aria-hidden="true"><use href="#i-win"/></svg>Windows</h3>
+          <p lang="en">64-bit Windows. FFmpeg and everything else is included.</p>
+          <p lang="de">Windows 64 Bit. FFmpeg und alles andere ist dabei.</p>
+          <a class="dl" href="https://github.com/zqqqqx/elapse/releases/latest/download/elapse-windows-x64-setup.exe"><span lang="en">Download installer</span><span lang="de">Setup laden</span></a>
+        </div>
+        <div class="spec reveal">
+          <h3><svg aria-hidden="true"><use href="#i-apple"/></svg>macOS <span class="tag"><span lang="en">Preview</span><span lang="de">Vorschau</span></span></h3>
+          <p lang="en">macOS 11 or newer on Apple Silicon. The app is not signed yet: on the first start, open System Settings → Privacy &amp; Security and click Open Anyway.</p>
+          <p lang="de">macOS 11 oder neuer mit Apple Silicon. Die App ist noch nicht signiert: beim ersten Start unter Systemeinstellungen → Datenschutz &amp; Sicherheit auf „Dennoch öffnen“ klicken.</p>
+          <a class="dl" href="https://github.com/zqqqqx/elapse/releases/latest/download/Elapse-macos-arm64-app.zip"><span lang="en">Download for Mac</span><span lang="de">Für Mac laden</span></a>
+        </div>
+        <div class="spec reveal">
+          <h3><svg aria-hidden="true"><use href="#i-linux"/></svg>Linux</h3>
+          <p lang="en">x86-64. Unpack the zip and run <code>./elapse</code>. FFmpeg is included.</p>
+          <p lang="de">x86-64. Zip entpacken und <code>./elapse</code> starten. FFmpeg ist dabei.</p>
+          <a class="dl" href="https://github.com/zqqqqx/elapse/releases/latest/download/elapse-linux-x64.zip"><span lang="en">Download zip</span><span lang="de">Zip laden</span></a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ FAQ -->
+  <section id="faq" style="padding-top:0">
+    <div class="wrap">
+      <div class="head center reveal" style="text-align:center">
+        <span class="eyebrow">FAQ</span>
+        <h2><span lang="en">Questions</span><span lang="de">Fragen</span></h2>
+      </div>
+      <div class="faq">
+        <details>
+          <summary><span lang="en">Is Elapse really free?</span><span lang="de">Ist Elapse wirklich kostenlos?</span></summary>
+          <p lang="en">Yes. No account, no subscription, no watermark, no ads, no locked features. Elapse is open source under the MPL-2.0.</p>
+          <p lang="de">Ja. Kein Konto, kein Abo, kein Wasserzeichen, keine Werbung, keine gesperrten Funktionen. Elapse ist Open Source unter der MPL-2.0.</p>
+        </details>
+        <details>
+          <summary><span lang="en">Are my videos uploaded anywhere?</span><span lang="de">Werden meine Videos irgendwo hochgeladen?</span></summary>
+          <p lang="en">No. Editing, captions, background removal and noise reduction all run on your computer. Elapse only goes online to check for updates, to download the AI models and content packs you ask for, and for integrations you switch on yourself. Error reports are off unless you turn them on.</p>
+          <p lang="de">Nein. Schnitt, Untertitel, Freistellen und Entrauschen laufen komplett auf deinem Rechner. Elapse geht nur online, um nach Updates zu sehen, die KI-Modelle und Inhaltspakete zu laden, die du anforderst, und für Integrationen, die du selbst einschaltest. Fehlerberichte sind aus, bis du sie einschaltest.</p>
+        </details>
+        <details>
+          <summary><span lang="en">What computer do I need?</span><span lang="de">Welchen Rechner brauche ich?</span></summary>
+          <p lang="en">64-bit Windows, macOS 11+ on Apple Silicon (preview) or x86-64 Linux. A graphics card helps with preview and export but is not required. AI models are not bundled; download the ones you need under Settings → Models. <a href="#systems">Details</a></p>
+          <p lang="de">Windows 64 Bit, macOS 11+ mit Apple Silicon (Vorschau) oder Linux x86-64. Eine Grafikkarte hilft bei Vorschau und Export, ist aber nicht nötig. KI-Modelle sind nicht dabei; du lädst die gewünschten unter Einstellungen → Modelle. <a href="#systems">Details</a></p>
+        </details>
+        <details>
+          <summary><span lang="en">Can I bring projects from another editor?</span><span lang="de">Kann ich Projekte aus einem anderen Programm mitnehmen?</span></summary>
+          <p lang="en">Yes. Elapse has a guided import for projects from other editors, and you can pick familiar keyboard shortcut presets.</p>
+          <p lang="de">Ja. Elapse hat einen geführten Import für Projekte aus anderen Programmen, und du kannst vertraute Tastenkürzel-Vorlagen wählen.</p>
+        </details>
+        <details>
+          <summary><span lang="en">I used Cutline. What changes?</span><span lang="de">Ich habe Cutline benutzt. Was ändert sich?</span></summary>
+          <p lang="en">Nothing you have to do. Cutline updates to Elapse on its own, your data moves along, and your <code>.cutline</code> projects open as before. <a href="https://github.com/zqqqqx/elapse/wiki/From-Cutline-to-Elapse">From Cutline to Elapse</a></p>
+          <p lang="de">Du musst nichts tun. Cutline aktualisiert sich selbst zu Elapse, deine Daten ziehen mit, und deine <code>.cutline</code>-Projekte öffnen sich wie bisher. <a href="https://github.com/zqqqqx/elapse/wiki/Von-Cutline-zu-Elapse">Von Cutline zu Elapse</a></p>
+        </details>
+        <details>
+          <summary><span lang="en">Something does not work. Where do I get help?</span><span lang="de">Etwas funktioniert nicht. Wo bekomme ich Hilfe?</span></summary>
+          <p lang="en">The <a href="https://github.com/zqqqqx/elapse/wiki">guide</a> covers installation, a first video and troubleshooting. For bugs and ideas, open an <a href="https://github.com/zqqqqx/elapse/issues/new/choose">issue on GitHub</a> and attach the log from Settings → About Elapse → Export log.</p>
+          <p lang="de">Die <a href="https://github.com/zqqqqx/elapse/wiki/Startseite">Anleitung</a> erklärt Installation, das erste Video und Fehlerbehebung. Fehler und Ideen gern als <a href="https://github.com/zqqqqx/elapse/issues/new/choose">Issue auf GitHub</a>, mit dem Protokoll aus Einstellungen → Über Elapse → Protokoll exportieren.</p>
+        </details>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ final -->
+  <section class="final">
+    <div class="glow" aria-hidden="true" style="inset:auto 0 -40% 0;margin:auto"></div>
+    <div class="wrap reveal">
+      <svg class="mark" aria-hidden="true"><use href="#logo"/></svg>
+      <h2><span lang="en">Your next video starts here.</span><span lang="de">Dein nächstes Video beginnt hier.</span></h2>
+      <p>
+        <span lang="en">Easy to use, fast, and entirely on your machine.</span>
+        <span lang="de">Einfach zu bedienen, schnell, komplett auf deinem Rechner.</span>
+      </p>
+      <div class="cta">
+        <a class="btn btn-signal" data-dl="primary" href="https://github.com/zqqqqx/elapse/releases/latest/download/elapse-windows-x64-setup.exe">
+          <svg aria-hidden="true"><use href="#i-down"/></svg>
+          <span data-dl-label><span lang="en">Download for Windows</span><span lang="de">Für Windows laden</span></span>
+        </a>
+        <a class="btn btn-ghost" href="https://github.com/zqqqqx/elapse"><span lang="en">View on GitHub</span><span lang="de">Auf GitHub ansehen</span></a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <a class="brand" href="#top" aria-label="Elapse" style="font-size:20px"><svg aria-hidden="true" style="width:20px;height:20px"><use href="#logo"/></svg>elapse</a>
+    <span><span lang="en">Formerly Cutline. Open source under the MPL-2.0.</span><span lang="de">Früher Cutline. Open Source unter der MPL-2.0.</span></span>
+    <nav aria-label="Footer">
+      <a href="https://github.com/zqqqqx/elapse">GitHub</a>
+      <a href="https://github.com/zqqqqx/elapse/releases"><span lang="en">Releases</span><span lang="de">Versionen</span></a>
+      <a href="https://github.com/zqqqqx/elapse/wiki"><span lang="en">Guide</span><span lang="de">Anleitung</span></a>
+      <a href="privacy.html"><span lang="en">Privacy</span><span lang="de">Datenschutz</span></a>
+    </nav>
+  </div>
+</footer>
+
+<script src="assets/main.js"></script>
+</body>
+</html>
