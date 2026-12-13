@@ -465,6 +465,50 @@ pub struct App {
     pub ui_ctx: egui::Context,
 }
 
+/// Interface font Inter (bundled, `assets/fonts/FONTS.md`): first for all proportional text
+fn add_ui_font(defs: &mut egui::FontDefinitions) {
+    let data = egui::FontData::from_static(include_bytes!("../assets/fonts/Inter-Regular.ttf"));
+    defs.font_data.insert("ui-inter".into(), data.into());
+    defs.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "ui-inter".into());
+}
+
+#[test]
+fn interface_font_is_inter() {
+    let mut defs = egui::FontDefinitions::default();
+    add_ui_font(&mut defs);
+    assert_eq!(defs.families[&egui::FontFamily::Proportional][0], "ui-inter");
+    // the data really is a font with the umlauts and the dash of the German texts
+    let ctx = egui::Context::default();
+    ctx.set_fonts(defs);
+    let _ = ctx.run(Default::default(), |_| {});
+    ctx.fonts(|f| {
+        for c in ['ä', 'ö', 'ü', 'ß', '–', '…'] {
+            assert!(f.has_glyph(&egui::FontId::proportional(12.0), c), "{c}");
+        }
+    });
+}
+
+/// Inter brings its own characters in the private area (U+E000…F8FF), where the icon font has its
+/// symbols: first in the list, Inter would win and the gear became a „y“. The bundled file has none.
+#[test]
+fn interface_font_leaves_the_symbol_area_to_the_icons() {
+    let mut defs = egui::FontDefinitions::empty();
+    add_ui_font(&mut defs);
+    let ctx = egui::Context::default();
+    ctx.set_fonts(defs);
+    let _ = ctx.run(Default::default(), |_| {});
+    let font = egui::FontId::proportional(12.0);
+    ctx.fonts(|f| {
+        assert!(f.has_glyph(&font, 'a'), "Inter itself is there");
+        let taken: Vec<String> = (0xE000u32..=0xF8FF)
+            .filter_map(char::from_u32)
+            .filter(|c| f.has_glyph(&font, *c))
+            .map(|c| format!("U+{:04X}", c as u32))
+            .collect();
+        assert!(taken.is_empty(), "Inter has {} characters in the private area: {:?}", taken.len(), &taken[..taken.len().min(5)]);
+    });
+}
+
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, open: Option<PathBuf>) -> Self {
         crate::set_dialog_parent(cc);
@@ -1149,6 +1193,7 @@ impl App {
         let lib = self.fonts.lock().unwrap();
         let mut defs = egui::FontDefinitions::default();
         egui_phosphor::add_to_fonts(&mut defs, egui_phosphor::Variant::Regular);
+        add_ui_font(&mut defs);
         let system_ui: [(&str, &[&str]); 2] = [
             (
                 "ui-main",
@@ -1172,8 +1217,9 @@ impl App {
                     .insert(key.to_string(), egui::FontData::from_owned(bytes).into());
                 for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
                     let list = defs.families.entry(fam.clone()).or_default();
+                    // the system font comes right after Inter: for letters Inter does not have
                     if i == 0 && fam == egui::FontFamily::Proportional {
-                        list.insert(0, key.to_string());
+                        list.insert(1, key.to_string());
                     } else {
                         list.push(key.to_string());
                     }

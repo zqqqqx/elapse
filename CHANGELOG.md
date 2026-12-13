@@ -16,8 +16,12 @@
 - **Calmer track heads.** Lock, eye, speaker and solo only show while the pointer is over the track head, unless they are switched on. They are also larger and easier to hit.
 - **Split and Delete with a label.** The two most used tools in the timeline bar now show their name next to the icon.
 - **Larger timecode.** The current time in the player is larger.
+- **New interface font.** Elapse now uses Inter, a font made for screens; it comes with the app.
+- **Symbols on the inspector tabs.** Every tab in the inspector shows a symbol above its name.
+- **Time at the playhead.** A small flag on the ruler shows the current time right at the playhead.
 - **Full caption lines.** A caption line that is cut off in the list shows in full when you point at it.
 - **Tidy after the old updater.** After an update from Cutline through its own updater, Elapse renames the entry under Apps and the shortcuts, uninstalling removes everything, and "What's new" offers the new setup until it has run.
+- **One place for background work.** Proxies, analysis, captions, import and the update download share one status display in the title bar.
 - **Track colors.** Audio clips are lighter than video clips, so the two stay apart even without telling the hues apart.
 
 **Fixed**
@@ -33,8 +37,12 @@
 - **Ruhigere Spurköpfe.** Schloss, Auge, Lautsprecher und Solo erscheinen nur, wenn der Mauszeiger über dem Spurkopf ist, außer sie sind eingeschaltet. Außerdem sind sie größer und leichter zu treffen.
 - **Teilen und Löschen mit Beschriftung.** Die zwei meistgenutzten Werkzeuge in der Timeline-Leiste zeigen jetzt ihren Namen neben dem Symbol.
 - **Größerer Timecode.** Die aktuelle Zeit im Player ist größer.
+- **Neue Schrift.** Elapse nutzt jetzt Inter, eine Schrift für Bildschirme; sie wird mitgeliefert.
+- **Symbole auf den Inspektor-Reitern.** Jeder Reiter im Inspektor zeigt ein Symbol über seinem Namen.
+- **Zeit am Abspielkopf.** Ein kleines Fähnchen auf dem Lineal zeigt die aktuelle Zeit direkt am Abspielkopf.
 - **Ganze Untertitel-Zeilen.** Eine in der Liste abgeschnittene Untertitel-Zeile erscheint ganz, wenn du darauf zeigst.
 - **Aufgeräumt nach dem alten Updater.** Nach einem Update von Cutline über den eigenen Updater benennt Elapse den Eintrag unter Apps und die Verknüpfungen um, die Deinstallation entfernt alles, und „Neuigkeiten“ bietet das neue Setup an, bis es gelaufen ist.
+- **Ein Ort für Hintergrundarbeit.** Proxys, Analyse, Untertitel, Import und der Update-Download teilen sich eine Statusanzeige in der Titelleiste.
 - **Spurfarben.** Audio-Clips sind heller als Video-Clips, damit beide auch ohne Farbunterscheidung auseinanderzuhalten sind.
 - **„Automatik“ statt „Smart“.** Der Reiter im Inspektor heißt auf Deutsch jetzt „Automatik“.
 

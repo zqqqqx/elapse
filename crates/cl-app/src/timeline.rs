@@ -174,6 +174,21 @@ fn norm_zoom(n: f32, lo: f32) -> f32 {
     (lo.ln() + n.clamp(0.0, 1.0) * (PPS_MAX.ln() - lo.ln())).exp()
 }
 
+/// Text of the playhead flag: the timecode without the hours while they are 0 (`00:01:04:12` →
+/// `01:04:12`), so the flag stays small
+fn flag_label(timecode: &str) -> String {
+    match timecode.strip_prefix("00:") {
+        Some(rest) if rest.matches(':').count() == 2 => rest.to_string(),
+        _ => timecode.to_string(),
+    }
+}
+
+/// Left edge of the playhead flag `w` px wide: centred on the playhead `px`, but inside the ruler
+/// from `left` to `right`, so it never hangs over the track heads or off the window
+fn flag_x(px: f32, w: f32, left: f32, right: f32) -> f32 {
+    (px - w / 2.0).min(right - w).max(left)
+}
+
 /// Scroll after zooming from `old` to `new` px/s with the view `view_w` px wide: the playhead
 /// (s) keeps its screen x; outside the view it comes to the centre. Never left of 0:00 or of
 /// the margin left by „Fit timeline“.
@@ -3513,18 +3528,14 @@ impl App {
                 [pos2(px, rect.top() + 12.0), pos2(px, rect.bottom())],
                 Stroke::new(1.2_f32, theme::SIGNAL()),
             );
-            let hr = Rect::from_center_size(pos2(px, rect.top() + 7.0), vec2(10.0, 12.0));
-            painter.add(egui::Shape::convex_polygon(
-                vec![
-                    hr.left_top(),
-                    hr.right_top(),
-                    pos2(hr.right(), hr.bottom() - 4.0),
-                    pos2(px, hr.bottom() + 1.0),
-                    pos2(hr.left(), hr.bottom() - 4.0),
-                ],
-                theme::SIGNAL(),
-                Stroke::NONE,
-            ));
+            // flag with the current time on the ruler: where the eye already is while scrubbing
+            let label = flag_label(&self.playhead.timecode(self.project.settings.fps));
+            let galley = painter.layout_no_wrap(label, egui::FontId::monospace(theme::FS_HINT), theme::SIGNAL_INK());
+            let w = galley.size().x + 10.0;
+            let fx = flag_x(px, w, x0, rect.right());
+            let flag = Rect::from_min_size(pos2(fx, rect.top() + 2.0), vec2(w, RULER_H - 6.0));
+            painter.rect_filled(flag, theme::R_CTRL, theme::SIGNAL());
+            painter.galley(flag.center() - galley.size() / 2.0, galley, theme::SIGNAL_INK());
         }
         // follow the playhead: glide after it briefly (page) instead of jumping hard
         if self.playing && recording.is_none() && (px > rect.right() - 40.0 || px < x0) && self.timeline.view_glide.is_none() {
@@ -6544,4 +6555,16 @@ mod tests {
         assert_ne!(vol(&app), 12.0, "the click set a value");
         assert_eq!(steps(&app), 3);
     }
+}
+
+#[test]
+fn playhead_flag_drops_zero_hours_and_stays_on_the_ruler() {
+    assert_eq!(flag_label("00:01:04:12"), "01:04:12");
+    assert_eq!(flag_label("01:02:03:04"), "01:02:03:04", "hours stay once there are some");
+    assert_eq!(flag_label("00:00:00:00"), "00:00:00");
+    // centred on the playhead in the middle
+    assert_eq!(flag_x(300.0, 60.0, 100.0, 900.0), 270.0);
+    // at the start it does not hang over the track heads, at the end not off the window
+    assert_eq!(flag_x(105.0, 60.0, 100.0, 900.0), 100.0);
+    assert_eq!(flag_x(895.0, 60.0, 100.0, 900.0), 840.0);
 }

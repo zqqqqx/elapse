@@ -82,7 +82,7 @@ pub fn installed_version() -> Version {
     fake_installed().unwrap_or_else(own_version)
 }
 
-fn fake_release() -> Release {
+pub(crate) fn fake_release() -> Release {
     let v = own_version();
     Release {
         version: v,
@@ -531,23 +531,7 @@ impl App {
                     self.updater.open_update();
                 }
             }
-            UpdateState::Downloading(_, done, total) => {
-                let r = ui.add(
-                    egui::Label::new(
-                        RichText::new(crate::tr(format!(
-                            "{}  Update {:.0} %",
-                            icon::DOWNLOAD_SIMPLE,
-                            fraction(done, total).unwrap_or(0.0) * 100.0
-                        )))
-                        .size(theme::FS_UI)
-                        .color(theme::TEXT_DIM()),
-                    )
-                    .sense(egui::Sense::click()),
-                );
-                if r.clicked() {
-                    self.updater.open_update();
-                }
-            }
+            // the download shows in the shared status display (`tasks_badge`)
             UpdateState::Installed(v) => {
                 let b = theme::primary(format!("{}  Restart ({v})", icon::ARROWS_CLOCKWISE))
                     .min_size(vec2(0.0, 22.0));
