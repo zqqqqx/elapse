@@ -1462,7 +1462,7 @@ Blade	Klinge
 Solo	Solo
 Unsolo	Solo aufheben
 Rotation	Drehung
-Smart	Smart
+Smart	Automatik
 Add marker here	Marker hier setzen
 Edit marker …	Marker bearbeiten …
 Delete marker	Marker löschen
@@ -1473,6 +1473,8 @@ Apply look	Look anwenden
 Import project from another app …	Projekt aus anderem Programm importieren …
 Accent color	Akzentfarbe
 Custom color	Eigene Farbe
+Signal color	Signalfarbe
+Coral	Koralle
 White	Weiß
 Teal	Türkis
 Violet	Violett

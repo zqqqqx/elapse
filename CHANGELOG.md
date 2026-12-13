@@ -8,16 +8,29 @@
 ### English
 
 **New**
+- **Signal color.** The playhead, the in/out marks and the Export button now share their own color, coral by default. You can change it in Settings next to the accent color, including a color of your own.
 
 **Improved**
+- **Easier to read.** The dark design is a little lighter, and faint texts such as placeholders have more contrast in every design.
+- **Calmer track heads.** Lock, eye, speaker and solo only show while the pointer is over the track head, unless they are switched on. They are also larger and easier to hit.
+- **Split and Delete with a label.** The two most used tools in the timeline bar now show their name next to the icon.
+- **Larger timecode.** The current time in the player is larger.
+- **Track colors.** Audio clips are lighter than video clips, so the two stay apart even without telling the hues apart.
 
 **Fixed**
 
 ### Deutsch
 
 **Neu**
+- **Signalfarbe.** Playhead, In- und Out-Marken und der Export-Knopf haben jetzt eine eigene Farbe, standardmäßig Koralle. Du kannst sie in den Einstellungen neben der Akzentfarbe ändern, auch auf eine eigene Farbe.
 
 **Verbessert**
+- **Besser lesbar.** Das dunkle Design ist etwas heller, und blasse Texte wie Platzhalter haben in allen Designs mehr Kontrast.
+- **Ruhigere Spurköpfe.** Schloss, Auge, Lautsprecher und Solo erscheinen nur, wenn der Mauszeiger über dem Spurkopf ist, außer sie sind eingeschaltet. Außerdem sind sie größer und leichter zu treffen.
+- **Teilen und Löschen mit Beschriftung.** Die zwei meistgenutzten Werkzeuge in der Timeline-Leiste zeigen jetzt ihren Namen neben dem Symbol.
+- **Größerer Timecode.** Die aktuelle Zeit im Player ist größer.
+- **Spurfarben.** Audio-Clips sind heller als Video-Clips, damit beide auch ohne Farbunterscheidung auseinanderzuhalten sind.
+- **„Automatik“ statt „Smart“.** Der Reiter im Inspektor heißt auf Deutsch jetzt „Automatik“.
 
 **Behoben**
 

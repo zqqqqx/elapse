@@ -384,7 +384,7 @@ impl App {
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    let ex = ui.add(theme::primary(format!(
+                    let ex = ui.add(theme::signal_button(format!(
                         "{}  {}",
                         icon::EXPORT,
                         self.t("export")

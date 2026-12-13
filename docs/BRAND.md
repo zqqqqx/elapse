@@ -43,25 +43,30 @@ Defined in `crates/cl-app/src/theme.rs`.
 
 | Token | Hex | Use |
 |---|---|---|
-| `BG_APP` | `#0C0C0E` | Window background |
-| `BG_CARD` | `#17171A` | Panels, dialogs |
-| `BG_RAISED` | `#222226` | Secondary buttons, raised surfaces |
-| `BORDER` | `#29292E` | Hairlines |
+| `BG_APP` | `#111113` | Window background |
+| `BG_CARD` | `#19191C` | Panels, dialogs |
+| `BG_RAISED` | `#232327` | Secondary buttons, raised surfaces |
+| `BORDER` | `#2E2E34` | Hairlines |
 | `TEXT` | `#ECECEE` | Primary text |
-| `TEXT_DIM` | `#8C8C93` | Secondary text |
-| `TEXT_FAINT` | `#58585F` | Hints, captions |
-| `ACCENT` | `#F4F4F6` | The one accent: primary buttons, selection, playhead |
-| `ACCENT_INK` | `#101012` | Text on the accent |
+| `TEXT_DIM` | `#A0A0A8` | Secondary text |
+| `TEXT_FAINT` | `#6E6E76` | Placeholders, disabled items, decoration (≥ 3:1) |
+| `ACCENT` | `#F4F4F6` | State: selection, toggles, focus, primary buttons |
+| `ACCENT_INK` | `#111113` | Text on the accent |
+| `SIGNAL` | `#FF6B4A` (light design `#C2401F`) | Time and output: playhead, in/out marks, Export button |
+| `SIGNAL_INK` | `#111113` | Text on the signal |
 | `DANGER` | `#E5484D` | Destructive actions only |
 | `SNAP` | `#FFD84D` | Snapping guides only |
 
-One accent colour. The default is white; users can pick a preset or their own colour in Settings. Status colours
-(warning, error, success) and clip colours are not accent colours. The logo tile is never recoloured.
+One accent colour and one signal colour. The accent defaults to white, the signal to coral; users can pick a
+preset or their own colour for each in Settings, and both are kept at ≥ 3:1 against panels. Status colours
+(warning, error, success) and clip colours are neither. The logo tile is never recoloured.
 
 The accent marks **state and the one primary action**, never content:
 
 - Accent: selected clip or tile, active-tab indicator, toggles that are on, slider fill and knob, the primary
-  button, playhead, focus ring and text cursor, progress, keyframes, in/out marks, drop targets.
+  button, focus ring and text cursor, progress, keyframes, drop targets.
+- Signal: playhead, in/out marks and loop band, Export button. Nothing else, so the eye finds time and output
+  at once.
 - Not accent: window title, wordmark, page and panel headings, section titles, labels, body text, numbers,
   timecode, empty-state titles. These use `TEXT` or `TEXT_DIM`.
 - Active text items (tabs, navigation, segments) keep neutral text; only their small indicator takes the accent.

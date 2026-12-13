@@ -1478,7 +1478,7 @@ impl ExportDialog {
                         } else {
                             // if one is already running, „Export“ queues at the back too
                             let tip = crate::tr(format!("At most {QUEUE_MAX} waiting exports"));
-                            if ui.add_enabled(!full, theme::primary(format!("{}  Export", icon::EXPORT))).on_disabled_hover_text(&tip).clicked() || (!full && std::mem::take(&mut main)) {
+                            if ui.add_enabled(!full, theme::signal_button(format!("{}  Export", icon::EXPORT))).on_disabled_hover_text(&tip).clicked() || (!full && std::mem::take(&mut main)) {
                                 start = true;
                             }
                             if ui.add_enabled(!full, theme::secondary(format!("{}  Add to queue", icon::LIST_PLUS))).on_disabled_hover_text(&tip).clicked() {

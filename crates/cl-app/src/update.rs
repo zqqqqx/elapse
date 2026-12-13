@@ -700,7 +700,7 @@ impl App {
             if let (Some(t), UpdateState::UpToDate | UpdateState::Available(_) | UpdateState::Error(..)) =
                 (self.updater.checked(), &state)
             {
-                ui.label(RichText::new(crate::home::ago(t)).size(theme::FS_UI).color(theme::TEXT_FAINT()));
+                ui.label(RichText::new(crate::home::ago(t)).size(theme::FS_UI).color(theme::TEXT_DIM()));
             }
         });
         match &state {

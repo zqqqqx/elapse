@@ -3690,6 +3690,7 @@ impl App {
                 ui.label(
                     RichText::new(crate::tr(self.playhead.timecode(fps)))
                         .color(theme::TEXT())
+                        .size(theme::FS_TITLE) // the current time is what the eye looks for first
                         .monospace(),
                 );
                 let total = format!("/ {}", self.project.duration().timecode(fps));

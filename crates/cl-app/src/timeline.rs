@@ -22,7 +22,9 @@ use crate::preview::WAVE_PER_SEC;
 use crate::theme::{self, icon};
 use crate::widgets::Slider;
 
-const HEADER_W: f32 = 172.0;
+const HEADER_W: f32 = 180.0;
+/// Distance between the toggles in a track head; each is a 24×24 target (WCAG 2.5.8)
+const TOGGLE_STEP: f32 = 24.0;
 const RULER_H: f32 = 22.0;
 const ROW_H: f32 = 34.0;
 const MAIN_ROW_H: f32 = 58.0;
@@ -1052,7 +1054,12 @@ fn toggle_count(t: &Track, collapsed: bool) -> usize {
 /// (collapsed too) – room for the largest number of toggles stays free, missing toggles stay empty.
 fn name_column() -> f32 {
     let most = TRACK_KINDS.iter().map(|(k, _)| toggle_count(&Track::new(*k), false)).max().unwrap_or(0);
-    32.0 + most as f32 * 19.0 + 4.0
+    toggles_end(most) + 4.0
+}
+
+/// Right edge of the last of `n` toggles, measured from the left edge of the track head
+fn toggles_end(n: usize) -> f32 {
+    32.0 + (n as f32 - 0.5) * TOGGLE_STEP
 }
 
 pub struct TimelineState {
@@ -1442,7 +1449,7 @@ impl App {
             ui.add(egui::Separator::default().vertical().spacing(10.0));
             let has = !self.project.timeline.tracks.is_empty();
             let sel = self.selected.is_some() || !self.sel_extra.is_empty() || self.selected_transition.is_some();
-            if theme::icon_button(ui, icon::SCISSORS, with_key("Split", &self.key_of("split")), has, false).clicked() {
+            if theme::icon_text_button(ui, icon::SCISSORS, "Split", with_key("Split", &self.key_of("split")), has).clicked() {
                 self.split_at_playhead();
             }
             if theme::icon_button(ui, icon::ARROW_LINE_LEFT, with_key("Delete left of playhead", &self.key_of("del_left")), has, false).clicked() {
@@ -1451,7 +1458,7 @@ impl App {
             if theme::icon_button(ui, icon::ARROW_LINE_RIGHT, with_key("Delete right of playhead", &self.key_of("del_right")), has, false).clicked() {
                 self.delete_side(false);
             }
-            if theme::icon_button(ui, icon::TRASH, with_key("Delete", &self.key_of("delete")), sel, false).clicked() {
+            if theme::icon_text_button(ui, icon::TRASH, "Delete", with_key("Delete", &self.key_of("delete")), sel).clicked() {
                 self.delete_selected();
             }
             ui.add(egui::Separator::default().vertical().spacing(10.0));
@@ -1793,7 +1800,7 @@ impl App {
                 let tr = &tracks[rows[k].track];
                 // not on the toggles (lock, eye …): they stay buttons
                 let n = toggle_count(tr, tr.collapsed);
-                let on_toggle = n > 0 && p.x >= rect.left() + 23.0 && p.x < rect.left() + 32.0 + n as f32 * 19.0;
+                let on_toggle = n > 0 && p.x >= rect.left() + 32.0 - TOGGLE_STEP / 2.0 && p.x < rect.left() + toggles_end(n);
                 if !on_toggle && !tr.main {
                     self.timeline.track_drag = Some(TrackDrag { track: tr.id, origin: p, t0: now, lifted: false });
                 }
@@ -2723,13 +2730,13 @@ impl App {
                 pos2(b.min(rect.right()), ruler.bottom()),
             );
             if r.width() > 0.0 {
-                // subtle band at the bottom of the ruler (loop: accent)
+                // subtle band at the bottom of the ruler (loop: signal, like the in/out marks)
                 let band = Rect::from_min_max(pos2(r.left(), ruler.bottom() - 5.0), r.max);
                 rp.rect_filled(
                     band,
                     0.0,
                     if self.loop_range {
-                        theme::ACCENT().gamma_multiply(0.7)
+                        theme::SIGNAL().gamma_multiply(0.7)
                     } else {
                         theme::TEXT_FAINT()
                     },
@@ -2750,14 +2757,14 @@ impl App {
                     if x >= x0 {
                         rp.line_segment(
                             [pos2(x, ruler.top()), pos2(x, ruler.bottom())],
-                            Stroke::new(1.5_f32, theme::ACCENT()),
+                            Stroke::new(1.5_f32, theme::SIGNAL()),
                         );
                         rp.text(
                             pos2(x, ruler.bottom() - 2.0),
                             egui::Align2::CENTER_BOTTOM,
                             glyph,
                             egui::FontId::monospace(11.0), // glyph of the in/out mark on the ruler
-                            theme::ACCENT(),
+                            theme::SIGNAL(),
                         );
                     }
                 }
@@ -3312,9 +3319,13 @@ impl App {
                     theme::TEXT_DIM(),
                 );
             }
+            // toggles that are off only show while the pointer is over the track head: calmer
+            // heads, and what is switched on (locked, hidden, muted, solo) stands out
+            let over = ui.ctx().pointer_hover_pos().is_some_and(|p| head.contains(p) && head_bg.contains(p));
+            let show = theme::fade(ui.ctx(), ui.id().with(("trk-hover", tr.id)), over, theme::MOTION_FAST);
             for (n, (k, glyph, on, tip)) in toggles.iter().enumerate() {
-                let c = pos2(head.left() + 32.0 + n as f32 * 19.0, head.center().y);
-                let r = Rect::from_center_size(c, vec2(18.0, 18.0));
+                let c = pos2(head.left() + 32.0 + n as f32 * TOGGLE_STEP, head.center().y);
+                let r = Rect::from_center_size(c, vec2(TOGGLE_STEP, TOGGLE_STEP).min(vec2(TOGGLE_STEP, head.height())));
                 if !head_bg.contains(c) {
                     continue;
                 }
@@ -3337,7 +3348,8 @@ impl App {
                     if *on {
                         theme::ACCENT()
                     } else {
-                        theme::TEXT_DIM()
+                        // a lowered track volume is information too
+                        theme::TEXT_DIM().gamma_multiply(if *k == 2 && tr.volume_db < 0.0 { 1.0 } else { show })
                     },
                 );
                 if br.clicked() && *k == 3 {
@@ -3498,7 +3510,7 @@ impl App {
         if px >= x0 - 1.0 && px <= rect.right() {
             painter.line_segment(
                 [pos2(px, rect.top() + 12.0), pos2(px, rect.bottom())],
-                Stroke::new(1.2_f32, theme::ACCENT()),
+                Stroke::new(1.2_f32, theme::SIGNAL()),
             );
             let hr = Rect::from_center_size(pos2(px, rect.top() + 7.0), vec2(10.0, 12.0));
             painter.add(egui::Shape::convex_polygon(
@@ -3509,7 +3521,7 @@ impl App {
                     pos2(px, hr.bottom() + 1.0),
                     pos2(hr.left(), hr.bottom() - 4.0),
                 ],
-                theme::ACCENT(),
+                theme::SIGNAL(),
                 Stroke::NONE,
             ));
         }
@@ -4601,10 +4613,12 @@ mod tests {
         let col = name_column();
         for (k, _) in TRACK_KINDS {
             for folded in [false, true] {
-                assert!(col >= 32.0 + toggle_count(&Track::new(k), folded) as f32 * 19.0 + 4.0, "{k:?} {folded}");
+                assert!(col >= toggles_end(toggle_count(&Track::new(k), folded)) + 4.0, "{k:?} {folded}");
             }
         }
-        assert_eq!(col, 32.0 + 4.0 * 19.0 + 4.0);
+        assert_eq!(col, toggles_end(4) + 4.0);
+        // the name keeps the room it had before the larger toggles
+        assert!(HEADER_W - 8.0 - 6.0 - col >= 46.0);
     }
 
     #[test]
