@@ -124,7 +124,8 @@ jobs:
       - name: Build
         env:
           # address for the opt-in error reports; empty: the feature stays hidden
-          ELAPSE_SENTRY_DSN: ${{ secrets.CUTLINE_SENTRY_DSN }}
+          # new name first; the old one still counts (secret copied from the Cutline repository)
+          ELAPSE_SENTRY_DSN: ${{ secrets.ELAPSE_SENTRY_DSN || secrets.CUTLINE_SENTRY_DSN }}
         run: cargo build --release -p cl-app -p cl-launcher
 
       - name: ONNX Runtime (for subtitles and background removal)
