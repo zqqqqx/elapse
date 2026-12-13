@@ -1,18 +1,18 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Cutline.app for macOS; the release workflow fills in the version -->
+<!-- Elapse.app for macOS; the release workflow fills in the version -->
 <plist version="1.0">
 <dict>
 	<key>CFBundleName</key>
-	<string>Cutline</string>
+	<string>Elapse</string>
 	<key>CFBundleDisplayName</key>
-	<string>Cutline</string>
+	<string>Elapse</string>
 	<key>CFBundleExecutable</key>
-	<string>cutline</string>
+	<string>elapse</string>
 	<key>CFBundleIdentifier</key>
-	<string>io.github.zqqqqx.cutline</string>
+	<string>com.elapse-studio.elapse</string>
 	<key>CFBundleIconFile</key>
-	<string>cutline.icns</string>
+	<string>elapse.icns</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleInfoDictionaryVersion</key>
@@ -28,6 +28,6 @@
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.video</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Cutline records voice-overs with the microphone.</string>
+	<string>Elapse records voice-overs with the microphone.</string>
 </dict>
 </plist>

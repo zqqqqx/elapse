@@ -595,14 +595,14 @@ mod tests {
         assert_eq!(live_prompt(Prompt::default(), None), Prompt::default());
     }
 
-    /// With the model (`CUTLINE_MODELS`, skipped without): one click on the body of a figure of
+    /// With the model (`ELAPSE_MODELS`, skipped without): one click on the body of a figure of
     /// four parts (head, body, two legs) moving right at 120 px/s, 1 px per frame at the 320 px
     /// compared. The mask the overlay draws after the click is
     /// frame 0 of the track, and every tracked frame keeps it, shifted by the motion.
     #[test]
     fn tracked_mask_is_what_the_overlay_showed() {
-        let Some(models) = std::env::var_os("CUTLINE_MODELS").map(cl_analyze::Models::new).filter(|m| m.sam2().is_some() && m.ort_dll().is_some()) else {
-            eprintln!("skipped (CUTLINE_MODELS without the object model)");
+        let Some(models) = std::env::var_os("ELAPSE_MODELS").map(cl_analyze::Models::new).filter(|m| m.sam2().is_some() && m.ort_dll().is_some()) else {
+            eprintln!("skipped (ELAPSE_MODELS without the object model)");
             return;
         };
         if !cl_media::test_tools() {

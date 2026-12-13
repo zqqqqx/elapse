@@ -230,19 +230,19 @@ fn very_large_draft_converts_every_clip() {
 }
 
 /// Ignored measurement: times per import step for a large test draft (needs FFmpeg and the draft
-/// from `mkdraft.py` in F:/cutline-testmedien/import or CUTLINE_IMPORT_DRAFT).
+/// from `mkdraft.py` in F:/cutline-testmedien/import or ELAPSE_IMPORT_DRAFT).
 /// `cargo test --release -p cl-import --test staged -- --ignored --nocapture`
 #[test]
 #[ignore]
 fn measure_big_draft_steps() {
-    // another draft: CUTLINE_IMPORT_DRAFT=<folder or draft_content.json>
-    let dir = std::env::var_os("CUTLINE_IMPORT_DRAFT").map(PathBuf::from).unwrap_or_else(|| {
-        std::env::var_os("CUTLINE_IMPORT_MEDIA")
+    // another draft: ELAPSE_IMPORT_DRAFT=<folder or draft_content.json>
+    let dir = std::env::var_os("ELAPSE_IMPORT_DRAFT").map(PathBuf::from).unwrap_or_else(|| {
+        std::env::var_os("ELAPSE_IMPORT_MEDIA")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("F:/cutline-testmedien/import"))
             .join("grosser_entwurf")
     });
-    assert!(dir.exists(), "missing test draft {} (set CUTLINE_IMPORT_DRAFT)", dir.display());
+    assert!(dir.exists(), "missing test draft {} (set ELAPSE_IMPORT_DRAFT)", dir.display());
     let last: Arc<Mutex<(Step, std::time::Instant, f64)>> = Arc::new(Mutex::new((Step::Read, std::time::Instant::now(), 0.0)));
     let t0 = std::time::Instant::now();
     let slot: Arc<OnceLock<std::sync::Weak<Progress>>> = Arc::default();

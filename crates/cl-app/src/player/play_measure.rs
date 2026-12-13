@@ -1,12 +1,12 @@
 //! Measurement test without a window: player core with real FFmpeg streams (starter thread), real
 //! single-frame decoder and sound without device (the same audio windows as in the app, just not audible).
-//! Five places per project, `CUTLINE_QA_SECS` (default 30) seconds of playback per place, after 10 s
+//! Five places per project, `ELAPSE_QA_SECS` (default 30) seconds of playback per place, after 10 s
 //! an edit (effect + volume), after 20 s a click at another place.
 //!
 //! Run by hand (projects `PL_simple/PL_cut/PL_large.cutline` in the folder):
-//! `CUTLINE_QA_DIR=<folder> cargo test --release -p cl-app --bin cutline play_measure -- --ignored --nocapture`
-//! Proxies are used if they lie in the data folder (`CUTLINE_HOME`) – as in the app.
-//! Endurance run (memory): `CUTLINE_QA_SECS=150 CUTLINE_QA_JUMP=8` jumps every 8 s after the click
+//! `ELAPSE_QA_DIR=<folder> cargo test --release -p cl-app --bin cutline play_measure -- --ignored --nocapture`
+//! Proxies are used if they lie in the data folder (`ELAPSE_HOME`) – as in the app.
+//! Endurance run (memory): `ELAPSE_QA_SECS=150 ELAPSE_QA_JUMP=8` jumps every 8 s after the click
 //! and prints the size of all caches after the startup and at the end (`mem`).
 
 use std::time::Instant;
@@ -61,7 +61,7 @@ struct Run {
     resume_catch_up: u32,
     /// shown frames per layer (stream or single frame), order of the layers in the project
     layer_frames: std::collections::BTreeMap<String, u32>,
-    /// Caches after the startup and at the end (endurance run, `CUTLINE_QA_JUMP`)
+    /// Caches after the startup and at the end (endurance run, `ELAPSE_QA_JUMP`)
     mem: Vec<String>,
     /// Frames/s in the quiet part, only single frames with new content (a still frame does not count)
     fps_new: f64,
@@ -156,7 +156,7 @@ fn drive_parts(mut project: Project, label: &str, start: Time, secs: f64, parts:
     let starter = Starter::new(ctx);
     let mut core: PlayCore<cl_media::FrameStream> = PlayCore::default();
     // comparison "before": without targeted catching up and without automatic quality
-    let baseline = std::env::var_os("CUTLINE_QA_BASELINE").is_some();
+    let baseline = std::env::var_os("ELAPSE_QA_BASELINE").is_some();
     core.catch_up = !baseline;
     let t0 = Instant::now();
     let now = || t0.elapsed().as_secs_f64();
@@ -181,22 +181,22 @@ fn drive_parts(mut project: Project, label: &str, start: Time, secs: f64, parts:
     let mut warm_until = f64::MAX; // count gaps only after the startup
     let mut any_frame = f64::NAN;
     // endurance run: a jump every this many seconds (in addition to the click)
-    let jump_every: Option<f64> = std::env::var("CUTLINE_QA_JUMP").ok().and_then(|s| s.parse().ok());
+    let jump_every: Option<f64> = std::env::var("ELAPSE_QA_JUMP").ok().and_then(|s| s.parse().ok());
     let mut last_jump = 0.0;
     let mut starter_queue = 0i64;
-    let debug = std::env::var_os("CUTLINE_QA_DEBUG").is_some();
+    let debug = std::env::var_os("ELAPSE_QA_DEBUG").is_some();
     let mut still_asked: std::collections::HashMap<u64, (f64, f64)> = Default::default();
     let drag_at = (edit_at + click_at) / 2.0;
-    // `CUTLINE_QA_PAUSE`: Pause and Play at the same place (before the edit); afterwards
+    // `ELAPSE_QA_PAUSE`: Pause and Play at the same place (before the edit); afterwards
     // no streams may open anew nor the quality drop (would falsify the frames/s of the quiet part)
-    let pause_at = if std::env::var_os("CUTLINE_QA_PAUSE").is_some() { edit_at * 0.5 } else { f64::MAX };
+    let pause_at = if std::env::var_os("ELAPSE_QA_PAUSE").is_some() { edit_at * 0.5 } else { f64::MAX };
     let mut paused_since: Option<f64> = None;
     let mut resumed: Option<f64> = None;
     let mut dragging = false;
-    // `CUTLINE_QA_PREROLL`: preroll as when the app is stopped (`App::update_preroll`) – open the stream of the
+    // `ELAPSE_QA_PREROLL`: preroll as when the app is stopped (`App::update_preroll`) – open the stream of the
     // lowest layer ahead, let it rest, attach on Play
     let mut preroll: Option<(PrerollSpec, f64, cl_media::FrameStream)> = None;
-    if std::env::var_os("CUTLINE_QA_PREROLL").is_some() {
+    if std::env::var_os("ELAPSE_QA_PREROLL").is_some() {
         let ns = needs(&project, &layers_in(&project, None, start), start, false, |_| {});
         if let Some(n) = ns.iter().find(|n| n.prefetch.is_none() && n.overlay.is_none() && streamable(&n.clip)) {
             let (div, half) = steps[0];
@@ -442,7 +442,7 @@ fn drive_parts(mut project: Project, label: &str, start: Time, secs: f64, parts:
                     run.proxy |= p != m.path;
                     let mut j = open_job(o, c, m, p, (w, h), sfps, alias);
                     j.source_at = Time((j.source_at - off).0.max(0));
-                    if std::env::var_os("CUTLINE_QA_DEBUG").is_some() {
+                    if std::env::var_os("ELAPSE_QA_DEBUG").is_some() {
                         eprintln!("open ({rel:.2} s, pos {:.2}, level {}) {:04x} {:.2} s: {} from {:.3} {}×{} hw={:?} graph={:?}", playhead.as_secs_f64(), core.quality.level, o.id & 0xffff, o.at.as_secs_f64(), j.path.display(), j.source_at.as_secs_f64(), w, h, j.hw, j.graph);
                     }
                     starter.send(j);
@@ -501,7 +501,7 @@ fn drive_parts(mut project: Project, label: &str, start: Time, secs: f64, parts:
             run.resume_catch_up += st.catch_ups;
             let _ = r;
         }
-        if std::env::var_os("CUTLINE_QA_DEBUG").is_some() && (rel * 2.0).fract() < 0.01 {
+        if std::env::var_os("ELAPSE_QA_DEBUG").is_some() && (rel * 2.0).fract() < 0.01 {
             eprintln!("{rel:.1} s: pos {:.2} {:?} streams {} layers {} prim {:?} frames {} {st:?}", playhead.as_secs_f64(), core.mode(), core.stream_count(), needs.len(), prim.is_some(), prim_frames.len());
         }
         dropped += st.dropped;
@@ -537,12 +537,12 @@ fn drive_parts(mut project: Project, label: &str, start: Time, secs: f64, parts:
     run
 }
 
-/// Measurement, needs the QA projects (see the module doc): `CUTLINE_QA_DIR=<folder> cargo test --release -p cl-app --bin cutline play_measure -- --ignored --nocapture`
+/// Measurement, needs the QA projects (see the module doc): `ELAPSE_QA_DIR=<folder> cargo test --release -p cl-app --bin cutline play_measure -- --ignored --nocapture`
 #[test]
 #[ignore]
 fn play_measure() {
-    let Some(dir) = std::env::var_os("CUTLINE_QA_DIR").map(std::path::PathBuf::from) else {
-        eprintln!("CUTLINE_QA_DIR missing – skipped");
+    let Some(dir) = std::env::var_os("ELAPSE_QA_DIR").map(std::path::PathBuf::from) else {
+        eprintln!("ELAPSE_QA_DIR missing – skipped");
         return;
     };
     if !cl_media::test_tools() {
@@ -552,7 +552,7 @@ fn play_measure() {
     let reg = cl_plugin::Registry::scan([std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins"))]);
     cl_fx::catalog::load_packs(crate::contents::catalog_packs(&reg, "de"));
     // artificial full load: this many computing threads (like other programs on the computer)
-    let stress: usize = std::env::var("CUTLINE_QA_STRESS").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let stress: usize = std::env::var("ELAPSE_QA_STRESS").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let workers: Vec<_> = (0..stress)
         .map(|_| {
@@ -567,8 +567,8 @@ fn play_measure() {
             })
         })
         .collect();
-    let secs: f64 = std::env::var("CUTLINE_QA_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(30.0);
-    let only = std::env::var("CUTLINE_QA_ONLY").ok();
+    let secs: f64 = std::env::var("ELAPSE_QA_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(30.0);
+    let only = std::env::var("ELAPSE_QA_ONLY").ok();
     let plan: [(&str, [f64; 5]); 3] = [
         ("PL_simple", [37.0, 109.0, 335.0, 600.0, 1222.0]),
         ("PL_cut", [3.0, 37.0, 128.0, 335.0, 571.0]),
@@ -584,8 +584,8 @@ fn play_measure() {
             continue;
         };
         let project = Project::from_json(&json).expect("project readable");
-        // measurement with proxies: finish building missing ones (in `CUTLINE_HOME`, not in the app's data folder)
-        if std::env::var_os("CUTLINE_QA_PROXY").is_some() && std::env::var_os("CUTLINE_HOME").is_some() {
+        // measurement with proxies: finish building missing ones (in `ELAPSE_HOME`, not in the app's data folder)
+        if std::env::var_os("ELAPSE_QA_PROXY").is_some() && std::env::var_os("ELAPSE_HOME").is_some() {
             let (h, fps) = (crate::settings::AppSettings::default().proxy_h, project.settings.fps);
             for m in project.media.iter().filter(|m| crate::proxy::wants_proxy(m) && m.path.is_file()) {
                 if crate::proxy::existing_proxy(m, h, fps).is_none() {
@@ -597,7 +597,7 @@ fn play_measure() {
                 }
             }
         }
-        let at: Vec<f64> = match std::env::var("CUTLINE_QA_AT").ok().and_then(|a| a.parse().ok()) {
+        let at: Vec<f64> = match std::env::var("ELAPSE_QA_AT").ok().and_then(|a| a.parse().ok()) {
             Some(a) => vec![a],
             None => at.to_vec(),
         };
@@ -644,7 +644,7 @@ fn play_measure() {
     }
     // generous limits (outside load on the computer must not interfere); in the endurance run with
     // jumps every startup counts as lag – there only look at the caches
-    if std::env::var_os("CUTLINE_QA_JUMP").is_some() {
+    if std::env::var_os("ELAPSE_QA_JUMP").is_some() {
         return;
     }
     for r in &rows {
@@ -655,21 +655,21 @@ fn play_measure() {
     }
 }
 
-/// A project with proxy parts (as in the app with an unfinished proxy build): `CUTLINE_QA_PARTS=
+/// A project with proxy parts (as in the app with an unfinished proxy build): `ELAPSE_QA_PARTS=
 /// <media path>=<parts folder>;…` (folders are written to: concat lists), project
-/// `CUTLINE_QA_DIR/CUTLINE_QA_ONLY.cutline`, places `CUTLINE_QA_AT=a,b,…`, `CUTLINE_QA_SECS`.
+/// `ELAPSE_QA_DIR/ELAPSE_QA_ONLY.cutline`, places `ELAPSE_QA_AT=a,b,…`, `ELAPSE_QA_SECS`.
 /// `cargo test --release -p cl-app --bin cutline parts_measure -- --ignored --nocapture`
 #[test]
 #[ignore]
 fn parts_measure() {
-    let (Some(dir), Ok(spec)) = (std::env::var_os("CUTLINE_QA_DIR"), std::env::var("CUTLINE_QA_PARTS")) else {
+    let (Some(dir), Ok(spec)) = (std::env::var_os("ELAPSE_QA_DIR"), std::env::var("ELAPSE_QA_PARTS")) else {
         return;
     };
-    let name = std::env::var("CUTLINE_QA_ONLY").unwrap_or_else(|_| "PL_large".into());
+    let name = std::env::var("ELAPSE_QA_ONLY").unwrap_or_else(|_| "PL_large".into());
     let project = Project::from_json(&std::fs::read_to_string(std::path::Path::new(&dir).join(format!("{name}.cutline"))).unwrap()).unwrap();
     let parts = spec.split(';').filter_map(|s| s.split_once('=')).map(|(m, d)| (m.into(), d.into())).collect();
-    let secs: f64 = std::env::var("CUTLINE_QA_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(15.0);
-    for a in std::env::var("CUTLINE_QA_AT").unwrap_or_else(|_| "1.0".into()).split(',').filter_map(|a| a.parse::<f64>().ok()) {
+    let secs: f64 = std::env::var("ELAPSE_QA_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(15.0);
+    for a in std::env::var("ELAPSE_QA_AT").unwrap_or_else(|_| "1.0".into()).split(',').filter_map(|a| a.parse::<f64>().ok()) {
         let r = drive_parts(project.clone(), &format!("{name} ab {a}"), Time::from_secs_f64(a), secs, &parts);
         eprintln!("PARTS | {} | play→moving {:.0} ms | before the edit: lag max {:.0} ms, level {} | whole run: lag max {:.0} ms, gap {:.0} ms, dropped/s {:.1}, level {}", r.label, r.moving_ms, r.lag_quiet_ms, r.level_quiet, r.lag_max_ms, r.gap_ms, r.dropped_per_s, r.level_max);
     }
@@ -677,7 +677,7 @@ fn parts_measure() {
 
 /// Cost of the player logic per UI frame without drawing (layers, demand, keys) and per stream frame
 /// (conversion for the texture), at many places of the test projects.
-/// Two 4K layers, the upper one with speed `CUTLINE_QA_TEMPO` (default 2; `rev` = reverse,
+/// Two 4K layers, the upper one with speed `ELAPSE_QA_TEMPO` (default 2; `rev` = reverse,
 /// `kurve` = speed curve, `scale` = size keyframes): both layers must show frames continuously
 /// (follow-up test K7: the speed-2 layer stayed a still image).
 /// `cargo test --release -p cl-app --bin cutline tempo_layers -- --ignored --nocapture`
@@ -688,7 +688,7 @@ fn tempo_layers() {
     if !cl_media::test_tools() || !a.is_file() || !b.is_file() {
         return;
     }
-    let mode = std::env::var("CUTLINE_QA_TEMPO").unwrap_or_else(|_| "2".into());
+    let mode = std::env::var("ELAPSE_QA_TEMPO").unwrap_or_else(|_| "2".into());
     let (ma, mb) = (cl_media::probe(a).unwrap(), cl_media::probe(b).unwrap());
     let mut p = Project::new("tempo");
     p.settings.fps = Rational::new(60, 1);
@@ -715,7 +715,7 @@ fn tempo_layers() {
     v2.clips.push(c);
     p.timeline.tracks = vec![v1, v2];
     p.media = vec![ma, mb];
-    let secs: f64 = std::env::var("CUTLINE_QA_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(12.0);
+    let secs: f64 = std::env::var("ELAPSE_QA_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(12.0);
     for at in [20.0, 33.0] {
         let r = drive(p.clone(), &format!("Tempo {mode} ab {at}"), Time::from_secs_f64(at), secs);
         eprintln!("{}: frames per layer {:?}, frames/s bottom {:.1}, single frames {}/{}", r.label, r.layer_frames, r.fps, r.stills_req, r.stills_shown);
@@ -723,11 +723,11 @@ fn tempo_layers() {
     }
 }
 
-/// Measurement of the per-frame layer/hash cost, needs the QA projects: `CUTLINE_QA_DIR=<folder> cargo test --release -p cl-app --bin cutline player_cost -- --ignored --nocapture`
+/// Measurement of the per-frame layer/hash cost, needs the QA projects: `ELAPSE_QA_DIR=<folder> cargo test --release -p cl-app --bin cutline player_cost -- --ignored --nocapture`
 #[test]
 #[ignore]
 fn player_cost() {
-    let Some(dir) = std::env::var_os("CUTLINE_QA_DIR").map(std::path::PathBuf::from) else {
+    let Some(dir) = std::env::var_os("ELAPSE_QA_DIR").map(std::path::PathBuf::from) else {
         return;
     };
     for name in ["PL_cut", "PL_large"] {
@@ -761,17 +761,17 @@ fn player_cost() {
     eprintln!("stream frame 1280×720 → texture frame: {:.2} ms", t0.elapsed().as_secs_f64() * 1e3 / 50.0);
 }
 
-/// One clip without proxy (`CUTLINE_HOME` on an empty folder): reverse (frames/s, `new` =
-/// frames with new content) or forwards (Play → first frame). `CUTLINE_H4_FILES=a;b`,
-/// `CUTLINE_H4_MODE=rev|fwd`, `CUTLINE_QA_AT`, `CUTLINE_QA_SECS` (for frames/s ≥ 25: quiet part 2–10 s)
+/// One clip without proxy (`ELAPSE_HOME` on an empty folder): reverse (frames/s, `new` =
+/// frames with new content) or forwards (Play → first frame). `ELAPSE_H4_FILES=a;b`,
+/// `ELAPSE_H4_MODE=rev|fwd`, `ELAPSE_QA_AT`, `ELAPSE_QA_SECS` (for frames/s ≥ 25: quiet part 2–10 s)
 /// `cargo test --release -p cl-app --bin cutline h4_measure -- --ignored --nocapture`
 #[test]
 #[ignore]
 fn h4_measure() {
-    let files = std::env::var("CUTLINE_H4_FILES").unwrap_or_default();
-    let rev = std::env::var("CUTLINE_H4_MODE").as_deref() == Ok("rev");
-    let secs: f64 = std::env::var("CUTLINE_QA_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(8.0);
-    let at: f64 = std::env::var("CUTLINE_QA_AT").ok().and_then(|s| s.parse().ok()).unwrap_or(5.0);
+    let files = std::env::var("ELAPSE_H4_FILES").unwrap_or_default();
+    let rev = std::env::var("ELAPSE_H4_MODE").as_deref() == Ok("rev");
+    let secs: f64 = std::env::var("ELAPSE_QA_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(8.0);
+    let at: f64 = std::env::var("ELAPSE_QA_AT").ok().and_then(|s| s.parse().ok()).unwrap_or(5.0);
     for f in files.split(';').filter(|s| !s.is_empty()) {
         let m = cl_media::probe(std::path::Path::new(f)).unwrap();
         let mut p = Project::new("h4");

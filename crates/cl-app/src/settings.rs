@@ -69,6 +69,8 @@ pub struct AppSettings {
     pub skipped_version: Option<String>,
     /// Last started version (for „What's new“ after an update)
     pub last_version: Option<String>,
+    /// Updated from Cutline through the old updater: „What's new“ offers the new setup until it ran
+    pub setup_hint: bool,
     /// Plugin ID → active (overrides the manifest's `default_enabled`)
     pub plugin_states: std::collections::BTreeMap<String, bool>,
     /// Packs whose entries do not appear in the tabs (they stay switched on)
@@ -90,6 +92,9 @@ pub struct AppSettings {
     pub theme: String,
     /// Accent color: „auto“ (neutral), preset id from `theme::ACCENTS` or „#RRGGBB“
     pub accent: String,
+    /// Signal color (playhead, in/out marks, export): „auto“ (coral), preset id from
+    /// `theme::SIGNALS` or „#RRGGBB“
+    pub signal: String,
     /// Small animations (hover, fade-in, export)
     pub animations: bool,
     /// Own project folder (`None` = in the data folder)
@@ -162,6 +167,7 @@ impl Default for AppSettings {
             update_popup: true,
             skipped_version: None,
             last_version: None,
+            setup_hint: false,
             plugin_states: Default::default(),
             hidden_packs: Vec::new(),
             import_capcut: true,
@@ -173,6 +179,7 @@ impl Default for AppSettings {
             use_cases: Vec::new(),
             theme: "dark".into(),
             accent: "auto".into(),
+            signal: "auto".into(),
             animations: true,
             projects_dir: None,
             backup_minutes: 5,
@@ -236,7 +243,7 @@ impl AppSettings {
         if !Self::path().is_file() {
             s.ui_scale = crate::chrome::load_ui_scale();
         }
-        if let Some(v) = std::env::var("CUTLINE_UI_SCALE")
+        if let Some(v) = std::env::var("ELAPSE_UI_SCALE")
             .ok()
             .and_then(|v| v.parse::<f32>().ok())
         {
@@ -246,6 +253,7 @@ impl AppSettings {
         paths::set_projects_dir(s.projects_dir.clone());
         crate::theme::set_animations(s.animations);
         crate::theme::set_accent(&s.accent);
+        crate::theme::set_signal(&s.signal);
         crate::audio::set_output_device(s.audio_device.clone());
         crate::proxy::set_encoder_pref(&s.hw_encoder);
         if s.cache_days > 0 {
@@ -319,6 +327,7 @@ impl AppSettings {
             Section::General => {
                 self.theme = d.theme;
                 self.accent = d.accent;
+                self.signal = d.signal;
                 self.animations = d.animations;
                 self.ui_scale = d.ui_scale;
                 self.start_on_home = d.start_on_home;
@@ -424,7 +433,7 @@ const SECTIONS: [(Section, &str, &str); 15] = [
     (Section::Updates, icon::ARROW_CIRCLE_UP, "Updates"),
     (Section::Integrations, icon::PUZZLE_PIECE, "Plugins and accounts"),
     (Section::Import, icon::DOWNLOAD_SIMPLE, "Import"),
-    (Section::About, icon::INFO, "About Cutline"),
+    (Section::About, icon::INFO, "About Elapse"),
 ];
 
 impl App {
@@ -668,6 +677,7 @@ impl App {
             Section::General => {
                 theme::set_animations(self.settings.animations);
                 theme::set_accent(&self.settings.accent);
+                theme::set_signal(&self.settings.signal);
                 theme::select(ctx, &self.settings.theme);
                 theme::apply(ctx);
                 self.ui_scale = self.settings.ui_scale;
@@ -709,8 +719,8 @@ impl App {
                     egui::ComboBox::from_id_salt("set-lang")
                         .selected_text(crate::tr(self.i18n.lang().native_name()))
                         .show_ui(ui, |ui| {
-                            // pseudo-language only in developer builds (debug or CUTLINE_SHOTS)
-                            let dev = cfg!(debug_assertions) || std::env::var_os("CUTLINE_SHOTS").is_some();
+                            // pseudo-language only in developer builds (debug or ELAPSE_SHOTS)
+                            let dev = cfg!(debug_assertions) || std::env::var_os("ELAPSE_SHOTS").is_some();
                             for l in cl_i18n::Lang::ALL.into_iter().filter(|l| dev || *l != cl_i18n::Lang::Pseudo) {
                                 if ui
                                     .selectable_label(
@@ -776,44 +786,20 @@ impl App {
                     });
                 });
                 theme::row(ui, "Accent color", |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        let mut pick = None;
-                        for (id, name, dark, light) in theme::ACCENTS {
-                            let (r, resp) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click());
-                            let c = match (id, theme::pal().dark) {
-                                ("auto", _) => theme::pal().accent,
-                                (_, true) => dark,
-                                _ => light,
-                            };
-                            let on = self.settings.accent == id;
-                            ui.painter().circle_filled(r.center(), 9.0, c);
-                            if on || resp.hovered() {
-                                let s = if on { egui::Stroke::new(2.0_f32, theme::TEXT()) } else { egui::Stroke::new(1.0_f32, theme::TEXT_DIM()) };
-                                ui.painter().circle_stroke(r.center(), 11.5, s);
-                            }
-                            if resp.on_hover_text(crate::tr(name)).clicked() {
-                                pick = Some(id.to_string());
-                            }
-                        }
-                        // Own color: color picker, saved as „#RRGGBB“
-                        let custom = self.settings.accent.starts_with('#');
-                        let [r, g, b, _] = theme::ACCENT().to_array();
-                        let mut rgb = egui::Color32::from_hex(&self.settings.accent).map_or([r, g, b], |c| [c.r(), c.g(), c.b()]);
-                        ui.add_space(4.0);
-                        if ui.color_edit_button_srgb(&mut rgb).on_hover_text(crate::tr("Custom color")).changed() {
-                            pick = Some(format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]));
-                        }
-                        if custom {
-                            ui.label(RichText::new(crate::tr("Custom color")).small().color(theme::TEXT_DIM()));
-                        }
-                        if let Some(spec) = pick {
-                            theme::set_accent(&spec);
-                            self.settings.accent = spec;
-                            // shortcut: saves every frame while dragging in the color picker, possibly save only on close
-                            self.settings.save();
-                            theme::apply(ui.ctx());
-                        }
-                    });
+                    if let Some(spec) = color_choice(ui, &theme::ACCENTS, &self.settings.accent, theme::ACCENT()) {
+                        theme::set_accent(&spec);
+                        self.settings.accent = spec;
+                        // shortcut: saves every frame while dragging in the color picker, possibly save only on close
+                        self.settings.save();
+                        theme::apply(ui.ctx());
+                    }
+                });
+                theme::row(ui, "Signal color", |ui| {
+                    if let Some(spec) = color_choice(ui, &theme::SIGNALS, &self.settings.signal, theme::SIGNAL()) {
+                        theme::set_signal(&spec);
+                        self.settings.signal = spec;
+                        self.settings.save();
+                    }
                 });
                 // Arrangement of the large panels (tiles with a mini sketch), see layout.rs
                 self.arrangement_settings(ui);
@@ -1152,7 +1138,7 @@ impl App {
                         )))
                         .clicked()
                     {
-                        let cfg = serde_json::json!({ "mcpServers": { "cutline": {
+                        let cfg = serde_json::json!({ "mcpServers": { "elapse": {
                             "type": "http", "url": format!("http://127.0.0.1:{port}/mcp"),
                             "headers": { "Authorization": format!("Bearer {token}") } } } });
                         ui.ctx()
@@ -1176,7 +1162,7 @@ impl App {
                 }
                 theme::section(ui, "Without the running app (stdio)");
                 ui.label(
-                    RichText::new(crate::tr("cutline --mcp project.cutline"))
+                    RichText::new(crate::tr("elapse --mcp project.elapse"))
                         .monospace()
                         .color(theme::TEXT_DIM()),
                 );
@@ -1232,6 +1218,48 @@ impl App {
             }
         }
     }
+}
+
+/// Color swatches for accent or signal plus an own color (color picker, saved as „#RRGGBB“).
+/// Returns the new spec when the user picks one.
+fn color_choice(
+    ui: &mut egui::Ui,
+    presets: &[(&str, &str, egui::Color32, egui::Color32)],
+    current: &str,
+    shown: egui::Color32,
+) -> Option<String> {
+    let mut pick = None;
+    ui.horizontal_wrapped(|ui| {
+        let p = theme::pal();
+        for &(id, name, dark, light) in presets {
+            let (r, resp) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click());
+            // the accent's „auto“ follows the palette's own neutral accent
+            let c = match (id, p.dark) {
+                ("auto", _) if presets[0].2 == theme::PALETTES[0].accent => p.accent,
+                (_, true) => dark,
+                _ => light,
+            };
+            let on = current == id;
+            ui.painter().circle_filled(r.center(), 9.0, c);
+            if on || resp.hovered() {
+                let s = if on { egui::Stroke::new(2.0_f32, theme::TEXT()) } else { egui::Stroke::new(1.0_f32, theme::TEXT_DIM()) };
+                ui.painter().circle_stroke(r.center(), 11.5, s);
+            }
+            if resp.on_hover_text(crate::tr(name)).clicked() {
+                pick = Some(id.to_string());
+            }
+        }
+        let [r, g, b, _] = shown.to_array();
+        let mut rgb = egui::Color32::from_hex(current).map_or([r, g, b], |c| [c.r(), c.g(), c.b()]);
+        ui.add_space(4.0);
+        if ui.color_edit_button_srgb(&mut rgb).on_hover_text(crate::tr("Custom color")).changed() {
+            pick = Some(format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]));
+        }
+        if current.starts_with('#') {
+            ui.label(RichText::new(crate::tr("Custom color")).small().color(theme::TEXT_DIM()));
+        }
+    });
+    pick
 }
 
 #[cfg(test)]
@@ -1392,6 +1420,7 @@ mod tests {
             s.onboarding_done = true;
             s.theme = "light".into();
             s.accent = "#FF0000".into();
+            s.signal = "blue".into();
             s.ui_scale = 1.4;
             s.layout.assets_right = true;
             s.layout_locked = true;

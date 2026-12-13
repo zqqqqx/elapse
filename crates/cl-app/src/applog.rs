@@ -30,7 +30,7 @@ const PANIC: &str = "Panic";
 use cl_core::legacy::old;
 const LIMIT_NOTE: &str = "File size limit reached – only warnings and errors from here on";
 const DAY_MS: i64 = 86_400_000;
-/// Targets Cutline itself uses with `target:` (everything with `cutline::…` belongs anyway)
+/// Targets Elapse itself uses with `target:` (everything with `elapse::…` belongs anyway)
 const OWN: &[&str] = &["session", "system", "perf", "project", "export", "proxy", "update", "pack", "import", "message", "playback"];
 
 pub struct Rec {
@@ -128,12 +128,12 @@ pub fn parse_stamp(line: &str) -> Option<i64> {
 
 /// Daily file for this point in time (local time)
 pub fn file_name(ms: i64, off: i64) -> String {
-    format!("cutline-{}.log", &stamp(ms, off)[..10])
+    format!("elapse-{}.log", &stamp(ms, off)[..10])
 }
 
-/// Day (since 1970) from `cutline-YYYY-MM-DD.log`
+/// Day (since 1970) from `elapse-YYYY-MM-DD.log` (`cutline-…` up to 0.28)
 fn file_day(name: &str) -> Option<i64> {
-    let d = name.strip_prefix("cutline-")?.strip_suffix(".log")?;
+    let d = name.strip_prefix("elapse-").or_else(|| name.strip_prefix("cutline-"))?.strip_suffix(".log")?;
     let p: Vec<i64> = d.split('-').map(|x| x.parse().ok()).collect::<Option<_>>()?;
     (p.len() == 3 && d.len() == 10).then(|| days_from_civil(p[0], p[1], p[2]))
 }
@@ -288,7 +288,7 @@ pub fn tilde(text: &str, home: &str) -> String {
 const NAME_EXTS: &[&str] = &[
     "mp4", "mov", "mkv", "webm", "avi", "m4v", "mts", "m2ts", "wmv", "flv", "3gp", "mxf", "mpg", "mpeg", "ts", "mp3", "wav",
     "m4a", "aac", "flac", "ogg", "opus", "wma", "aif", "aiff", "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff",
-    "heic", "svg", "cutline", "srt", "vtt", "ass", "ttf", "otf", "zip", "lut", "cube",
+    "heic", "svg", "elapse", "cutline", "srt", "vtt", "ass", "ttf", "otf", "zip", "lut", "cube",
 ];
 
 /// Single file names (`kaputt_text.mp4`) become `<file>` with extension; already replaced ones (`<path>.mp4`)
@@ -630,7 +630,7 @@ pub fn flush() {
 struct Logger;
 
 fn own(target: &str) -> bool {
-    target.starts_with("cutline") || OWN.contains(&target)
+    target.starts_with("elapse") || OWN.contains(&target)
 }
 
 impl log::Log for Logger {
@@ -641,7 +641,7 @@ impl log::Log for Logger {
         if !self.enabled(r.metadata()) {
             return;
         }
-        let area = r.target().strip_prefix("cutline::").unwrap_or(r.target());
+        let area = r.target().strip_prefix("elapse::").unwrap_or(r.target());
         let msg = r.args().to_string();
         crate::report::observe(r.level(), area, &msg, own(r.target()));
         // previous error output stays visible in the console
@@ -662,7 +662,7 @@ static LOGGER: Logger = Logger;
 /// Set up the log for the program (writer thread, `log` facade, panic hook)
 pub fn init() {
     init_at(crate::paths::logs_dir(), true);
-    log::info!(target: "session", "{START} pid={} · Cutline {} ({})", std::process::id(), env!("CARGO_PKG_VERSION"), build());
+    log::info!(target: "session", "{START} pid={} · Elapse {} ({})", std::process::id(), env!("CARGO_PKG_VERSION"), build());
 }
 
 fn init_at(dir: PathBuf, check: bool) {
@@ -715,7 +715,7 @@ pub fn session_end() {
     flush();
 }
 
-/// Measurement line (`CUTLINE_PERF`): to stderr as before, additionally into the log
+/// Measurement line (`ELAPSE_PERF`): to stderr as before, additionally into the log
 macro_rules! perf_line {
     ($($t:tt)*) => {{
         let s = format!($($t)*);
@@ -861,11 +861,11 @@ pub fn system_info() -> &'static str {
         }));
         let hw = hw_encoders(&encoders);
         if let Some(v) = ffmpeg_too_old(version.lines().next().unwrap_or("")) {
-            log::warn!(target: "system", "FFmpeg {v} is too old: Cutline needs {MIN_FFMPEG} or newer");
+            log::warn!(target: "system", "FFmpeg {v} is too old: Elapse needs {MIN_FFMPEG} or newer");
             *OLD_FFMPEG.lock().unwrap_or_else(|e| e.into_inner()) = Some(v);
         }
         format!(
-            "Cutline {} ({}, {} {})\nSystem: {}\nCPU: {} cores · memory: {}\nFFmpeg: {path} · {}\nHardware-Encoder: {}",
+            "Elapse {} ({}, {} {})\nSystem: {}\nCPU: {} cores · memory: {}\nFFmpeg: {path} · {}\nHardware-Encoder: {}",
             env!("CARGO_PKG_VERSION"),
             build(),
             std::env::consts::OS,
@@ -957,7 +957,7 @@ pub fn header(system: &str, ui: &str, mut settings: serde_json::Value, packages:
     scrub_settings(&mut settings);
     let packs: Vec<String> = packages.iter().map(|(id, v, on)| format!("{id} {v}{}", if *on { "" } else { " (off)" })).collect();
     let text = format!(
-        "Cutline log · exported {}\n{system}\n{ui}\nPacks: {}\nProject: {}\nSettings: {}\n\n---- Log of the last 24 hours ----\n",
+        "Elapse log · exported {}\n{system}\n{ui}\nPacks: {}\nProject: {}\nSettings: {}\n\n---- Log of the last 24 hours ----\n",
         stamp(now, offset()),
         packs.join(", "),
         project.as_deref().unwrap_or("none"),
@@ -984,15 +984,15 @@ pub fn export_text(dir: &Path, head: &str, now: i64, home: &str) -> String {
 /// Suggested file name: `cutline-protokoll-YYYY-MM-DD-HHMM.txt`
 pub fn export_name(now: i64) -> String {
     let s = stamp(now, offset());
-    format!("cutline-log-{}-{}{}.txt", &s[..10], &s[11..13], &s[14..16])
+    format!("elapse-log-{}-{}{}.txt", &s[..10], &s[11..13], &s[14..16])
 }
 
 impl crate::app::App {
     /// Settings → About Cutline: „Export log“
     pub fn export_log(&mut self, ctx: &egui::Context) {
         let now = now_ms();
-        // Click test without a file dialog: target from the environment (only with CUTLINE_SHOTS)
-        let target = match std::env::var_os("CUTLINE_LOG_EXPORT").filter(|_| std::env::var_os("CUTLINE_SHOTS").is_some()) {
+        // Click test without a file dialog: target from the environment (only with ELAPSE_SHOTS)
+        let target = match std::env::var_os("ELAPSE_LOG_EXPORT").filter(|_| std::env::var_os("ELAPSE_SHOTS").is_some()) {
             Some(p) => Some(PathBuf::from(p)),
             None => crate::dialog().add_filter(crate::tr("Text file"), &["txt"]).set_file_name(export_name(now)).save_file(),
         };
@@ -1069,7 +1069,7 @@ pub fn crash_notice(ctx: &egui::Context, app: &mut crate::app::App) {
             crate::dialog::frame(ctx).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(icon::WARNING_CIRCLE).color(theme::TEXT_DIM()));
-                    ui.label(crate::tr("Cutline quit unexpectedly last time"));
+                    ui.label(crate::tr("Elapse quit unexpectedly last time"));
                     if ui.add(theme::secondary("Export log")).clicked() {
                         app.export_log(ctx);
                     }
@@ -1184,11 +1184,12 @@ mod tests {
             }
         }
         assert_eq!(stamp(1_763_215_402_123, 3600), "2025-11-15 15:03:22.123 +01:00");
-        assert_eq!(file_name(1_763_247_600_000, 3600), "cutline-2025-11-16.log", "midnight local time");
+        assert_eq!(file_name(1_763_247_600_000, 3600), "elapse-2025-11-16.log", "midnight local time");
         for bad in ["", "2026-11-15", "2026-13-15 10:00:00.000 +01:00 x", "2026-11-15 10:00:00.000 01:00 x", "xxxx-11-15 10:00:00.000 +01:00", "    at main.rs"] {
             assert_eq!(parse_stamp(bad), None, "{bad:?}");
         }
-        assert_eq!(file_day("cutline-2026-11-15.log"), Some(days_from_civil(2026, 11, 15)));
+        assert_eq!(file_day("cutline-2026-11-15.log"), Some(days_from_civil(2026, 11, 15)), "files of the old name");
+        assert_eq!(file_day("elapse-2026-11-15.log"), Some(days_from_civil(2026, 11, 15)));
         assert_eq!(file_day("cutline-protokoll.txt"), None);
         assert_eq!(civil(days_from_civil(2024, 2, 29)), (2024, 2, 29));
     }
@@ -1422,11 +1423,11 @@ mod tests {
     }
 
     /// Child process for [`panic_hook_logs_message_and_place`] – not a test of its own: the parent starts it with
-    /// `CUTLINE_LOG_CHILD=<dir>`; ignored so it never runs alone.
+    /// `ELAPSE_LOG_CHILD=<dir>`; ignored so it never runs alone.
     #[test]
     #[ignore]
     fn panic_child() {
-        let Some(dir) = std::env::var_os("CUTLINE_LOG_CHILD") else { return };
+        let Some(dir) = std::env::var_os("ELAPSE_LOG_CHILD") else { return };
         init_at(PathBuf::from(dir), false);
         log::info!(target: "project", "via the facade");
         log::info!(target: "wgpu_core::device", "foreign info");
@@ -1439,7 +1440,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["applog::tests::panic_child", "--exact", "--ignored", "--nocapture", "--test-threads=1"])
-            .env("CUTLINE_LOG_CHILD", d.path())
+            .env("ELAPSE_LOG_CHILD", d.path())
             .env("RUST_BACKTRACE", "0")
             .output()
             .unwrap();

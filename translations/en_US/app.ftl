@@ -1,6 +1,6 @@
-# Cutline – English
+# Elapse – English
 
-app-title = Cutline
+app-title = Elapse
 menu = Menu
 export = Export
 coming-in-phase = Coming in phase { $phase }

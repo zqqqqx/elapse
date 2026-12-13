@@ -330,7 +330,7 @@ fn fill(to: &str, vals: &[impl AsRef<str>]) -> String {
 
 fn report_missing(s: &str) {
     static SEEN: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
-    let Ok(path) = std::env::var("CUTLINE_MISSING_TR") else {
+    let Ok(path) = std::env::var("ELAPSE_MISSING_TR") else {
         return;
     };
     let seen = SEEN.get_or_init(Default::default);

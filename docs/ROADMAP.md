@@ -1,8 +1,8 @@
 # Roadmap
 
-Cutline is the open video editor for creators: easy to use, fast, and entirely on your machine. It is made for
+Elapse is the open video editor for creators: easy to use, fast, and entirely on your machine. It is made for
 content creators (YouTube, Shorts/TikTok/Reels, streaming, podcasts) who publish often, in several formats, and need
-to get from a raw recording to a finished clip fast. The current release is v0.28.2; phases 0–4 are done.
+to get from a raw recording to a finished clip fast. The current release is v0.29.0; phases 0–4 are done.
 
 ## Next releases
 
@@ -89,7 +89,7 @@ Legend: ⏳ planned · 🔨 in progress · ✅ done
 | **Relink missing media** and **collect & archive** (project + used files + fonts in one folder) | Move projects between PCs or editors |
 | **Auto backups** every N minutes with version list and one-click restore; crash recovery | Never lose an episode |
 | **Proxy media** for 1440p/4K/high-frame-rate recordings, created in the background | Smooth editing of long recordings |
-| **Customizable shortcuts** with presets (Cutline, Premiere-like, Resolve-like) | Muscle memory from other editors |
+| **Customizable shortcuts** with presets (Elapse, Premiere-like, Resolve-like) | Muscle memory from other editors |
 | **Second-monitor preview** (fullscreen player on another screen) | Watch while editing |
 | **Audio meters** in the player and per track, loudness readout (LUFS) | Consistent levels across episodes |
 | **Project templates**: intro, outro, lower thirds, end screen ready to fill | Same structure every week |
@@ -101,7 +101,7 @@ Legend: ⏳ planned · 🔨 in progress · ✅ done
 
 | Feature | Why |
 |---|---|
-| **Multi-POV sync**: drop several recordings of the same scene, Cutline aligns them by audio | Every player or camera recorded the scene – no manual syncing |
+| **Multi-POV sync**: drop several recordings of the same scene, Elapse aligns them by audio | Every player or camera recorded the scene – no manual syncing |
 | **Multicam editing**: switch angles live while playing (1–9), then fine-tune the cuts | Cut dialogue scenes between viewpoints in real time |
 | **Speaker tracks**: import per-speaker recordings from voice calls (one file per person), name and color each speaker, align to the scene | Clean voices, separate volume per person |
 | **Text-based editing**: edit the video by editing its transcript – delete words, reorder sentences | Cut dialogue like a document |
@@ -153,7 +153,7 @@ Legend: ⏳ planned · 🔨 in progress · ✅ done
 
 **5.4 status (partly done):** shipped and off by default: **Freesound** (search in the Audio tab, preview, download into the library with license and author), **Pexels** (videos and photos in the Media tab, saved next to the project), **Story tools** (characters, dialogue boxes, name tags). Keys are entered under Settings → Integrations and stay on your computer. Voice-call recordings became a core tool (see 5.2). Moved to later: Pixabay, Google Fonts, OBS, YouTube upload, local text-to-speech, character portraits, asset pack registry.
 
-### 5.5 Where Cutline goes further than typical free editors
+### 5.5 Where Elapse goes further than typical free editors
 
 - **No account, no paywall, no watermark, no upload.** Every feature, including captions and
   background removal, runs on your computer.

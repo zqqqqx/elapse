@@ -7,6 +7,7 @@
 mod document;
 mod fx;
 pub mod legacy;
+pub mod rename;
 mod model;
 mod ops;
 mod paste;

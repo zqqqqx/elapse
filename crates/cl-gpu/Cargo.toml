@@ -1,6 +1,6 @@
 [package]
 name = "cl-gpu"
-description = "Cutline: transitions as WGSL shaders (headless via wgpu), same function for preview and export"
+description = "Elapse: transitions as WGSL shaders (headless via wgpu), same function for preview and export"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

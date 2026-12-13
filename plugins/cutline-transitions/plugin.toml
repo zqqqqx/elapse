@@ -8,7 +8,7 @@ api = 1
 kind = "asset-pack"
 name = { de = "Übergänge", en = "Transitions" }
 description = { de = "Shader-Übergänge: Reißschwenk, Zoom-Stoß, Würfel, Glitch, Licht und mehr", en = "Shader transitions: whip pans, zoom punches, cube, glitch, light and more" }
-authors = ["Cutline project"]
+authors = ["Elapse project"]
 license = "CC0-1.0"
 
 [[asset]]

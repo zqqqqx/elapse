@@ -1,8 +1,8 @@
-# Cutline – Deutsch
+# Elapse – Deutsch
 # Glossar: Frame = Einzelbild (nie „Rahmen“), Clip, Spur, Zeitleiste, Übergang,
 # Keyframe, Mitteltöne (nie „Mittelgrau“), „Frei“ beim Zuschneiden (nie „Kostenlos“).
 
-app-title = Cutline
+app-title = Elapse
 menu = Menü
 export = Exportieren
 coming-in-phase = Kommt in Phase { $phase }

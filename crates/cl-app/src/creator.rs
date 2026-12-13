@@ -637,7 +637,7 @@ impl App {
                     (p.settings.width, p.settings.height)
                 };
                 let tmp =
-                    std::env::temp_dir().join(format!("cutline-thumb-{}.mp4", std::process::id()));
+                    std::env::temp_dir().join(format!("elapse-thumb-{}.mp4", std::process::id()));
                 let res = crate::thumb::export_frames(&p, t, size, &fonts, &tmp)
                     .and_then(|_| crate::thumb::first_png(&tmp, &out));
                 let _ = std::fs::remove_file(&tmp);

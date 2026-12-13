@@ -6,7 +6,7 @@ api = 1
 kind = "asset-pack"
 name = { de = "Basis-Effekte", en = "Basic effects" }
 description = { de = "Grundausstattung an Effekten und Filtern", en = "Essential effects and filters" }
-authors = ["Cutline project"]
+authors = ["Elapse project"]
 license = "CC0-1.0"
 
 [[asset]]

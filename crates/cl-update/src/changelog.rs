@@ -310,10 +310,10 @@ mod tests {
         assert_eq!(parse_json(r#"{"format": 1, "versions": []}"#), Some(Vec::new()));
     }
 
-    /// Without `sh` the script tests are skipped visibly; with `CUTLINE_REQUIRE_TOOLS=1` that fails.
+    /// Without `sh` the script tests are skipped visibly; with `ELAPSE_REQUIRE_TOOLS=1` that fails.
     /// (cl-update does not depend on cl-media, so this does not use `cl_media::test_tools`.)
     fn no_sh() {
-        assert!(std::env::var("CUTLINE_REQUIRE_TOOLS").as_deref() != Ok("1"), "no sh but CUTLINE_REQUIRE_TOOLS=1");
+        assert!(std::env::var("ELAPSE_REQUIRE_TOOLS").as_deref() != Ok("1"), "no sh but ELAPSE_REQUIRE_TOOLS=1");
         eprintln!("skipped (no sh)");
     }
 

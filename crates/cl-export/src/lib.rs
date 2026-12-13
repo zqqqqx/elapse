@@ -585,7 +585,7 @@ fn wants_audio(s: &ExportSettings) -> bool {
 /// Work folder `cutline-export-<pid>-…`: the process id lets the next start remove the
 /// folder of a crashed export at once (it can hold GBs), see `update::cleanup_temp` in the app.
 fn export_workdir() -> std::io::Result<tempfile::TempDir> {
-    tempfile::Builder::new().prefix(&format!("cutline-export-{}-", std::process::id())).tempdir()
+    tempfile::Builder::new().prefix(&format!("elapse-export-{}-", std::process::id())).tempdir()
 }
 
 /// A single pass (small and medium projects).
@@ -2040,7 +2040,7 @@ pub fn spawn_audio_window_tempo(
         return Err(ExportError::Empty);
     }
     let workdir = tempfile::Builder::new()
-        .prefix("cutline-audio-")
+        .prefix("elapse-audio-")
         .tempdir()?;
     let (inputs, mut graph, mut label) = audio_window_graph(p, from, end)?;
     if (tempo - 1.0).abs() > 1e-6 {
@@ -4022,7 +4022,7 @@ mod tests {
         static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
         DIR.get_or_init(|| {
             use cl_fx::catalog::{Entry, Kind, Pack, PackInfo, Payload};
-            let tmp = tempfile::Builder::new().prefix("cutline-shader-test").tempdir().unwrap();
+            let tmp = tempfile::Builder::new().prefix("elapse-shader-test").tempdir().unwrap();
             let dir = tmp.path();
             std::fs::write(dir.join("wipe.wgsl"), WIPE).unwrap();
             std::fs::write(dir.join("broken.wgsl"), "fn transition( broken").unwrap();

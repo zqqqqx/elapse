@@ -1,9 +1,9 @@
-//! Developer aid for click tests: with `CUTLINE_SHOTS=<folder>` Cutline reads input from the file
+//! Developer aid for click tests: with `ELAPSE_SHOTS=<folder>` Cutline reads input from the file
 //! `<folder>/input` (one line per step) and feeds it in as egui events – without a real
 //! mouse pointer, so also with a covered window or a switched-off monitor. Once everything has played,
 //! `<folder>/input.done` is created. Without the variable nothing happens.
 //!
-//! Lines (coordinates = pixels in the window image, as in the images from `CUTLINE_SHOTS`):
+//! Lines (coordinates = pixels in the window image, as in the images from `ELAPSE_SHOTS`):
 //! `move X Y` · `click X Y [mods]` · `rclick X Y` · `dclick X Y` · `drag X1 Y1 X2 Y2 [mods]` ·
 //! `wheel X Y DX DY [mods]` · `key NAME [mods]` · `text …` — `mods` e.g. `ctrl+shift`.
 //! `drop X Y PATH[|PATH…]`: drag files over the spot as from Explorer and drop them there.
@@ -30,7 +30,7 @@ static QUEUE: Mutex<VecDeque<Step>> = Mutex::new(VecDeque::new());
 
 fn dir() -> Option<&'static PathBuf> {
     static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
-    DIR.get_or_init(|| std::env::var_os("CUTLINE_SHOTS").filter(|d| !d.is_empty()).map(PathBuf::from))
+    DIR.get_or_init(|| std::env::var_os("ELAPSE_SHOTS").filter(|d| !d.is_empty()).map(PathBuf::from))
         .as_ref()
 }
 

@@ -5,7 +5,7 @@
 //! and the result checked. New test project = just put a saved
 //! project file into the folder.
 //!
-//! `CUTLINE_EXPORT_PROJECT=<file.cutline>` instead exports a project with its
+//! `ELAPSE_EXPORT_PROJECT=<file.cutline>` instead exports a project with its
 //! real media at full size and prints the time (measuring the export speed).
 
 use std::path::{Path, PathBuf};
@@ -98,7 +98,7 @@ fn export_test_projects() {
     if !cl_media::test_tools() {
         return;
     }
-    if let Some(f) = std::env::var_os("CUTLINE_EXPORT_PROJECT") {
+    if let Some(f) = std::env::var_os("ELAPSE_EXPORT_PROJECT") {
         let p = Project::from_json(&std::fs::read_to_string(&f).unwrap()).unwrap();
         let s = ExportSettings::from_project(&p);
         let dir = tempfile::tempdir().unwrap();
@@ -111,8 +111,8 @@ fn export_test_projects() {
         );
         return;
     }
-    // CUTLINE_TEST_PROJECTS: another folder with test projects (e.g. for narrowing down)
-    let root = std::env::var_os("CUTLINE_TEST_PROJECTS")
+    // ELAPSE_TEST_PROJECTS: another folder with test projects (e.g. for narrowing down)
+    let root = std::env::var_os("ELAPSE_TEST_PROJECTS")
         .map(PathBuf::from)
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("projects"));
     let mut files: Vec<PathBuf> = std::fs::read_dir(&root)

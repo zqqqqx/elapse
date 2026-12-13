@@ -21,7 +21,7 @@ pub fn list() -> Vec<(String, PathBuf)> {
         .flatten()
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|e| e == "cutline"))
+        .filter(|p| cl_core::rename::is_project_file(p))
         .map(|p| {
             (
                 p.file_stem()
@@ -365,7 +365,7 @@ impl App {
         if ok {
             self.dialog_error = None;
             match self.tpl_dialog.take() {
-                Some(TplDialog::Save { name }) if dir().join(format!("{}.cutline", safe(&name))).exists() => {
+                Some(TplDialog::Save { name }) if cl_core::rename::project_exists(&dir(), &safe(&name)) => {
                     self.tpl_dialog = backup;
                     self.dialog_error = Some("This name already exists".into());
                 }
@@ -374,7 +374,7 @@ impl App {
                     let mut p = self.project.clone();
                     p.name = name.trim().to_string();
                     match paths::write_atomic(
-                        &dir().join(format!("{}.cutline", safe(&name))),
+                        &cl_core::rename::project_file(&dir(), &safe(&name)),
                         p.to_json(),
                     ) {
                         Ok(_) => self.toast(format!("Template “{}” saved", name.trim())),
@@ -385,7 +385,7 @@ impl App {
                     }
                 }
                 Some(TplDialog::Rename { path, name }) if !safe(&name).is_empty() => {
-                    let to = dir().join(format!("{}.cutline", safe(&name)));
+                    let to = path.with_file_name(format!("{}.{}", safe(&name), path.extension().and_then(|e| e.to_str()).unwrap_or(cl_core::rename::PROJECT_EXT)));
                     // do not replace an existing template (only changing upper/lower case works)
                     let same = to.to_string_lossy().to_lowercase() == path.to_string_lossy().to_lowercase();
                     if to.exists() && !same {

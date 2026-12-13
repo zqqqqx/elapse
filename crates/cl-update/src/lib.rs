@@ -3,7 +3,7 @@
 //! Flow:
 //! 1. [`check`] queries `releases/latest` of the repository and compares the version
 //!    (SemVer, `v` prefix allowed) with the running one.
-//! 2. [`download`] downloads the matching package (`cutline-<os>-<arch>.zip`) and checks it against
+//! 2. [`download`] downloads the matching package (`elapse-<os>-<arch>.zip`, or `cutline-…` in releases up to 0.28) and checks it against
 //!    the `.sha256` file published with it. Without a checksum nothing is installed.
 //! 3. [`install`] unpacks into the program folder. Running files (the EXE itself) are
 //!    renamed to `*.old` first, which Windows allows even for running programs.
@@ -52,8 +52,35 @@ pub fn friendly(raw: &str) -> String {
     m.to_string()
 }
 
-/// GitHub repository with the releases.
-pub const REPO: &str = "zqqqqx/cutline";
+/// GitHub repositories with the releases, tried in this order. The project was called Cutline
+/// until 0.28; its repository stays as the fallback (and carries a bridge release for the
+/// versions that only know it).
+pub const REPOS: [&str; 2] = ["zqqqqx/elapse", "zqqqqx/cutline"];
+/// The current repository (release page, links).
+pub const REPO: &str = REPOS[0];
+
+/// The same release file in every repository of [`REPOS`], the given address first. Any other
+/// address stays alone.
+pub fn mirrors(url: &str) -> Vec<String> {
+    for repo in REPOS {
+        let head = format!("https://github.com/{repo}/releases/download/");
+        if let Some(path) = url.strip_prefix(&head) {
+            let mut v = vec![url.to_string()];
+            v.extend(download_urls(path).into_iter().filter(|u| u != url));
+            return v;
+        }
+    }
+    vec![url.to_string()]
+}
+
+/// Release download addresses below `releases/download/<path>` of every repository in [`REPOS`],
+/// in order: the caller tries the next one when a download fails.
+pub fn download_urls(path: &str) -> Vec<String> {
+    REPOS.iter().map(|r| format!("https://github.com/{r}/releases/download/{path}")).collect()
+}
+
+/// User agent of every request
+pub const USER_AGENT: &str = "elapse-updater";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version(pub u64, pub u64, pub u64);
@@ -121,6 +148,12 @@ struct GhRelease {
 
 /// Name of the package for this system.
 pub fn asset_name() -> String {
+    asset_names()[0].clone()
+}
+
+/// Accepted package names for this system, preferred first: releases up to 0.28 named the
+/// package `cutline-…`, and the bridge release in the old repository still does.
+pub fn asset_names() -> [String; 2] {
     let os = match std::env::consts::OS {
         "windows" => "windows",
         "macos" => "macos",
@@ -130,7 +163,7 @@ pub fn asset_name() -> String {
         "aarch64" => "arm64",
         _ => "x64",
     };
-    format!("cutline-{os}-{arch}.zip")
+    [format!("elapse-{os}-{arch}.zip"), format!("cutline-{os}-{arch}.zip")]
 }
 
 fn agent() -> ureq::Agent {
@@ -153,10 +186,14 @@ pub fn parse_release(json: &str, current: Version) -> Result<Option<Release>, St
     if version <= current {
         return Ok(None);
     }
-    let want = asset_name();
-    let Some(asset) = r.assets.iter().find(|a| a.name == want) else {
+    let names = asset_names();
+    let Some((asset, want)) = names
+        .iter()
+        .find_map(|n| r.assets.iter().find(|a| &a.name == n).map(|a| (a, n.clone())))
+    else {
         return Err(format!(
-            "Version {version} has no package for this system ({want})"
+            "Version {version} has no package for this system ({})",
+            names[0]
         ));
     };
     // never installed without a checksum: then don't offer it at all
@@ -185,7 +222,7 @@ const MAX_CHANGES: u64 = 2 << 20;
 
 /// Load `changes.json`; `None` = unreachable, too large or unreadable (then the release text applies).
 pub fn fetch_changes(url: &str) -> Option<Vec<changelog::Notes>> {
-    let resp = agent().get(url).set("User-Agent", "cutline-updater").call().ok()?;
+    let resp = agent().get(url).set("User-Agent", USER_AGENT).call().ok()?;
     let mut text = String::new();
     resp.into_reader().take(MAX_CHANGES + 1).read_to_string(&mut text).ok()?;
     if text.len() as u64 > MAX_CHANGES {
@@ -194,14 +231,33 @@ pub fn fetch_changes(url: &str) -> Option<Vec<changelog::Notes>> {
     changelog::parse_json(&text)
 }
 
-/// Query the newest version. `Ok(None)` = already up to date.
+/// Query the newest version. `Ok(None)` = already up to date. Tries the repositories of
+/// [`REPOS`] in order: the first that answers decides; an error moves on to the next one.
 pub fn check(current: &str) -> Result<Option<Release>, String> {
     let cur = Version::parse(current).ok_or("Own version not readable")?;
-    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
+    first_answer(&REPOS, |repo| check_repo(repo, cur))
+}
+
+/// The result for the first repository that does not fail; all failed: the first error.
+fn first_answer<T>(repos: &[&str], mut ask: impl FnMut(&str) -> Result<T, String>) -> Result<T, String> {
+    let mut first_err = None;
+    for repo in repos {
+        match ask(repo) {
+            Ok(v) => return Ok(v),
+            Err(e) => {
+                first_err.get_or_insert(format!("{repo}: {e}"));
+            }
+        }
+    }
+    Err(first_err.unwrap_or_else(|| "No repository".into()))
+}
+
+fn check_repo(repo: &str, cur: Version) -> Result<Option<Release>, String> {
+    let url = format!("https://api.github.com/repos/{repo}/releases/latest");
     match agent()
         .get(&url)
         .set("Accept", "application/vnd.github+json")
-        .set("User-Agent", "cutline-updater")
+        .set("User-Agent", USER_AGENT)
         .call()
     {
         Ok(resp) => {
@@ -251,7 +307,7 @@ fn download_max(
         .ok_or("Release without checksum – installation canceled for safety")?;
     let expected = agent()
         .get(sha_url)
-        .set("User-Agent", "cutline-updater")
+        .set("User-Agent", USER_AGENT)
         .call()
         .map_err(|e| e.to_string())?
         .into_string()
@@ -259,7 +315,7 @@ fn download_max(
     let expected = parse_sha_file(&expected).ok_or("Checksum file not readable")?;
     let resp = agent()
         .get(&rel.asset_url)
-        .set("User-Agent", "cutline-updater")
+        .set("User-Agent", USER_AGENT)
         .call()
         .map_err(|e| e.to_string())?;
     let total = resp
@@ -402,11 +458,11 @@ pub fn download_to_max(
     max: u64,
 ) -> Result<(), String> {
     let (url, want) = split_sha(url);
-    let resp = agent()
-        .get(url)
-        .set("User-Agent", "cutline")
-        .call()
-        .map_err(|e| format!("{url}: {e}"))?;
+    // a release file of one of our repositories: the others carry the same file
+    let urls = mirrors(url);
+    let resp = first_answer(&urls.iter().map(String::as_str).collect::<Vec<_>>(), |u| {
+        agent().get(u).set("User-Agent", USER_AGENT).call().map_err(|e| e.to_string())
+    })?;
     let total = resp
         .header("Content-Length")
         .and_then(|v| v.parse::<u64>().ok())
@@ -816,6 +872,61 @@ mod tests {
         assert_eq!(Version::parse("1.0.0-beta"), Version::parse("1.0.0"));
         assert!(Version(0, 9, 10) < Version(0, 10, 0));
         assert_eq!(Version(1, 2, 3).to_string(), "1.2.3");
+    }
+
+    /// The bridge release in the old repository and releases up to 0.28 name the package
+    /// `cutline-…`; when both names are there, the new one wins, always with its own checksum.
+    #[test]
+    fn old_package_name_is_accepted_new_one_preferred() {
+        let [new, old] = asset_names();
+        assert!(new.starts_with("elapse-") && old.starts_with("cutline-"));
+        let asset = |n: &str, url: &str| serde_json::json!({ "name": n, "browser_download_url": url, "size": 1 });
+        let rel = |assets: Vec<serde_json::Value>| {
+            serde_json::json!({ "tag_name": "v1.0.0", "html_url": "https://github.com/x", "assets": assets }).to_string()
+        };
+        let cur = Version(0, 28, 2);
+        let only_old = rel(vec![asset(&old, "https://x/old.zip"), asset(&format!("{old}.sha256"), "https://x/old.sha256")]);
+        let r = parse_release(&only_old, cur).unwrap().unwrap();
+        assert_eq!((r.asset_url.as_str(), r.sha_url.as_deref()), ("https://x/old.zip", Some("https://x/old.sha256")));
+        let both = rel(vec![
+            asset(&old, "https://x/old.zip"),
+            asset(&format!("{old}.sha256"), "https://x/old.sha256"),
+            asset(&new, "https://x/new.zip"),
+            asset(&format!("{new}.sha256"), "https://x/new.sha256"),
+        ]);
+        let r = parse_release(&both, cur).unwrap().unwrap();
+        assert_eq!((r.asset_url.as_str(), r.sha_url.as_deref()), ("https://x/new.zip", Some("https://x/new.sha256")));
+        // the new package with only the old checksum: never installed without its own
+        let mixed = rel(vec![asset(&new, "https://x/new.zip"), asset(&format!("{old}.sha256"), "https://x/old.sha256")]);
+        assert!(parse_release(&mixed, cur).is_err());
+    }
+
+    #[test]
+    fn release_files_have_a_mirror_in_the_old_repository() {
+        assert_eq!(REPO, "zqqqqx/elapse");
+        let new = "https://github.com/zqqqqx/elapse/releases/download/ci-tools/a.onnx";
+        let old = "https://github.com/zqqqqx/cutline/releases/download/ci-tools/a.onnx";
+        assert_eq!(mirrors(new), [new, old]);
+        assert_eq!(mirrors(old), [old, new], "the given address stays first");
+        let other = "https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/x.onnx";
+        assert_eq!(mirrors(other), [other]);
+        assert_eq!(mirrors(&format!("{}{}", packs::BASE, "index.json")).len(), 2);
+    }
+
+    #[test]
+    fn first_repository_that_answers_decides() {
+        let mut asked = Vec::new();
+        let r = first_answer(&["a", "b", "c"], |r| {
+            asked.push(r.to_string());
+            if r == "a" { Err("404".to_string()) } else { Ok(r.to_string()) }
+        });
+        assert_eq!((r.unwrap(), asked), ("b".to_string(), vec!["a".to_string(), "b".to_string()]));
+        // up to date in the first one: the second is not asked at all
+        let mut n = 0;
+        assert_eq!(first_answer(&["a", "b"], |_| { n += 1; Ok::<_, String>(None::<u8>) }), Ok(None));
+        assert_eq!(n, 1);
+        let e = first_answer(&["a", "b"], |r| Err::<(), _>(format!("down {r}"))).unwrap_err();
+        assert_eq!(e, "a: down a", "all failed: the first error");
     }
 
     #[test]

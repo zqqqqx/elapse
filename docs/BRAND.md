@@ -1,7 +1,7 @@
-# Cutline brand
+# Elapse brand
 
-**Cutline – the open video editor for creators.** Easy to use, fast, and entirely on your machine.
-German wording: **Cutline – das offene Schnittprogramm für Creator.** Einfach zu bedienen, schnell, komplett auf
+**Elapse – the open video editor for creators.** Easy to use, fast, and entirely on your machine.
+German wording: **Elapse – das offene Schnittprogramm für Creator.** Einfach zu bedienen, schnell, komplett auf
 deinem Rechner.
 
 It is made for content creators: YouTube, Shorts/TikTok/Reels, streaming, podcasts. The brand stays out of the
@@ -20,7 +20,13 @@ hochgeladen; keine erzeugende KI."
 
 ## Name
 
-- Always **Cutline**: one word, capital C. Never "CutLine", "Cut Line" or "CUTLINE" in running text.
+- Always **Elapse**: one word, capital E. Never "ELAPSE" or "eLapse" in running text. The word mark is the one
+  place where the name is written in lowercase (`elapse`).
+- The project was called **Cutline** until version 0.28. Use the old name only where users need it to find
+  their way (the release notes of the rename, migration hints). What still says `cutline` is kept for
+  existing installations and files and is never shown as the product name: the starter `cutline.exe`, the
+  old project extension `.cutline`, the `CUTLINE_*` variables, the fallback repository and the pack ids
+  (`cutline.effects` …).
 - Features get plain descriptive names ("Remove pauses", "Vertical layout"), not invented brand words.
 - Don't name other editors in product text. The importers and shortcut presets are the only places where
   another product's name helps the user.
@@ -29,13 +35,16 @@ hochgeladen; keine erzeugende KI."
 
 | File | Use |
 |---|---|
-| [`brand/logo.svg`](brand/logo.svg) | App icon, favicon, avatar: white tile, three clips on the left, one cut, three clips on the right |
+| [`brand/logo.svg`](brand/logo.svg) | App icon, favicon, avatar: white tile with the "shifted sun", two half discs of the same size, the lower one shifted to the right and down |
 | [`brand/banner.svg`](brand/banner.svg) | README and release header |
-| `assets/logo.png`, `assets/cutline.ico` | Raster versions for the window and the installer |
+| `assets/logo.png`, `assets/elapse.ico` | Raster versions for the window and the installer |
 
 The logo is drawn in code from the same geometry (`theme::logo`, `theme::LOGO_SVG`), so the window icon,
 the title bar and the welcome screen always match. Keep clear space of at least a quarter of the logo
-width around it. Don't recolor the tile, rotate it or add effects.
+width around it. Don't recolor the tile, rotate it or add effects. The app icon is always monochrome; a variant
+with the lower half disc in the signal colour is only for the website, splash screens and marketing.
+The word mark is `elapse` in lowercase next to the sign (Outfit on the website and in marketing, the UI font in
+the app).
 
 ## Colors
 
@@ -43,25 +52,30 @@ Defined in `crates/cl-app/src/theme.rs`.
 
 | Token | Hex | Use |
 |---|---|---|
-| `BG_APP` | `#0C0C0E` | Window background |
-| `BG_CARD` | `#17171A` | Panels, dialogs |
-| `BG_RAISED` | `#222226` | Secondary buttons, raised surfaces |
-| `BORDER` | `#29292E` | Hairlines |
+| `BG_APP` | `#111113` | Window background |
+| `BG_CARD` | `#19191C` | Panels, dialogs |
+| `BG_RAISED` | `#232327` | Secondary buttons, raised surfaces |
+| `BORDER` | `#2E2E34` | Hairlines |
 | `TEXT` | `#ECECEE` | Primary text |
-| `TEXT_DIM` | `#8C8C93` | Secondary text |
-| `TEXT_FAINT` | `#58585F` | Hints, captions |
-| `ACCENT` | `#F4F4F6` | The one accent: primary buttons, selection, playhead |
-| `ACCENT_INK` | `#101012` | Text on the accent |
+| `TEXT_DIM` | `#A0A0A8` | Secondary text |
+| `TEXT_FAINT` | `#6E6E76` | Placeholders, disabled items, decoration (≥ 3:1) |
+| `ACCENT` | `#F4F4F6` | State: selection, toggles, focus, primary buttons |
+| `ACCENT_INK` | `#111113` | Text on the accent |
+| `SIGNAL` | `#FF6B4A` (light design `#C2401F`) | Time and output: playhead, in/out marks, Export button |
+| `SIGNAL_INK` | `#111113` | Text on the signal |
 | `DANGER` | `#E5484D` | Destructive actions only |
 | `SNAP` | `#FFD84D` | Snapping guides only |
 
-One accent colour. The default is white; users can pick a preset or their own colour in Settings. Status colours
-(warning, error, success) and clip colours are not accent colours. The logo tile is never recoloured.
+One accent colour and one signal colour. The accent defaults to white, the signal to coral; users can pick a
+preset or their own colour for each in Settings, and both are kept at ≥ 3:1 against panels. Status colours
+(warning, error, success) and clip colours are neither. The logo tile is never recoloured.
 
 The accent marks **state and the one primary action**, never content:
 
 - Accent: selected clip or tile, active-tab indicator, toggles that are on, slider fill and knob, the primary
-  button, playhead, focus ring and text cursor, progress, keyframes, in/out marks, drop targets.
+  button, focus ring and text cursor, progress, keyframes, drop targets.
+- Signal: playhead, in/out marks and loop band, Export button. Nothing else, so the eye finds time and output
+  at once.
 - Not accent: window title, wordmark, page and panel headings, section titles, labels, body text, numbers,
   timecode, empty-state titles. These use `TEXT` or `TEXT_DIM`.
 - Active text items (tabs, navigation, segments) keep neutral text; only their small indicator takes the accent.

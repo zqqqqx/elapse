@@ -409,11 +409,11 @@ mod tests {
 
     /// Helper process for `ffmpeg_dies_with_its_owner`: starts an endless FFmpeg, reports
     /// its PID and then waits forever. Not run by hand: that test starts it with
-    /// `CUTLINE_ORPHAN_HELPER=1` (without the variable it returns at once).
+    /// `ELAPSE_ORPHAN_HELPER=1` (without the variable it returns at once).
     #[test]
     #[ignore]
     fn orphan_helper() {
-        if std::env::var_os("CUTLINE_ORPHAN_HELPER").is_none() {
+        if std::env::var_os("ELAPSE_ORPHAN_HELPER").is_none() {
             return;
         }
         let mut c = crate::ffmpeg_command()
@@ -442,7 +442,7 @@ mod tests {
         }
         let mut helper = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "proc::tests::orphan_helper", "--ignored", "--nocapture", "--test-threads=1"])
-            .env("CUTLINE_ORPHAN_HELPER", "1")
+            .env("ELAPSE_ORPHAN_HELPER", "1")
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .spawn()

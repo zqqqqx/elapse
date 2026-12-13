@@ -44,7 +44,7 @@ pub static CATALOG: &[ModelInfo] = &[
         name: "ONNX Runtime 1.31",
         about: "Runtime for Parakeet and cutouts (Microsoft, MIT license)",
         size_mb: 17,
-        files: &[("onnxruntime.zip", "https://github.com/zqqqqx/cutline/releases/download/ci-tools/onnxruntime-win-x64-1.31.1.zip#sha256=5869e26bb25314375f2d5ef1877e3ea06b1543d6c710e6e4a1ec2f7177ab4b2c")],
+        files: &[("onnxruntime.zip", "https://github.com/zqqqqx/elapse/releases/download/ci-tools/onnxruntime-win-x64-1.31.1.zip#sha256=5869e26bb25314375f2d5ef1877e3ea06b1543d6c710e6e4a1ec2f7177ab4b2c")],
     },
     ModelInfo {
         id: "parakeet",
@@ -80,13 +80,13 @@ pub static CATALOG: &[ModelInfo] = &[
         about: "Cut out and track objects with a click (Meta, Apache-2.0)",
         size_mb: 80,
         files: &[
-            ("sam2.1-tiny-512/onnx/vision_encoder.onnx", "https://github.com/zqqqqx/cutline/releases/download/ci-tools/sam2.1-tiny-512-fp16-vision_encoder.onnx#sha256=24e9ccf5994be5c8dd93ebe771a4cc4f8bb122d0524555ac3ba4e7141710b133"),
-            ("sam2.1-tiny-512/onnx/mask_decoder.onnx", "https://github.com/zqqqqx/cutline/releases/download/ci-tools/sam2.1-tiny-512-fp16-mask_decoder.onnx#sha256=6bc158b0d028777ca2e25203ece0f27429c436de39a5c7fe301b3858d6059789"),
-            ("sam2.1-tiny-512/onnx/memory_encoder.onnx", "https://github.com/zqqqqx/cutline/releases/download/ci-tools/sam2.1-tiny-512-fp16-memory_encoder.onnx#sha256=8b2bb6810444cee684ef938b7464c5645653f236014f5497c3db3654818cc7ce"),
-            ("sam2.1-tiny-512/onnx/memory_attention.onnx", "https://github.com/zqqqqx/cutline/releases/download/ci-tools/sam2.1-tiny-512-fp16-memory_attention.onnx#sha256=67c4e4da01bc7f501b88294bb19a8200362915ece04e9d7e367a437658f342c9"),
-            ("sam2.1-tiny-512/onnx/pointer_tpos.onnx", "https://github.com/zqqqqx/cutline/releases/download/ci-tools/sam2.1-tiny-512-fp16-pointer_tpos.onnx#sha256=3ab5bfce40ed01208301b2d8f596b9c9f7f493dcd7e09ef01ec22e5be3694bd7"),
-            ("sam2.1-tiny-512/constants.json", "https://github.com/zqqqqx/cutline/releases/download/ci-tools/sam2.1-tiny-512-fp16-constants.json#sha256=67583810f4b80b762285377a5cc1066bbe19cdf8ef7fc87ff6aa78fc79830ef2"),
-            ("sam2.1-tiny-512/LICENSE.txt", "https://github.com/zqqqqx/cutline/releases/download/ci-tools/sam2.1-LICENSE-Apache-2.0.txt#sha256=cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"),
+            ("sam2.1-tiny-512/onnx/vision_encoder.onnx", "https://github.com/zqqqqx/elapse/releases/download/ci-tools/sam2.1-tiny-512-fp16-vision_encoder.onnx#sha256=24e9ccf5994be5c8dd93ebe771a4cc4f8bb122d0524555ac3ba4e7141710b133"),
+            ("sam2.1-tiny-512/onnx/mask_decoder.onnx", "https://github.com/zqqqqx/elapse/releases/download/ci-tools/sam2.1-tiny-512-fp16-mask_decoder.onnx#sha256=6bc158b0d028777ca2e25203ece0f27429c436de39a5c7fe301b3858d6059789"),
+            ("sam2.1-tiny-512/onnx/memory_encoder.onnx", "https://github.com/zqqqqx/elapse/releases/download/ci-tools/sam2.1-tiny-512-fp16-memory_encoder.onnx#sha256=8b2bb6810444cee684ef938b7464c5645653f236014f5497c3db3654818cc7ce"),
+            ("sam2.1-tiny-512/onnx/memory_attention.onnx", "https://github.com/zqqqqx/elapse/releases/download/ci-tools/sam2.1-tiny-512-fp16-memory_attention.onnx#sha256=67c4e4da01bc7f501b88294bb19a8200362915ece04e9d7e367a437658f342c9"),
+            ("sam2.1-tiny-512/onnx/pointer_tpos.onnx", "https://github.com/zqqqqx/elapse/releases/download/ci-tools/sam2.1-tiny-512-fp16-pointer_tpos.onnx#sha256=3ab5bfce40ed01208301b2d8f596b9c9f7f493dcd7e09ef01ec22e5be3694bd7"),
+            ("sam2.1-tiny-512/constants.json", "https://github.com/zqqqqx/elapse/releases/download/ci-tools/sam2.1-tiny-512-fp16-constants.json#sha256=67583810f4b80b762285377a5cc1066bbe19cdf8ef7fc87ff6aa78fc79830ef2"),
+            ("sam2.1-tiny-512/LICENSE.txt", "https://github.com/zqqqqx/elapse/releases/download/ci-tools/sam2.1-LICENSE-Apache-2.0.txt#sha256=cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"),
         ],
     },
     // export: Helsinki-NLP/opus-mt-de-en (Apache-2.0) and opus-mt-en-de (CC-BY-4.0) to ONNX with
@@ -97,14 +97,14 @@ pub static CATALOG: &[ModelInfo] = &[
         about: "Translate captions between German and English (OPUS-MT by Helsinki-NLP, University of Helsinki; German → English Apache-2.0, English → German CC-BY-4.0)",
         size_mb: 215,
         files: &[
-            ("opus-mt/de-en-encoder.onnx", "https://github.com/zqqqqx/cutline/releases/download/ci-tools/opus-mt-de-en-encoder-int8.onnx#sha256=52ace06c38ab19c542007761691bc6f395595510229bd25df025abad3613ab7e"),
-            ("opus-mt/de-en-decoder.onnx", "https://github.com/zqqqqx/cutline/releases/download/ci-tools/opus-mt-de-en-decoder-int8.onnx#sha256=d1d7bcdca81a3ada1e7838d693f6fe23f1454d467b636f9333b13d7097dc7f11"),
-            ("opus-mt/en-de-encoder.onnx", "https://github.com/zqqqqx/cutline/releases/download/ci-tools/opus-mt-en-de-encoder-int8.onnx#sha256=dd61414da0e819c8de6b913face9244910d697d4a0caf8c205ebfe83bb317aaf"),
-            ("opus-mt/en-de-decoder.onnx", "https://github.com/zqqqqx/cutline/releases/download/ci-tools/opus-mt-en-de-decoder-int8.onnx#sha256=f455223ff316491facda8ec125e6d0ee481008794b1dfabb138dbe8a5f3148b5"),
-            ("opus-mt/de.spm", "https://github.com/zqqqqx/cutline/releases/download/ci-tools/opus-mt-de.spm#sha256=bbd1f495eea99c8e21ae086d9146e0fa7b096c3dfdd9ba07ab8b631889df5c9b"),
-            ("opus-mt/en.spm", "https://github.com/zqqqqx/cutline/releases/download/ci-tools/opus-mt-en.spm#sha256=678f2a1177d8389f67b66299762dcc4fc567e89b07e212ba91b0c56daecf47ce"),
-            ("opus-mt/vocab.json", "https://github.com/zqqqqx/cutline/releases/download/ci-tools/opus-mt-vocab.json#sha256=ea442816fd11e6e95c1f4a7d76b2e5856f654915e0964bb537d4b1bdbb2c0e42"),
-            ("opus-mt/NOTICE.txt", "https://github.com/zqqqqx/cutline/releases/download/ci-tools/opus-mt-NOTICE.txt#sha256=78ac444fcc3c1b933a8002d0ce3bf50b9c0cd09149145c03b3a0459472323812"),
+            ("opus-mt/de-en-encoder.onnx", "https://github.com/zqqqqx/elapse/releases/download/ci-tools/opus-mt-de-en-encoder-int8.onnx#sha256=52ace06c38ab19c542007761691bc6f395595510229bd25df025abad3613ab7e"),
+            ("opus-mt/de-en-decoder.onnx", "https://github.com/zqqqqx/elapse/releases/download/ci-tools/opus-mt-de-en-decoder-int8.onnx#sha256=d1d7bcdca81a3ada1e7838d693f6fe23f1454d467b636f9333b13d7097dc7f11"),
+            ("opus-mt/en-de-encoder.onnx", "https://github.com/zqqqqx/elapse/releases/download/ci-tools/opus-mt-en-de-encoder-int8.onnx#sha256=dd61414da0e819c8de6b913face9244910d697d4a0caf8c205ebfe83bb317aaf"),
+            ("opus-mt/en-de-decoder.onnx", "https://github.com/zqqqqx/elapse/releases/download/ci-tools/opus-mt-en-de-decoder-int8.onnx#sha256=f455223ff316491facda8ec125e6d0ee481008794b1dfabb138dbe8a5f3148b5"),
+            ("opus-mt/de.spm", "https://github.com/zqqqqx/elapse/releases/download/ci-tools/opus-mt-de.spm#sha256=bbd1f495eea99c8e21ae086d9146e0fa7b096c3dfdd9ba07ab8b631889df5c9b"),
+            ("opus-mt/en.spm", "https://github.com/zqqqqx/elapse/releases/download/ci-tools/opus-mt-en.spm#sha256=678f2a1177d8389f67b66299762dcc4fc567e89b07e212ba91b0c56daecf47ce"),
+            ("opus-mt/vocab.json", "https://github.com/zqqqqx/elapse/releases/download/ci-tools/opus-mt-vocab.json#sha256=ea442816fd11e6e95c1f4a7d76b2e5856f654915e0964bb537d4b1bdbb2c0e42"),
+            ("opus-mt/NOTICE.txt", "https://github.com/zqqqqx/elapse/releases/download/ci-tools/opus-mt-NOTICE.txt#sha256=78ac444fcc3c1b933a8002d0ce3bf50b9c0cd09149145c03b3a0459472323812"),
         ],
     },
     // Windows only (the settings leave it out elsewhere). Microsoft stopped the DirectML build of
@@ -115,10 +115,10 @@ pub static CATALOG: &[ModelInfo] = &[
         about: "Object cut-out on the graphics card (Microsoft DirectML 1.15.4, proprietary license; ONNX Runtime 1.24.4, MIT license)",
         size_mb: 35,
         files: &[
-            ("directml/onnxruntime.dll", "https://github.com/zqqqqx/cutline/releases/download/ci-tools/onnxruntime-directml-1.24.4-win-x64.dll#sha256=e7eedec6a6f26dc39dc948276a75ef6d2bee3fff944d874ceed0bbd3b97bff40"),
-            ("directml/DirectML.dll", "https://github.com/zqqqqx/cutline/releases/download/ci-tools/DirectML-1.15.4-win-x64.dll#sha256=9c9e6d822561c6c41b90e6994b3e8857cf1d66dbfb1e0c4c799c7c89b4e92da1"),
-            ("directml/LICENSE-DirectML.txt", "https://github.com/zqqqqx/cutline/releases/download/ci-tools/DirectML-1.15.4-LICENSE.txt#sha256=a05138e3a085ff60a44881eedfa58dccb03ecc1d7b1f6ae888418e8c2fec4b8d"),
-            ("directml/LICENSE-onnxruntime.txt", "https://github.com/zqqqqx/cutline/releases/download/ci-tools/onnxruntime-directml-1.24.4-LICENSE.txt#sha256=c250d6278f0b47a6439fb7592b08b58a55eb9f535aa49a1db63211c3f982b674"),
+            ("directml/onnxruntime.dll", "https://github.com/zqqqqx/elapse/releases/download/ci-tools/onnxruntime-directml-1.24.4-win-x64.dll#sha256=e7eedec6a6f26dc39dc948276a75ef6d2bee3fff944d874ceed0bbd3b97bff40"),
+            ("directml/DirectML.dll", "https://github.com/zqqqqx/elapse/releases/download/ci-tools/DirectML-1.15.4-win-x64.dll#sha256=9c9e6d822561c6c41b90e6994b3e8857cf1d66dbfb1e0c4c799c7c89b4e92da1"),
+            ("directml/LICENSE-DirectML.txt", "https://github.com/zqqqqx/elapse/releases/download/ci-tools/DirectML-1.15.4-LICENSE.txt#sha256=a05138e3a085ff60a44881eedfa58dccb03ecc1d7b1f6ae888418e8c2fec4b8d"),
+            ("directml/LICENSE-onnxruntime.txt", "https://github.com/zqqqqx/elapse/releases/download/ci-tools/onnxruntime-directml-1.24.4-LICENSE.txt#sha256=c250d6278f0b47a6439fb7592b08b58a55eb9f535aa49a1db63211c3f982b674"),
         ],
     },
 ];
@@ -418,16 +418,16 @@ fn every_model_url_carries_a_sha256() {
 pub(crate) mod testutil {
     use super::*;
 
-    /// Model folder of the development environment (CUTLINE_MODELS or %LOCALAPPDATA%/cutline-models).
+    /// Model folder of the development environment (ELAPSE_MODELS or %LOCALAPPDATA%/cutline-models).
     pub fn models() -> Option<Models> {
-        let d = std::env::var_os("CUTLINE_MODELS")
+        let d = std::env::var_os("ELAPSE_MODELS")
             .map(PathBuf::from)
             .or_else(|| {
                 std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("cutline-models"))
             });
         let m = d.filter(|d| d.is_dir()).map(Models::new);
         if m.is_none() {
-            eprintln!("skipped (no model folder, set CUTLINE_MODELS)");
+            eprintln!("skipped (no model folder, set ELAPSE_MODELS)");
         }
         m
     }

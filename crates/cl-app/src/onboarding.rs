@@ -876,7 +876,7 @@ fn welcome(ui: &mut egui::Ui) {
         theme::logo(ui.painter(), r);
         ui.add_space(16.0);
         ui.label(
-            RichText::new(crate::tr("Welcome to Cutline"))
+            RichText::new(crate::tr("Welcome to Elapse"))
                 .size(theme::FS_HERO)
                 .strong(),
         );
@@ -915,7 +915,7 @@ fn welcome(ui: &mut egui::Ui) {
     ui.vertical_centered(|ui| {
         ui.label(
             RichText::new(crate::tr(
-                "Set up Cutline for your videos in three short steps.",
+                "Set up Elapse for your videos in three short steps.",
             ))
             .small()
             .color(theme::TEXT_DIM()),
@@ -925,7 +925,7 @@ fn welcome(ui: &mut egui::Ui) {
 
 fn uses_page(ui: &mut egui::Ui, ob: &mut Onboard) {
     ui.label(
-        RichText::new(crate::tr("What do you use Cutline for?"))
+        RichText::new(crate::tr("What do you use Elapse for?"))
             .size(theme::FS_HERO)
             .strong(),
     );
@@ -969,7 +969,7 @@ fn uses_page(ui: &mut egui::Ui, ob: &mut Onboard) {
         ui.allocate_ui(vec2(360.0, 24.0), |ui| {
             if crate::widgets::segmented(
                 ui,
-                &["Cutline", "Premiere Pro", "DaVinci Resolve"],
+                &["Elapse", "Premiere Pro", "DaVinci Resolve"],
                 &mut sel,
             ) {
                 ob.keys = sel;

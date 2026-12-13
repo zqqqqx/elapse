@@ -2,7 +2,7 @@
 //! client the app already uses (ureq, rustls). Nothing leaves the machine unless the setting
 //! „Send error reports“ is on or the user clicks „Send to developer“ on the crash notice
 //! or „Send“ under „Report a bug“ in the settings (own words, optionally log and window image).
-//! Without a DSN (build time `CUTLINE_SENTRY_DSN`, or the same variable at runtime) nothing of
+//! Without a DSN (build time `ELAPSE_SENTRY_DSN`, or the same variable at runtime) nothing of
 //! this is visible and no code path sends. Every string is scrubbed before it leaves.
 
 use std::collections::{HashSet, VecDeque};
@@ -59,14 +59,14 @@ pub fn parse_dsn(s: &str) -> Option<Dsn> {
     }
     Some(Dsn {
         endpoint: format!("{scheme}://{host}/api/{project}/envelope/"),
-        auth: format!("Sentry sentry_version=7, sentry_key={key}, sentry_client=cutline/{}", env!("CARGO_PKG_VERSION")),
+        auth: format!("Sentry sentry_version=7, sentry_key={key}, sentry_client=elapse/{}", env!("CARGO_PKG_VERSION")),
     })
 }
 
 fn dsn() -> Option<&'static Dsn> {
     static D: OnceLock<Option<Dsn>> = OnceLock::new();
     D.get_or_init(|| {
-        std::env::var("CUTLINE_SENTRY_DSN").ok().or(option_env!("CUTLINE_SENTRY_DSN").map(String::from)).and_then(|s| parse_dsn(&s))
+        std::env::var("ELAPSE_SENTRY_DSN").ok().or(option_env!("ELAPSE_SENTRY_DSN").map(String::from)).and_then(|s| parse_dsn(&s))
     })
     .as_ref()
 }
@@ -338,7 +338,7 @@ pub fn event(r: &Report, who: &Who, id: &str, timestamp: f64) -> Value {
         "platform": "native",
         "level": if r.panic { "fatal" } else if r.source == FEEDBACK { "info" } else { "error" },
         "logger": r.area,
-        "release": format!("cutline@{}", env!("CARGO_PKG_VERSION")),
+        "release": format!("elapse@{}", env!("CARGO_PKG_VERSION")),
         "environment": if cfg!(debug_assertions) { "debug" } else { "release" },
         "tags": tags,
         "contexts": contexts,
@@ -919,7 +919,7 @@ mod tests {
         // no DSN: nothing, even when switched on
         assert!(auto(None, true, &lim, planted(), who()).is_none());
         // a build without a DSN shows nothing (setting, onboarding choice, button all ask this)
-        if std::env::var_os("CUTLINE_SENTRY_DSN").is_none() && option_env!("CUTLINE_SENTRY_DSN").is_none() {
+        if std::env::var_os("ELAPSE_SENTRY_DSN").is_none() && option_env!("ELAPSE_SENTRY_DSN").is_none() {
             assert!(!available());
         }
         assert_eq!(f.got.lock().unwrap().len(), 0);

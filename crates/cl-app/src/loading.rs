@@ -611,7 +611,7 @@ mod tests {
             "width": 2, "height": 2, "fps": null, "has_audio": false, "video_codec": null, "audio_codec": null
         })).unwrap());
         let out = crate::project_tools::archive(&p, &[src.join("font.ttf")], &dir.path().join("out")).unwrap();
-        let file = std::fs::read_dir(&out).unwrap().flatten().map(|e| e.path()).find(|f| f.extension().is_some_and(|x| x == "cutline")).unwrap();
+        let file = std::fs::read_dir(&out).unwrap().flatten().map(|e| e.path()).find(|f| cl_core::rename::is_project_file(f)).unwrap();
         // the archive goes to another place (stick, other computer)
         let moved = dir.path().join("woanders");
         std::fs::rename(&out, &moved).unwrap();

@@ -1,6 +1,8 @@
 //! Design system (as of phase 2):
-//! - monochrome: almost black areas, white as the only accent color (active states,
-//!   primary action, selection). Color only comes from the content (clips, previews).
+//! - monochrome: almost black areas, a user-selectable accent (default white) for
+//!   active states and selection. Color only comes from the content (clips, previews).
+//! - one user-selectable signal color (default coral) for time and output: playhead,
+//!   in/out marks and the export button. Nothing else uses it.
 //! - floating cards with a 6 px radius (R_CARD), 4 px gaps, one icon style (Phosphor, line)
 //! - 8 px grid, fixed label column in the inspector, muted secondary texts
 //! - minimalist sliders (2 px track, small knob), toggles instead of check marks
@@ -38,10 +40,10 @@ const fn rgb(h: u32) -> Color32 {
 }
 
 pub const PALETTES: [Palette; 4] = [
-    Palette { name: "Dark", id: "dark", dark: true, bg_app: rgb(0x0C0C0E), bg_card: rgb(0x17171A), bg_raised: rgb(0x222226), bg_hover: rgb(0x2B2B30), bg_input: rgb(0x101012), border: rgb(0x29292E), text: rgb(0xECECEE), text_dim: rgb(0x8C8C93), text_faint: rgb(0x58585F), accent: rgb(0xF4F4F6), accent_ink: rgb(0x101012), warn_text: WARN },
-    Palette { name: "Dark gray", id: "darkgray", dark: true, bg_app: rgb(0x1A1A1C), bg_card: rgb(0x252528), bg_raised: rgb(0x303034), bg_hover: rgb(0x3A3A3F), bg_input: rgb(0x1E1E21), border: rgb(0x37373C), text: rgb(0xEDEDEF), text_dim: rgb(0x9C9CA3), text_faint: rgb(0x68686F), accent: rgb(0xF4F4F6), accent_ink: rgb(0x141416), warn_text: WARN },
-    Palette { name: "Gray", id: "gray", dark: true, bg_app: rgb(0x38383C), bg_card: rgb(0x444449), bg_raised: rgb(0x505055), bg_hover: rgb(0x5C5C62), bg_input: rgb(0x313135), border: rgb(0x58585E), text: rgb(0xF4F4F6), text_dim: rgb(0xC8C8CE), text_faint: rgb(0x8A8A91), accent: rgb(0xFFFFFF), accent_ink: rgb(0x202024), warn_text: rgb(0xF5BA88) },
-    Palette { name: "Light~bright", id: "light", dark: false, bg_app: rgb(0xE9E9EC), bg_card: rgb(0xFBFBFC), bg_raised: rgb(0xEFEFF2), bg_hover: rgb(0xE2E2E7), bg_input: rgb(0xF4F4F6), border: rgb(0xD8D8DE), text: rgb(0x18181B), text_dim: rgb(0x5A5A62), text_faint: rgb(0x96969E), accent: rgb(0x18181B), accent_ink: rgb(0xFFFFFF), warn_text: rgb(0x9A5210) },
+    Palette { name: "Dark", id: "dark", dark: true, bg_app: rgb(0x111113), bg_card: rgb(0x19191C), bg_raised: rgb(0x232327), bg_hover: rgb(0x2C2C31), bg_input: rgb(0x141416), border: rgb(0x2E2E34), text: rgb(0xECECEE), text_dim: rgb(0xA0A0A8), text_faint: rgb(0x6E6E76), accent: rgb(0xF4F4F6), accent_ink: rgb(0x111113), warn_text: WARN },
+    Palette { name: "Dark gray", id: "darkgray", dark: true, bg_app: rgb(0x1A1A1C), bg_card: rgb(0x252528), bg_raised: rgb(0x303034), bg_hover: rgb(0x3A3A3F), bg_input: rgb(0x1E1E21), border: rgb(0x37373C), text: rgb(0xEDEDEF), text_dim: rgb(0x9C9CA3), text_faint: rgb(0x7A7A82), accent: rgb(0xF4F4F6), accent_ink: rgb(0x141416), warn_text: WARN },
+    Palette { name: "Gray", id: "gray", dark: true, bg_app: rgb(0x38383C), bg_card: rgb(0x444449), bg_raised: rgb(0x505055), bg_hover: rgb(0x5C5C62), bg_input: rgb(0x313135), border: rgb(0x58585E), text: rgb(0xF4F4F6), text_dim: rgb(0xC8C8CE), text_faint: rgb(0xA6A6AD), accent: rgb(0xFFFFFF), accent_ink: rgb(0x202024), warn_text: rgb(0xF5BA88) },
+    Palette { name: "Light~bright", id: "light", dark: false, bg_app: rgb(0xE9E9EC), bg_card: rgb(0xFBFBFC), bg_raised: rgb(0xEFEFF2), bg_hover: rgb(0xE2E2E7), bg_input: rgb(0xF4F4F6), border: rgb(0xD8D8DE), text: rgb(0x18181B), text_dim: rgb(0x5A5A62), text_faint: rgb(0x84848C), accent: rgb(0x18181B), accent_ink: rgb(0xFFFFFF), warn_text: rgb(0x9A5210) },
 ];
 
 static CURRENT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -240,11 +242,7 @@ const CUSTOM: u32 = 1 << 31;
 
 /// Accent from the settings: „auto“, preset id or „#RRGGBB“. Unknown = auto.
 pub fn set_accent(spec: &str) {
-    let v = match ACCENTS.iter().position(|a| a.0 == spec) {
-        Some(i) => i as u32,
-        None => Color32::from_hex(spec).map_or(0, |c| CUSTOM | (u32::from_be_bytes(c.to_array()) >> 8)),
-    };
-    ACCENT_SPEC.store(v, std::sync::atomic::Ordering::Relaxed);
+    ACCENT_SPEC.store(parse_spec(&ACCENTS, spec), std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Relative luminance per WCAG (0 = black, 1 = white)
@@ -265,7 +263,7 @@ pub fn contrast(a: Color32, b: Color32) -> f32 {
 /// Chosen accent for palette `p` (presets and own colors are lightened or darkened up to 3:1 against `bg_card` and `bg_raised`
 /// so that active states stay visible).
 pub fn accent_for(p: &Palette) -> Color32 {
-    let mut c = match ACCENT_SPEC.load(std::sync::atomic::Ordering::Relaxed) {
+    let c = match ACCENT_SPEC.load(std::sync::atomic::Ordering::Relaxed) {
         0 => return p.accent,
         s if s & CUSTOM != 0 => rgb(s & 0xFF_FFFF),
         i => {
@@ -274,14 +272,7 @@ pub fn accent_for(p: &Palette) -> Color32 {
         }
     };
     // presets mostly fit already; in the „Gray“ design blue/violet get lightened slightly this way
-    let to = if p.dark { Color32::WHITE } else { Color32::BLACK };
-    for _ in 0..60 {
-        if contrast(c, p.bg_card) >= 3.0 && contrast(c, p.bg_raised) >= 3.0 {
-            break;
-        }
-        c = c.lerp_to_gamma(to, 0.05);
-    }
-    c
+    readable_on(p, c)
 }
 
 /// Text on `accent`: dark or light ink of the palette, whichever contrasts more
@@ -326,6 +317,64 @@ pub fn TEXT_FAINT() -> Color32 { pal().text_faint }
 pub fn ACCENT() -> Color32 { accent_for(pal()) }
 #[allow(non_snake_case)]
 pub fn ACCENT_INK() -> Color32 { ink_for(pal(), ACCENT()) }
+
+/// Signal presets: (id, name, color on dark themes, color on the light theme).
+/// The signal marks time and output (playhead, in/out marks, export button); „auto“ is coral.
+pub const SIGNALS: [(&str, &str, Color32, Color32); 8] = [
+    ("auto", "Coral", rgb(0xFF6B4A), rgb(0xC2401F)),
+    ("white", "White", PALETTES[0].accent, PALETTES[3].accent),
+    ("blue", "Blue", rgb(0x5B9DFF), rgb(0x2B63D9)),
+    ("teal", "Teal", rgb(0x3CC8C0), rgb(0x0E7C80)),
+    ("green", "Green", rgb(0x5CC98A), rgb(0x1F8048)),
+    ("violet", "Violet", rgb(0xA98BFA), rgb(0x7445D6)),
+    ("pink", "Pink", rgb(0xF27AB6), rgb(0xC2317A)),
+    ("yellow", "Yellow", rgb(0xF5C542), rgb(0x8A6A00)),
+];
+
+/// 0 = auto, 1.. = preset, CUSTOM|rgb = own color
+static SIGNAL_SPEC: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Signal from the settings: „auto“, preset id or „#RRGGBB“. Unknown = auto.
+pub fn set_signal(spec: &str) {
+    SIGNAL_SPEC.store(parse_spec(&SIGNALS, spec), std::sync::atomic::Ordering::Relaxed);
+}
+
+fn parse_spec(presets: &[(&str, &str, Color32, Color32)], spec: &str) -> u32 {
+    match presets.iter().position(|a| a.0 == spec) {
+        Some(i) => i as u32,
+        None => Color32::from_hex(spec).map_or(0, |c| CUSTOM | (u32::from_be_bytes(c.to_array()) >> 8)),
+    }
+}
+
+/// Lightens (dark themes) or darkens (light theme) `c` until it reaches 3:1 against
+/// `bg_card` and `bg_raised`.
+fn readable_on(p: &Palette, mut c: Color32) -> Color32 {
+    let to = if p.dark { Color32::WHITE } else { Color32::BLACK };
+    for _ in 0..60 {
+        if contrast(c, p.bg_card) >= 3.0 && contrast(c, p.bg_raised) >= 3.0 {
+            break;
+        }
+        c = c.lerp_to_gamma(to, 0.05);
+    }
+    c
+}
+
+/// Chosen signal color for palette `p`, kept at ≥ 3:1 like the accent.
+pub fn signal_for(p: &Palette) -> Color32 {
+    let c = match SIGNAL_SPEC.load(std::sync::atomic::Ordering::Relaxed) {
+        s if s & CUSTOM != 0 => rgb(s & 0xFF_FFFF),
+        i => {
+            let a = &SIGNALS[(i as usize).min(SIGNALS.len() - 1)];
+            if p.dark { a.2 } else { a.3 }
+        }
+    };
+    readable_on(p, c)
+}
+
+#[allow(non_snake_case)]
+pub fn SIGNAL() -> Color32 { signal_for(pal()) }
+#[allow(non_snake_case)]
+pub fn SIGNAL_INK() -> Color32 { ink_for(pal(), SIGNAL()) }
 
 pub const DANGER: Color32 = Color32::from_rgb(0xE5, 0x48, 0x4D);
 pub const SNAP: Color32 = Color32::from_rgb(0xFF, 0xD8, 0x4D);
@@ -386,8 +435,9 @@ pub const TITLE_H: f32 = 36.0;
 pub fn clip_color(kind: TrackKind) -> Color32 {
     match kind {
         TrackKind::Video => Color32::from_rgb(0x24, 0x4C, 0x55),
-        TrackKind::Audio => Color32::from_rgb(0x25, 0x4D, 0x3C),
-        TrackKind::Text => Color32::from_rgb(0x6E, 0x44, 0x36),
+        // lighter than video, so both stay apart without relying on hue alone
+        TrackKind::Audio => Color32::from_rgb(0x2F, 0x73, 0x50),
+        TrackKind::Text => Color32::from_rgb(0x7A, 0x4A, 0x22),
         TrackKind::Sticker => Color32::from_rgb(0x6E, 0x58, 0x2C),
         TrackKind::Effect => Color32::from_rgb(0x4A, 0x3F, 0x78),
         TrackKind::Filter => Color32::from_rgb(0x36, 0x44, 0x72),
@@ -594,6 +644,18 @@ pub fn primary(text: impl Into<String>) -> Btn {
     .min_size(vec2(0.0, 24.0)), Some(ACCENT()))
 }
 
+/// The one output action (export): signal area, ink text.
+pub fn signal_button(text: impl Into<String>) -> Btn {
+    Btn(egui::Button::new(
+        RichText::new(crate::tr(text.into()))
+            .size(FS_UI)
+            .color(SIGNAL_INK())
+            .strong(),
+    )
+    .corner_radius(R_CTRL)
+    .min_size(vec2(0.0, 24.0)), Some(SIGNAL()))
+}
+
 /// Secondary button (subtle area).
 pub fn secondary(text: impl Into<String>) -> Btn {
     Btn(egui::Button::new(RichText::new(crate::tr(text.into())).size(FS_UI))
@@ -701,6 +763,30 @@ pub fn icon_button(
     } else {
         tip_with_keys(r, &tip)
     }
+}
+
+/// Like `icon_button`, with a visible label next to the icon: for the few most used tools,
+/// so they are found without hovering (icon recognition alone is weak, NN/g).
+pub fn icon_text_button(
+    ui: &mut egui::Ui,
+    glyph: &str,
+    label: &str,
+    tip: impl Into<String>,
+    enabled: bool,
+) -> egui::Response {
+    let color = if enabled { TEXT_DIM() } else { TEXT_FAINT() };
+    let mut job = egui::text::LayoutJob::default();
+    let fmt = |size: f32| egui::TextFormat { font_id: egui::FontId::proportional(size), color, valign: egui::Align::Center, ..Default::default() };
+    job.append(glyph, 0.0, fmt(14.0));
+    job.append(&crate::tr(label), 5.0, fmt(FS_UI));
+    let btn = egui::Button::new(job)
+        .fill(Color32::TRANSPARENT)
+        .corner_radius(R_CTRL)
+        .min_size(vec2(24.0, 24.0));
+    let r = ui.add_enabled(enabled, btn);
+    hover_glow(ui, &r, R_CTRL);
+    let tip = crate::tr(tip.into());
+    if tip.is_empty() { r } else { tip_with_keys(r, &tip) }
 }
 
 /// Menu entry with a smoothly faded-in hover background and keycaps on the right.
@@ -1106,32 +1192,35 @@ pub fn empty_state(ui: &mut egui::Ui, glyph: &str, title: &str, hint: &str) {
 
 // ---------------------------------------------------------------- logo
 
-/// Logo as SVG (for the window icon): white tile, three clip bars, one cut,
-/// slightly offset to the right of it.
-pub const LOGO_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="15" fill="#F4F4F6"/><g fill="#111113"><rect x="11" y="16" width="20" height="8" rx="4"/><rect x="11" y="28" width="13" height="8" rx="4"/><rect x="11" y="40" width="20" height="8" rx="4"/><rect x="37" y="13" width="16" height="8" rx="4"/><rect x="30" y="25" width="23" height="8" rx="4"/><rect x="37" y="37" width="12" height="8" rx="4"/></g><rect x="32.5" y="8" width="2" height="48" rx="1" fill="#111113"/></svg>"##;
+/// Logo as SVG (for the window icon): white tile with the "shifted sun", two half discs of
+/// the same size, the lower one shifted to the right and down.
+pub const LOGO_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="15" fill="#F4F4F6"/><g fill="#111113"><path d="M11.84 30.32A16.8 16.8 0 0 1 45.44 30.32Z"/><path d="M18.56 33.68A16.8 16.8 0 0 0 52.16 33.68Z"/></g></svg>"##;
+
+/// Half discs of the logo in the 64×64 tile: (centre x, centre y, upper half?)
+const LOGO_SUN: [(f32, f32, bool); 2] = [(28.64, 30.32, true), (35.36, 33.68, false)];
+/// Radius of both half discs in the 64×64 tile
+const LOGO_SUN_R: f32 = 16.8;
 
 /// Draw the logo directly (same geometry as [`LOGO_SVG`]).
 pub fn logo(painter: &egui::Painter, rect: Rect) {
     let s = rect.width().min(rect.height()) / 64.0;
     let o = rect.center() - vec2(32.0 * s, 32.0 * s);
-    let r = |x: f32, y: f32, w: f32, h: f32| {
-        Rect::from_min_size(o + vec2(x * s, y * s), vec2(w * s, h * s))
-    };
     // logo geometry scales with `s` (no UI radii)
     // the logo stays neutral: palette accent instead of the chosen accent color
-    painter.rect_filled(r(0.0, 0.0, 64.0, 64.0), 15.0 * s, pal().accent);
+    painter.rect_filled(Rect::from_min_size(o, vec2(64.0 * s, 64.0 * s)), 15.0 * s, pal().accent);
     let ink = pal().accent_ink;
-    for (x, y, w) in [
-        (11.0, 16.0, 20.0),
-        (11.0, 28.0, 13.0),
-        (11.0, 40.0, 20.0),
-        (37.0, 13.0, 16.0),
-        (30.0, 25.0, 23.0),
-        (37.0, 37.0, 12.0),
-    ] {
-        painter.rect_filled(r(x, y, w, 8.0), 4.0 * s, ink);
+    const STEPS: usize = 48;
+    for (cx, cy, upper) in LOGO_SUN {
+        let c = o + vec2(cx * s, cy * s);
+        let pts: Vec<Pos2> = (0..=STEPS)
+            .map(|i| {
+                // screen y points down: the upper half runs from π to 2π
+                let a = std::f32::consts::PI * (i as f32 / STEPS as f32 + if upper { 1.0 } else { 0.0 });
+                c + vec2(a.cos(), a.sin()) * LOGO_SUN_R * s
+            })
+            .collect();
+        painter.add(egui::Shape::convex_polygon(pts, ink, Stroke::NONE));
     }
-    painter.rect_filled(r(32.5, 8.0, 2.0, 48.0), 1.0 * s, ink);
 }
 
 /// Logo + word mark.
@@ -1139,7 +1228,7 @@ pub fn wordmark(ui: &mut egui::Ui, size: f32) {
     let (r, _) = ui.allocate_exact_size(vec2(size, size), egui::Sense::hover());
     logo(ui.painter(), r);
     ui.label(
-        RichText::new("Cutline")
+        RichText::new("elapse")
             .strong()
             .size(size * 0.62)
             .color(TEXT()),
@@ -1370,6 +1459,68 @@ mod tests {
         set_accent("auto");
         assert_eq!(accent_for(&PALETTES[0]), PALETTES[0].accent);
         assert_eq!(ink_for(&PALETTES[3], PALETTES[3].accent), PALETTES[3].accent_ink);
+    }
+
+    // Like the accent: every signal preset and own colors stay visible (3:1) and the export
+    // label on it readable (4.5:1); under the test lock, reset to „auto“ at the end
+    #[test]
+    fn signals_readable_on_all_palettes() {
+        let _g = crate::paths::test_lock();
+        for (id, ..) in SIGNALS {
+            set_signal(id);
+            for p in &PALETTES {
+                let s = signal_for(p);
+                let (c, cr, ci) = (contrast(s, p.bg_card), contrast(s, p.bg_raised), contrast(ink_for(p, s), s));
+                assert!(c >= 3.0, "{id} on {}: {c:.2}", p.id);
+                assert!(cr >= 3.0, "{id} on {} (raised): {cr:.2}", p.id);
+                assert!(ci >= 4.5, "ink {id} on {}: {ci:.2}", p.id);
+            }
+        }
+        set_signal("#101010");
+        for p in PALETTES.iter().filter(|p| p.dark) {
+            assert!(contrast(signal_for(p), p.bg_card) >= 3.0, "{}", p.id);
+        }
+        set_signal("nonsense");
+        assert_eq!(signal_for(&PALETTES[0]), SIGNALS[0].2);
+        set_signal("auto");
+        assert_eq!(signal_for(&PALETTES[3]), SIGNALS[0].3);
+    }
+
+    /// The signal is separate from the accent: changing one leaves the other alone
+    #[test]
+    fn signal_and_accent_independent() {
+        let _g = crate::paths::test_lock();
+        set_accent("blue");
+        set_signal("auto");
+        assert_eq!(signal_for(&PALETTES[0]), SIGNALS[0].2);
+        set_signal("green");
+        assert_eq!(accent_for(&PALETTES[0]), ACCENTS[1].2);
+        set_accent("auto");
+        set_signal("auto");
+    }
+
+    /// Faint text (placeholders, disabled items) still reaches the 3:1 of WCAG 1.4.11
+    #[test]
+    fn faint_text_visible_on_all_palettes() {
+        for p in &PALETTES {
+            for (bg, name) in [(p.bg_card, "card"), (p.bg_input, "input"), (p.bg_raised, "raised")] {
+                let c = contrast(p.text_faint, bg);
+                assert!(c >= 3.0, "text_faint on {name} in {}: {c:.2}", p.id);
+            }
+        }
+    }
+
+    /// Clip labels are white: ≥ 4.5:1 on every clip color, and video and audio differ in
+    /// lightness, not only in hue (color vision deficiency)
+    #[test]
+    fn clip_colors_readable_and_apart() {
+        use cl_core::TrackKind::*;
+        for k in [Video, Audio, Text, Sticker, Effect, Filter] {
+            let c = contrast(Color32::WHITE, clip_color(k));
+            assert!(c >= 4.5, "{k:?}: {c:.2}");
+        }
+        let (v, a) = (luminance(clip_color(Video)), luminance(clip_color(Audio)));
+        assert!((a.max(v) + 0.05) / (a.min(v) + 0.05) >= 1.4, "video/audio too alike");
     }
 
     /// Reading text (`text_dim`) and status texts reach WCAG AA (4.5:1) in all designs

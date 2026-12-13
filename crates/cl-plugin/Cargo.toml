@@ -1,6 +1,6 @@
 [package]
 name = "cl-plugin"
-description = "Cutline: plugin manifests, validation and registry (asset packs, WASM, CLAP)"
+description = "Elapse: plugin manifests, validation and registry (asset packs, WASM, CLAP)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

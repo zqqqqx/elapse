@@ -866,9 +866,9 @@ fn main() {
          kind = \"asset-pack\"\n\
          name = { de = \"Bewegte Elemente\", en = \"Animated elements\" }\n\
          description = { de = \"Eigene bewegte Elemente zum Drüberlegen\", en = \"Original animated overlay elements\" }\n\
-         authors = [\"Cutline project\"]\n\
+         authors = [\"Elapse project\"]\n\
          license = \"CC0-1.0\"\n\
-         source = \"https://github.com/zqqqqx/cutline\"\n",
+         source = \"https://github.com/zqqqqx/elapse\"\n",
     );
     for e in elements() {
         for (vid, vde, ven, p) in &e.variants {

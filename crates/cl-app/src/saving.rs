@@ -71,7 +71,7 @@ fn write(job: &Job) -> Result<(), String> {
 pub(crate) fn rescue(job: &Job) -> Option<PathBuf> {
     let dir = crate::project_tools::backup_dir(&job.path);
     std::fs::create_dir_all(&dir).ok()?;
-    let p = dir.join(format!("unsaved-{}.cutline", crate::paths::unix_secs()));
+    let p = cl_core::rename::project_file(&dir, &format!("unsaved-{}", crate::paths::unix_secs()));
     crate::paths::write_atomic(&p, job.project.to_json()).ok().map(|_| p)
 }
 
@@ -286,7 +286,7 @@ pub(crate) mod tests {
     }
 
     impl TestApp {
-        /// The data folder (`CUTLINE_HOME`)
+        /// The data folder (`ELAPSE_HOME`)
         pub(crate) fn dir(&self) -> &std::path::Path {
             self.home.path()
         }
@@ -311,8 +311,8 @@ pub(crate) mod tests {
 
     pub(crate) fn test_app_with(ctx: egui::Context) -> TestApp {
         let home = crate::paths::TestHome::new();
-        std::env::set_var("CUTLINE_NO_UPDATE", "1");
-        std::env::set_var("CUTLINE_NO_ONBOARDING", "1");
+        std::env::set_var("ELAPSE_NO_UPDATE", "1");
+        std::env::set_var("ELAPSE_NO_ONBOARDING", "1");
         let app = crate::app::App::new(&eframe::CreationContext::_new_kittest(ctx), None);
         TestApp { app, home }
     }

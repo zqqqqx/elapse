@@ -369,12 +369,12 @@ pub static TEMPLATES: &[TextTemplate] = &[
         id: "pov",
         name: "POV",
         category: "Social",
-        text: "POV: you edit with Cutline",
+        text: "POV: you edit with Elapse",
         intro: Some("fade"),
         style: || TextStyle {
             size: 52.0,
             outline: Some((2.0, [0, 0, 0, 200])),
-            ..base("POV: you edit with Cutline")
+            ..base("POV: you edit with Elapse")
         },
     },
     TextTemplate {

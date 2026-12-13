@@ -61,16 +61,17 @@ const STEPS: [(Step, &str); 6] = [
     (Step::Save, "Create project"),
 ];
 
-/// Free file name in the project folder (`Name.cutline`, `Name (2).cutline` …)
+/// Free file name in the project folder (`Name.elapse`, `Name (2).elapse` …); a project of the
+/// old extension (`Name.cutline`) takes the name too
 pub fn free_project_path(dir: &Path, name: &str) -> PathBuf {
     let name = crate::paths::safe_name(name);
-    let mut p = dir.join(format!("{}.cutline", name.trim()));
+    let mut stem = name.trim().to_string();
     let mut n = 2;
-    while p.exists() {
-        p = dir.join(format!("{} ({n}).cutline", name.trim()));
+    while cl_core::rename::project_exists(dir, &stem) {
+        stem = format!("{} ({n})", name.trim());
         n += 1;
     }
-    p
+    cl_core::rename::project_file(dir, &stem)
 }
 
 /// The whole import in the background: convert, pre-read images, save the project, take over
@@ -619,7 +620,7 @@ mod tests {
         std::fs::write(out.join("My Film.cutline"), "old").unwrap();
         let fonts = Mutex::new(cl_fonts::FontLibrary::default());
         let imp = run_import(&src, &out, &fonts, &Progress::default()).unwrap();
-        assert_eq!(imp.path, out.join("My Film (2).cutline"));
+        assert_eq!(imp.path, out.join("My Film (2).elapse"));
         assert_eq!(std::fs::read_to_string(out.join("My Film.cutline")).unwrap(), "old");
         let saved = Project::from_json(&std::fs::read_to_string(&imp.path).unwrap()).unwrap();
         assert_eq!(saved.timeline.tracks.len(), imp.project.timeline.tracks.len());

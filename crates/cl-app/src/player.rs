@@ -14,7 +14,7 @@ use crate::playcore::{Mode, Want};
 use crate::preview::{to_color_image, Done, Job, OpenJob};
 use crate::theme::{self, icon};
 
-/// Measurement point (`CUTLINE_PERF`): time of the player area per UI frame (sum and maximum, µs)
+/// Measurement point (`ELAPSE_PERF`): time of the player area per UI frame (sum and maximum, µs)
 pub static PERF_PLAYER_SUM_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static PERF_PLAYER_MAX_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -704,7 +704,7 @@ mod presence_tests {
     /// Follow-up test K7: a 4K clip at speed 2 over a second 4K clip stayed a still image
     /// during playback while its proxy was built in parts. Here with the real app (source choice,
     /// starter, core) without a window: the upper layer must fetch frames continuously.
-    /// `CUTLINE_QA_TEMPO` (2, 0.5, rev, curve, scale), `CUTLINE_QA_PARTS`: build this many proxy parts of the
+    /// `ELAPSE_QA_TEMPO` (2, 0.5, rev, curve, scale), `ELAPSE_QA_PARTS`: build this many proxy parts of the
     /// upper source beforehand (the rest is missing, as during the build).
     /// `cargo test --release -p cl-app --bin cutline tempo_in_app -- --ignored --nocapture`
     #[test]
@@ -716,7 +716,7 @@ mod presence_tests {
         }
         let ctx = egui::Context::default();
         let mut app = crate::saving::tests::test_app_with(ctx.clone());
-        let mode =std::env::var("CUTLINE_QA_TEMPO").unwrap_or_else(|_| "2".into());
+        let mode =std::env::var("ELAPSE_QA_TEMPO").unwrap_or_else(|_| "2".into());
         let (ma, mb) = (cl_media::probe(a).unwrap(), cl_media::probe(b).unwrap());
         let mut p = Project::new("tempo");
         p.settings.fps = Rational::new(60, 1);
@@ -743,8 +743,8 @@ mod presence_tests {
         p.timeline.tracks = vec![v1, v2];
         p.media = vec![ma, mb.clone()];
         app.project = p;
-        // proxy in parts (as in a running build): `CUTLINE_QA_PARTS` parts of 10 s finished
-        if let Some(n) = std::env::var("CUTLINE_QA_PARTS").ok().and_then(|s| s.parse().ok()) {
+        // proxy in parts (as in a running build): `ELAPSE_QA_PARTS` parts of 10 s finished
+        if let Some(n) = std::env::var("ELAPSE_QA_PARTS").ok().and_then(|s| s.parse().ok()) {
             let want = (app.settings.proxy_h, app.project.settings.fps);
             let t = std::time::Instant::now();
             crate::proxy::test_build_parts(&mb, app.dir().join("p").join("b-540.mp4"), want, n);
@@ -779,7 +779,7 @@ mod presence_tests {
                 if first.is_none() && total > 0 {
                     first = Some((t0.elapsed().as_secs_f64(), total));
                 }
-                if std::env::var_os("CUTLINE_QA_DEBUG").is_some() {
+                if std::env::var_os("ELAPSE_QA_DEBUG").is_some() {
                     let el = t0.elapsed().as_secs_f64();
                     if (el * 4.0).fract() < 0.03 {
                         eprintln!("{el:.2} s pos {:.2}: top {} frames, pick {:?}, streams {:?} {}", app.playhead.as_secs_f64(), app.core.taken(lid(top)), app.proxy_picks.get(&lid(top)), app.core.streams().iter().map(|x| (x.0 & 0xffff, x.1 & 0xffff, x.2)).collect::<Vec<_>>(), app.core.sizes());
@@ -831,11 +831,11 @@ mod presence_tests {
             .map(std::path::PathBuf::from)
             .filter(|p| p.is_file())
             .collect();
-        let only = std::env::var("CUTLINE_QA_RUN").ok();
+        let only = std::env::var("ELAPSE_QA_RUN").ok();
         // clip kinds (comma list): plain, adjust (colour adjust), effect (blur), reverse, stacked (two layers)
-        let kinds = std::env::var("CUTLINE_QA_CLIP").unwrap_or_else(|_| "plain".into());
-        let only_file = std::env::var("CUTLINE_QA_FILE").ok();
-        let only_proxy = std::env::var("CUTLINE_QA_PROXY").ok();
+        let kinds = std::env::var("ELAPSE_QA_CLIP").unwrap_or_else(|_| "plain".into());
+        let only_file = std::env::var("ELAPSE_QA_FILE").ok();
+        let only_proxy = std::env::var("ELAPSE_QA_PROXY").ok();
         println!("| file | clip | proxy | run | frames/s moving | longest gap ms | final exact ms | single decodes | killed | window decodes |");
         println!("|---|---|---|---|---|---|---|---|---|---|");
         let files: Vec<_> = files.iter().filter(|p| only_file.as_deref().is_none_or(|f| p.to_string_lossy().contains(f))).collect();
@@ -1401,13 +1401,13 @@ pub(crate) mod still {
         }
     }
 
-    /// Reproduce by hand: `CUTLINE_STILL="<project>;<sec>[,<sec>…];<output folder>"`.
-    /// Tool, not a check: writes still images of a project; needs `CUTLINE_STILL`.
-    /// `CUTLINE_STILL=… cargo test --release -p cl-app --bin cutline still_from_env -- --ignored`
+    /// Reproduce by hand: `ELAPSE_STILL="<project>;<sec>[,<sec>…];<output folder>"`.
+    /// Tool, not a check: writes still images of a project; needs `ELAPSE_STILL`.
+    /// `ELAPSE_STILL=… cargo test --release -p cl-app --bin cutline still_from_env -- --ignored`
     #[test]
     #[ignore]
     fn still_from_env() {
-        let v = std::env::var("CUTLINE_STILL").expect("CUTLINE_STILL not set");
+        let v = std::env::var("ELAPSE_STILL").expect("ELAPSE_STILL not set");
         let parts: Vec<&str> = v.split(';').collect();
         let project = Project::from_json(&std::fs::read_to_string(parts[0]).unwrap()).unwrap();
         let _g = crate::paths::test_lock();
@@ -1529,7 +1529,7 @@ mod transition_tests {
         let p = project(dir.path(), tr, mask_b, filter);
         let ex = export_frame(&p, dir.path(), (t * 30.0).round() as usize);
         let pv = still::render(&p, Time::from_secs_f64(t), 320, 180);
-        if let Ok(d) = std::env::var("CUTLINE_STILL_DEBUG") {
+        if let Ok(d) = std::env::var("ELAPSE_STILL_DEBUG") {
             let (d, tr) = (Path::new(&d), tr.replace('/', "_"));
             image::save_buffer(d.join(format!("t_{tr}_pv.png")), &pv, 320, 180, image::ExtendedColorType::Rgba8).unwrap();
             image::save_buffer(d.join(format!("t_{tr}_ex.png")), &ex, 320, 180, image::ExtendedColorType::Rgba8).unwrap();
@@ -2464,6 +2464,24 @@ mod transition_tests {
     }
 }
 
+/// Size of the current time in the player: large while it fits next to the meter, otherwise the
+/// normal size, so it never runs under the play button in a narrow window
+fn timecode_size(avail: f32, width_large: f32) -> f32 {
+    if fits_beside(avail, width_large) { theme::FS_TITLE } else { theme::FS_UI }
+}
+
+/// Whether something `w` px wide still fits into `avail` px with a little air
+fn fits_beside(avail: f32, w: f32) -> bool {
+    avail >= w + 6.0
+}
+
+#[test]
+fn player_bar_never_runs_under_the_play_button() {
+    assert_eq!(timecode_size(200.0, 100.0), theme::FS_TITLE);
+    assert_eq!(timecode_size(90.0, 100.0), theme::FS_UI, "narrow: smaller time");
+    assert!(fits_beside(60.0, 40.0) && !fits_beside(42.0, 40.0));
+}
+
 impl App {
     /// Take over finished decoder results.
     pub fn receive_decoded(&mut self, ctx: &egui::Context) {
@@ -3321,7 +3339,7 @@ impl App {
             ctx.request_repaint();
         }
         let mut builder = egui::ViewportBuilder::default()
-            .with_title(crate::tr("Cutline – Preview"))
+            .with_title(crate::tr("Elapse – Preview"))
             .with_inner_size([960.0, 540.0])
             .with_min_inner_size([320.0, 180.0]);
         // open on the main window's screen first; drag it to the second from there
@@ -3687,9 +3705,12 @@ impl App {
                 ui.add_space(4.0);
                 self.level_meter(ui);
                 self.volume_button(ui);
+                let tc = self.playhead.timecode(fps);
+                let big = theme::text_width(ui.ctx(), &tc, egui::FontId::monospace(theme::FS_TITLE));
                 ui.label(
-                    RichText::new(crate::tr(self.playhead.timecode(fps)))
+                    RichText::new(crate::tr(tc))
                         .color(theme::TEXT())
+                        .size(timecode_size(ui.available_width(), big)) // the current time is what the eye looks for first
                         .monospace(),
                 );
                 let total = format!("/ {}", self.project.duration().timecode(fps));
@@ -3805,6 +3826,11 @@ impl App {
             });
             // preview speed: only how fast the player runs, never project or export
             let speed = self.core.speed();
+            // too narrow: the chip would lie under the play button (J/K/L still change the speed)
+            let chip_w = theme::text_width(ui.ctx(), &speed_label(speed), egui::FontId::proportional(theme::FS_UI)) + 16.0;
+            if !fits_beside(ui.available_width(), chip_w) {
+                return;
+            }
             let resp = theme::chip(ui, &speed_label(speed)).on_hover_text(crate::tr("Playback speed"));
             let popup = ui.make_persistent_id("speed-popup");
             if resp.clicked() {

@@ -63,12 +63,12 @@ pub fn current_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-/// Click test without a real update, only in developer builds (debug or `CUTLINE_SHOTS`):
-/// `CUTLINE_FAKE_UPDATE=0.9.0` reports this version as installed; the check then returns, without
+/// Click test without a real update, only in developer builds (debug or `ELAPSE_SHOTS`):
+/// `ELAPSE_FAKE_UPDATE=0.9.0` reports this version as installed; the check then returns, without
 /// network, the own version with the embedded change list (downloading fails at once).
 fn fake_installed() -> Option<Version> {
-    let dev = cfg!(debug_assertions) || std::env::var_os("CUTLINE_SHOTS").is_some();
-    dev.then(|| std::env::var("CUTLINE_FAKE_UPDATE").ok())
+    let dev = cfg!(debug_assertions) || std::env::var_os("ELAPSE_SHOTS").is_some();
+    dev.then(|| std::env::var("ELAPSE_FAKE_UPDATE").ok())
         .flatten()
         .and_then(|v| Version::parse(&v))
 }
@@ -82,7 +82,7 @@ pub fn installed_version() -> Version {
     fake_installed().unwrap_or_else(own_version)
 }
 
-fn fake_release() -> Release {
+pub(crate) fn fake_release() -> Release {
     let v = own_version();
     Release {
         version: v,
@@ -314,14 +314,22 @@ pub fn startup_cleanup() {
 
 /// Work folders of audio preview, export, Whisper and thumbnail are only left behind after a crash or a
 /// forced quit. Only own folders unchanged for longer than `age` are removed – running instances do
-/// not use their folders that long. Export folders carry the process id (`cutline-export-<pid>-…`,
-/// can be GBs): removed at once when that process is gone, never while it runs.
+/// not use their folders that long. Export folders carry the process id (`elapse-export-<pid>-…`,
+/// can be GBs): removed at once when that process is gone, never while it runs. Versions up to
+/// 0.28 named them `cutline-…`.
 fn cleanup_temp(dir: &std::path::Path, age: std::time::Duration) {
-    const OWN: [&str; 4] = ["cutline-audio-", "cutline-export-", "cutline-whisper-", "cutline-thumb"];
+    const OWN: [&str; 8] = [
+        "elapse-audio-", "elapse-export-", "elapse-whisper-", "elapse-thumb",
+        "cutline-audio-", "cutline-export-", "cutline-whisper-", "cutline-thumb",
+    ];
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         let own = OWN.iter().any(|p| name.starts_with(p));
-        let pid = name.strip_prefix("cutline-export-").and_then(|r| r.split_once('-')).and_then(|(n, _)| n.parse::<u32>().ok());
+        let pid = name
+            .strip_prefix("elapse-export-")
+            .or_else(|| name.strip_prefix("cutline-export-"))
+            .and_then(|r| r.split_once('-'))
+            .and_then(|(n, _)| n.parse::<u32>().ok());
         if let Some(pid) = pid {
             if !crate::paths::pid_alive(pid) && e.path().is_dir() {
                 let _ = std::fs::remove_dir_all(e.path());
@@ -444,6 +452,28 @@ fn notes_list(ui: &mut egui::Ui, notes: &[Notes], headings: bool) {
     }
 }
 
+/// After an update from Cutline through its old updater (see `old_install`): the new setup once
+fn setup_hint(ui: &mut egui::Ui) {
+    egui::Frame::default()
+        .fill(theme::BG_RAISED())
+        .corner_radius(theme::R_CARD)
+        .inner_margin(egui::Margin::same(10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(crate::tr("Cutline is now Elapse")).strong());
+            ui.label(crate::tr(
+                "Your projects and settings came along. Install the new setup once, so Windows lists Elapse completely and a later uninstall removes everything.",
+            ));
+            if ui.add(theme::secondary(format!("{}  {}", icon::DOWNLOAD_SIMPLE, crate::tr("Download setup")))).clicked() {
+                crate::epidemic::open_url(SETUP_PAGE);
+            }
+        });
+    ui.add_space(8.0);
+}
+
+/// Page of the newest release with the Windows setup
+const SETUP_PAGE: &str = "https://github.com/zqqqqx/elapse/releases/latest";
+
 impl App {
     /// At startup: offer „What's new“ once after an update (never on a fresh install),
     /// then remember the started version.
@@ -457,6 +487,25 @@ impl App {
         if self.settings.last_version.as_deref() != Some(current_version()) {
             self.settings.last_version = Some(current_version().into());
             self.settings.save();
+        }
+        self.note_setup_hint(crate::old_install::entry(), &all);
+    }
+
+    /// Hint on the new setup after an update through Cutline's old updater: on until the setup
+    /// has run; meanwhile „What's new“ stays offered (with the current version's notes)
+    fn note_setup_hint(&mut self, entry: crate::old_install::Entry, all: &[Notes]) {
+        use crate::old_install::Entry;
+        let want = match entry {
+            Entry::Corrected => true,
+            Entry::Setup => false,
+            Entry::Old | Entry::None => self.settings.setup_hint,
+        };
+        if want != self.settings.setup_hint {
+            self.settings.setup_hint = want;
+            self.settings.save();
+        }
+        if want && self.updater.news.is_empty() {
+            self.updater.news = all.iter().filter(|n| n.version == Some(own_version())).take(1).cloned().collect();
         }
     }
 
@@ -482,29 +531,13 @@ impl App {
                     self.updater.open_update();
                 }
             }
-            UpdateState::Downloading(_, done, total) => {
-                let r = ui.add(
-                    egui::Label::new(
-                        RichText::new(crate::tr(format!(
-                            "{}  Update {:.0} %",
-                            icon::DOWNLOAD_SIMPLE,
-                            fraction(done, total).unwrap_or(0.0) * 100.0
-                        )))
-                        .size(theme::FS_UI)
-                        .color(theme::TEXT_DIM()),
-                    )
-                    .sense(egui::Sense::click()),
-                );
-                if r.clicked() {
-                    self.updater.open_update();
-                }
-            }
+            // the download shows in the shared status display (`tasks_badge`)
             UpdateState::Installed(v) => {
                 let b = theme::primary(format!("{}  Restart ({v})", icon::ARROWS_CLOCKWISE))
                     .min_size(vec2(0.0, 22.0));
                 if ui
                     .add(b)
-                    .on_hover_text(crate::tr("Update installed. Restart Cutline"))
+                    .on_hover_text(crate::tr("Update installed. Restart Elapse"))
                     .clicked()
                 {
                     self.restart_after_update(ui.ctx());
@@ -533,6 +566,9 @@ impl App {
             match &view {
                 View::News(notes) => {
                     close |= crate::dialog::title(ui, "What's new");
+                    if self.settings.setup_hint {
+                        setup_hint(ui);
+                    }
                     egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         notes_list(ui, notes, true);
@@ -684,7 +720,7 @@ impl App {
             let (text, color) = match &state {
                 UpdateState::Idle => (crate::tr("Not checked yet"), theme::TEXT_DIM()),
                 UpdateState::Checking => (crate::tr("Checking for updates …"), theme::TEXT_DIM()),
-                UpdateState::UpToDate => (crate::tr(format!("{}  Cutline is up to date", icon::CHECK_CIRCLE)), theme::TEXT()),
+                UpdateState::UpToDate => (crate::tr(format!("{}  Elapse is up to date", icon::CHECK_CIRCLE)), theme::TEXT()),
                 UpdateState::Available(rel) => (
                     crate::tr(format!("{}  Version {} is available", icon::ARROW_CIRCLE_UP, rel.version)),
                     theme::TEXT(),
@@ -700,7 +736,7 @@ impl App {
             if let (Some(t), UpdateState::UpToDate | UpdateState::Available(_) | UpdateState::Error(..)) =
                 (self.updater.checked(), &state)
             {
-                ui.label(RichText::new(crate::home::ago(t)).size(theme::FS_UI).color(theme::TEXT_FAINT()));
+                ui.label(RichText::new(crate::home::ago(t)).size(theme::FS_UI).color(theme::TEXT_DIM()));
             }
         });
         match &state {
@@ -748,6 +784,24 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// After the old updater the hint stays until the setup has run, also in later starts, and
+    /// „What's new“ stays offered meanwhile; a fresh setup installation never shows it.
+    #[test]
+    fn setup_hint_stays_until_the_setup_ran() {
+        use crate::old_install::Entry;
+        let mut app = crate::saving::tests::test_app();
+        let all = vec![Notes { version: Some(own_version()), ..Default::default() }];
+        app.note_setup_hint(Entry::Corrected, &all);
+        assert!(app.settings.setup_hint && app.updater.news.len() == 1);
+        // next start: the entry is still the corrected one (or not readable at all)
+        app.updater.news.clear();
+        app.note_setup_hint(Entry::None, &all);
+        assert!(app.settings.setup_hint && app.updater.news.len() == 1, "the hint does not get lost");
+        app.updater.news.clear();
+        app.note_setup_hint(Entry::Setup, &all);
+        assert!(!app.settings.setup_hint && app.updater.news.is_empty(), "setup ran: gone");
+    }
 
     #[test]
     fn a_failed_search_keeps_the_raw_error_for_the_log() {

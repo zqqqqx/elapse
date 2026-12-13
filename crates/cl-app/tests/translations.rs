@@ -11,7 +11,7 @@
 use std::collections::HashSet;
 
 /// Same in every language (abbreviations, font sample, command line)
-const SAME: &[&str] = &["OK", "HSL", "LUT", "REC", "cutline --mcp project.cutline", "{} fps", "{} (R)"];
+const SAME: &[&str] = &["OK", "HSL", "LUT", "REC", "elapse --mcp project.elapse", "{} fps", "{} (R)"];
 
 /// The literal starting at `rest` (just after its opening quote) and the code after it
 fn literal(rest: &str) -> (String, &str) {

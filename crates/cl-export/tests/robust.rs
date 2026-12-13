@@ -236,7 +236,7 @@ fn random_projects_export() {
         (Format::Wav, Codec::H264),
         (Format::M4a, Codec::H264),
     ];
-    let n: u64 = std::env::var("CUTLINE_RANDOM_PROJECTS").ok().and_then(|v| v.parse().ok()).unwrap_or(10);
+    let n: u64 = std::env::var("ELAPSE_RANDOM_PROJECTS").ok().and_then(|v| v.parse().ok()).unwrap_or(10);
     let mut failed = Vec::new();
     for seed in 0..n {
         let p = random_project(seed, &m);

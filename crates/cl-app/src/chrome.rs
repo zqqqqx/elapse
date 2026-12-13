@@ -25,7 +25,7 @@ pub fn effective_ui_scale(setting: f32, base: egui::Vec2) -> f32 {
 }
 
 pub fn load_ui_scale() -> f32 {
-    if let Some(v) = std::env::var("CUTLINE_UI_SCALE")
+    if let Some(v) = std::env::var("ELAPSE_UI_SCALE")
         .ok()
         .and_then(|v| v.parse::<f32>().ok())
     {
@@ -62,6 +62,26 @@ pub fn task_summary(tasks: &[(&str, f32)]) -> Option<TaskSummary> {
     })
 }
 
+/// What a row of the status display stands for
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RowKind {
+    /// running tasks of one kind (indices into the task list)
+    Tasks,
+    /// proxy round between two jobs or while paused (no task runs)
+    ProxyRound,
+    /// update download (click opens the update window)
+    Update,
+}
+
+/// One row of the shared status display: name, progress 0…1, task indices
+#[derive(Debug)]
+struct TaskRow {
+    name: String,
+    progress: f32,
+    group: Vec<usize>,
+    kind: RowKind,
+}
+
 impl App {
     /// Running background tasks (proxy, analysis, captions, import …) in the status bar:
     /// name, progress or running line, cancel; several = counter with an expandable list.
@@ -69,11 +89,12 @@ impl App {
     /// Rows of the task display: tasks of the same kind as one row („Freistellen ×3“), proxies
     /// with overall progress. Between two proxy jobs (and while paused) the round stays
     /// as a row without a task (empty group), so pause/resume does not disappear.
-    fn task_rows(&self) -> Vec<(String, f32, Vec<usize>)> {
+    /// The update download is a row of its own, so all background work shares one display.
+    fn task_rows(&self) -> Vec<TaskRow> {
         let keys: Vec<&str> = self.tasks.list.iter().map(|t| t.key.as_str()).collect();
         let groups = crate::tasks::groups(&keys);
         let (pd, pt) = (self.proxies.done, self.proxies.total);
-        let mut rows: Vec<(String, f32, Vec<usize>)> = groups
+        let mut rows: Vec<TaskRow> = groups
             .into_iter()
             .map(|g| {
                 let t = &self.tasks.list[g[0]];
@@ -85,19 +106,27 @@ impl App {
                 if t.key == "proxy" && pt > 0 {
                     p = ((pd as f32 + p) / pt as f32).max(1e-3);
                 }
-                (name, p, g)
+                TaskRow { name, progress: p, group: g, kind: RowKind::Tasks }
             })
             .collect();
         if pt > 0 && pd < pt && !self.proxies.stopped && self.settings.use_proxies && self.tasks.running("proxy").is_none() {
-            rows.push((crate::tr(format!("Proxies {} / {}", pd + 1, pt)), (pd as f32 / pt as f32).max(1e-3), Vec::new()));
+            let name = crate::tr(format!("Proxies {} / {}", pd + 1, pt));
+            rows.push(TaskRow { name, progress: (pd as f32 / pt as f32).max(1e-3), group: Vec::new(), kind: RowKind::ProxyRound });
+        }
+        if let crate::update::UpdateState::Downloading(_, done, total) = self.updater.get() {
+            let p = if total > 1 { (done.min(total) as f64 / total as f64) as f32 } else { 0.0 };
+            rows.push(TaskRow { name: crate::tr("Downloading update …"), progress: p.max(1e-3), group: Vec::new(), kind: RowKind::Update });
         }
         rows
     }
 
+    /// Shared status display in the title bar: one capsule for all background work (proxies,
+    /// analysis, captions, import, update download): name, progress line, buttons; several =
+    /// counter with an expandable list.
     pub fn tasks_badge(&mut self, ui: &mut egui::Ui) {
         let id = egui::Id::new("tasks-badge");
         let rows = self.task_rows();
-        let list: Vec<(&str, f32)> = rows.iter().map(|(n, p, _)| (n.as_str(), *p)).collect();
+        let list: Vec<(&str, f32)> = rows.iter().map(|r| (r.name.as_str(), r.progress)).collect();
         let now = task_summary(&list);
         if !theme::loading(ui.ctx(), id, now.is_some()) {
             return;
@@ -114,39 +143,56 @@ impl App {
             },
         };
         let single = s.count == 1;
-        if single {
-            if let Some((_, _, g)) = rows.first() {
-                let g = g.clone();
-                self.task_buttons(ui, &g);
-            }
-        }
-        let (lr, _) = ui.allocate_exact_size(vec2(56.0, 3.0), Sense::hover());
-        crate::widgets::task_line(ui.painter(), id, lr, s.progress.unwrap_or(0.0));
+        let first = rows.first().map(|r| (r.kind, r.group.clone()));
         let text = if single { s.label.clone() } else { format!("{}  {}", s.label, icon::CARET_DOWN) };
         let font = egui::FontId::proportional(theme::FS_UI);
-        let shown = theme::elide(&crate::tr(&text), 220.0, |t| theme::text_width(ui.ctx(), t, font.clone()));
-        let r = ui.add(egui::Label::new(RichText::new(&shown).size(theme::FS_UI).color(theme::TEXT_DIM())).sense(Sense::click()));
+        let shown = theme::elide(&crate::tr(&text), 200.0, |t| theme::text_width(ui.ctx(), t, font.clone()));
+        // in the right-to-left title bar: the capsule itself reads left to right
+        let pill = egui::Frame::default()
+            .stroke(egui::Stroke::new(1.0_f32, theme::BORDER()))
+            .corner_radius(11.0)
+            .inner_margin(egui::Margin::symmetric(10, 2))
+            .show(ui, |ui| {
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let r = ui.add(egui::Label::new(RichText::new(&shown).size(theme::FS_UI).color(theme::TEXT_DIM())).sense(Sense::click()));
+                    let (lr, _) = ui.allocate_exact_size(vec2(56.0, 3.0), Sense::hover());
+                    crate::widgets::task_line(ui.painter(), id, lr, s.progress.unwrap_or(0.0));
+                    if single {
+                        if let Some((kind, g)) = &first {
+                            self.task_buttons(ui, *kind, g);
+                        }
+                    }
+                    r
+                })
+                .inner
+            })
+            .inner;
         if single {
+            if first.as_ref().is_some_and(|(k, _)| *k == RowKind::Update) && pill.clicked() {
+                self.updater.open_update();
+            }
             if shown != s.label {
-                r.on_hover_text(&s.label);
+                pill.on_hover_text(&s.label);
             }
             return;
         }
         let pop = id.with("list");
-        if r.clicked() {
+        if pill.clicked() {
             ui.memory_mut(|m| m.toggle_popup(pop));
         }
-        egui::popup::popup_below_widget(ui, pop, &r, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+        egui::popup::popup_below_widget(ui, pop, &pill, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
             ui.set_min_width(260.0);
-            for (name, p, g) in &rows {
+            for row in &rows {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(name.trim_end_matches(" …")).size(theme::FS_UI));
+                    ui.label(RichText::new(row.name.trim_end_matches(" …")).size(theme::FS_UI));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        self.task_buttons(ui, g);
+                        self.task_buttons(ui, row.kind, &row.group);
                     });
                 });
                 let (lr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 3.0), Sense::hover());
-                crate::widgets::task_line(ui.painter(), egui::Id::new(("task", g.first().map(|i| self.tasks.list[*i].id))), lr, *p);
+                let key = (row.kind == RowKind::Tasks).then(|| row.group.first().map(|i| self.tasks.list[*i].id)).flatten();
+                crate::widgets::task_line(ui.painter(), egui::Id::new(("task", key, row.name.as_str())), lr, row.progress);
                 ui.add_space(6.0);
             }
         });
@@ -154,9 +200,12 @@ impl App {
 
     /// Cancel (all of the group) and for proxies pause/resume; cancelling the proxies
     /// ends proxy building for this project.
-    fn task_buttons(&mut self, ui: &mut egui::Ui, group: &[usize]) {
-        // empty group: proxy round between two jobs (see `task_rows`)
-        let proxy = group.is_empty() || group.iter().any(|i| self.tasks.list.get(*i).is_some_and(|t| t.key == "proxy"));
+    fn task_buttons(&mut self, ui: &mut egui::Ui, kind: RowKind, group: &[usize]) {
+        // the update download has its own window (click on the capsule)
+        if kind == RowKind::Update {
+            return;
+        }
+        let proxy = kind == RowKind::ProxyRound || group.iter().any(|i| self.tasks.list.get(*i).is_some_and(|t| t.key == "proxy"));
         if theme::icon_button(ui, icon::X, "Cancel", true, false).clicked() {
             if proxy {
                 self.stop_proxies();
@@ -384,7 +433,7 @@ impl App {
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    let ex = ui.add(theme::primary(format!(
+                    let ex = ui.add(theme::signal_button(format!(
                         "{}  {}",
                         icon::EXPORT,
                         self.t("export")
@@ -548,6 +597,19 @@ mod scale_tests {
         assert_eq!(task_summary(&[("A", 0.2), ("B", 0.0), ("C", 1.0)]).unwrap().count, 3);
     }
 
+    /// All background work shares one display: the update download is a row next to the tasks.
+    #[test]
+    fn update_download_shares_the_status_display() {
+        let app = crate::saving::tests::test_app();
+        assert!(app.task_rows().is_empty());
+        let rel = crate::update::fake_release();
+        *app.updater.state.lock().unwrap() = crate::update::UpdateState::Downloading(Box::new(rel), 25, 100);
+        let rows = app.task_rows();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].kind, RowKind::Update);
+        assert!((rows[0].progress - 0.25).abs() < 1e-6);
+    }
+
     /// Pausing proxies: between two jobs the button disappeared (click into nothing), and
     /// despite the pause the next job started.
     #[test]
@@ -557,7 +619,7 @@ mod scale_tests {
         (app.proxies.done, app.proxies.total) = (3, 10);
         let rows = app.task_rows();
         assert_eq!(rows.len(), 1);
-        assert!(rows[0].2.is_empty() && rows[0].0.contains("4 / 10"), "{rows:?}");
+        assert!(rows[0].kind == RowKind::ProxyRound && rows[0].name.contains("4 / 10"), "{rows:?}");
         app.proxies.stopped = true;
         assert!(app.task_rows().is_empty(), "cancelled: no row");
         assert!(crate::proxy::start_next(5, false, false));

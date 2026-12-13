@@ -1,12 +1,12 @@
 [package]
 name = "cl-app"
-description = "Cutline – the open video editor for creators (desktop app)"
+description = "Elapse – the open video editor for creators (desktop app)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "cutline"
+name = "elapse"
 path = "src/main.rs"
 
 [dependencies]

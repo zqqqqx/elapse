@@ -82,7 +82,7 @@ struct Stored {
     downloads: BTreeMap<PathBuf, String>,
 }
 
-/// API URL: only in developer builds (debug or `CUTLINE_SHOTS`) from `CUTLINE_EPIDEMIC_BASE`, never from
+/// API URL: only in developer builds (debug or `ELAPSE_SHOTS`) from `ELAPSE_EPIDEMIC_BASE`, never from
 /// the saved file – otherwise token and key would go to a foreign address.
 fn dev_base(dev: bool, var: Option<String>) -> Option<String> {
     var.filter(|b| dev && !b.is_empty())
@@ -106,8 +106,8 @@ impl Default for EsState {
         // fixed, anonymous ID for x-partner-user-id (created once, then saved)
         let fresh = cfg.user_id.is_empty();
         cfg.ensure_user_id();
-        let dev = cfg!(debug_assertions) || std::env::var_os("CUTLINE_SHOTS").is_some();
-        cfg.base_url = dev_base(dev, std::env::var("CUTLINE_EPIDEMIC_BASE").ok());
+        let dev = cfg!(debug_assertions) || std::env::var_os("ELAPSE_SHOTS").is_some();
+        cfg.base_url = dev_base(dev, std::env::var("ELAPSE_EPIDEMIC_BASE").ok());
         let st = Self {
             cfg,
             downloads: s.downloads,

@@ -6,9 +6,9 @@ api = 1
 kind = "asset-pack"
 name = { de = "Sounds für Creator", en = "Sounds for creators" }
 description = { de = "Whoosh, Riser, Impacts, Jingles, Tippen, Glocken und mehr – selbst erzeugt", en = "Whooshes, risers, impacts, jingles, typing, bells and more – generated in-house" }
-authors = ["Cutline project"]
+authors = ["Elapse project"]
 license = "CC0-1.0"
-source = "https://github.com/zqqqqx/cutline"
+source = "https://github.com/zqqqqx/elapse"
 
 [[asset]]
 id = "long-whoosh"

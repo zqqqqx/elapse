@@ -26,3 +26,14 @@ freely used, embedded and redistributed.
 | PermanentMarker-Regular.ttf | Apache 2.0 | Copyright (c) 2010 by Font Diner, Inc. |
 
 License texts: `OFL-1.1.txt` and `LICENSE-Apache-2.0.txt`.
+
+## Interface font
+
+| File | License | Copyright holder |
+|---|---|---|
+| Inter-Regular.ttf | SIL OFL 1.1 | Copyright (c) 2016 The Inter Project Authors |
+
+Inter 4.1 from https://github.com/rsms/inter (npm package `inter-ui` 4.1.1), converted from
+WOFF2 to TTF without changes to the outlines; the characters of the private use area (U+E000–F8FF)
+are left out, because the icon font keeps its symbols there. It is the font of the user interface, not one of
+the text template fonts.

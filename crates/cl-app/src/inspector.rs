@@ -247,6 +247,28 @@ pub fn strip_end(ui: &mut egui::Ui, rect: Rect, salt: &str, widths: &[f32], off:
     }
 }
 
+/// Symbol above a tab's name (by its English name): the eye finds the tab by its shape
+fn tab_icon(label: &str) -> &'static str {
+    match label {
+        "Basic" => icon::FRAME_CORNERS,
+        "Audio" => icon::SPEAKER_HIGH,
+        "Effects" | "Effect" => icon::SPARKLE,
+        "Adjust" => icon::PALETTE,
+        "Smart" => icon::MAGIC_WAND,
+        "Animation" => icon::DIAMOND,
+        "Speed" => icon::GAUGE,
+        "Text" => icon::TEXT_T,
+        "Mask" => icon::CIRCLE_HALF,
+        "Project" => icon::FILM_SLATE,
+        "History" => icon::CLOCK_COUNTER_CLOCKWISE,
+        "Markers" => icon::FLAG,
+        _ => icon::CIRCLE,
+    }
+}
+
+/// Height of the tab bar: symbol above, name below
+const TAB_BAR_H: f32 = 40.0;
+
 /// Tab bar with underline. Free space is spread evenly; if the width is not
 /// enough (7 tabs in English), the bar scrolls horizontally (mouse wheel, arrow buttons), and
 /// the active tab stays fully visible.
@@ -261,9 +283,9 @@ fn tab_bar<T: Copy + PartialEq>(ui: &mut egui::Ui, tabs: &[(T, &str)], cur: &mut
         .collect();
     let sum: f32 = text.iter().sum();
     let pad = ((w - sum) / tabs.len() as f32).clamp(6.0, 28.0);
-    let line_y = ui.cursor().top() + 28.0;
+    let line_y = ui.cursor().top() + TAB_BAR_H;
     let widths: Vec<f32> = text.iter().map(|t| t + pad).collect();
-    let (bar, _) = ui.allocate_exact_size(vec2(w, 28.0), Sense::hover());
+    let (bar, _) = ui.allocate_exact_size(vec2(w, TAB_BAR_H), Sense::hover());
     let keep = tabs.iter().position(|(t, _)| *t == *cur);
     let off = strip_begin(ui, bar, "itab", &widths, keep);
     {
@@ -295,7 +317,8 @@ fn tab_bar<T: Copy + PartialEq>(ui: &mut egui::Ui, tabs: &[(T, &str)], cur: &mut
             let active = *cur == *t;
             // active tab: text neutral, only the underline in the accent
             let col = if active || resp.hovered() { theme::TEXT() } else { theme::TEXT_DIM() };
-            painter.text(r.center(), egui::Align2::CENTER_CENTER, &labels[i], font.clone(), col);
+            painter.text(pos2(r.center().x, r.top() + 12.0), egui::Align2::CENTER_CENTER, tab_icon(l), egui::FontId::proportional(theme::FS_TITLE), col);
+            painter.text(pos2(r.center().x, r.top() + 29.0), egui::Align2::CENTER_CENTER, &labels[i], font.clone(), col);
             if resp.clicked() {
                 *cur = *t;
             }
@@ -2199,6 +2222,28 @@ mod tests {
         assert!(strip_step(&w, r, view, -1.0) < r);
         assert_eq!(strip_step(&w, 300.0 - view, view, 1.0), 300.0 - view);
         assert_eq!(strip_step(&w, 0.0, view, -1.0), 0.0);
+    }
+
+    #[test]
+    fn every_inspector_tab_has_its_own_symbol() {
+        let kinds = [MediaKind::Video, MediaKind::Audio, MediaKind::Image];
+        let mut names: Vec<&str> = kinds
+            .iter()
+            .flat_map(|k| tabs_for(&Clip::new(ClipContent::Media { media: MediaId::new(), kind: *k }, Time::ZERO, Time::from_secs_f64(1.0))))
+            .map(|(_, l)| l)
+            .collect();
+        names.extend(["Text", "Mask", "Effect", "Project", "History", "Markers"]);
+        names.sort();
+        names.dedup();
+        for n in &names {
+            assert_ne!(tab_icon(n), icon::CIRCLE, "{n} has no symbol");
+        }
+        // „Effect“ and „Effects“ are the same tab for different clips, all others differ
+        let mut glyphs: Vec<&str> = names.iter().filter(|n| **n != "Effect").map(|n| tab_icon(n)).collect();
+        let all = glyphs.len();
+        glyphs.sort();
+        glyphs.dedup();
+        assert_eq!(glyphs.len(), all, "two tabs share a symbol");
     }
 
     #[test]
