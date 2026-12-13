@@ -1,0 +1,37 @@
+name: Wiki
+
+# The wiki pages live in docs/wiki/ (reviewed like code); every change on main is copied to the
+# GitHub wiki. Pages edited only in the wiki are overwritten by the next copy.
+on:
+  push:
+    branches: [main]
+    paths: ["docs/wiki/**", ".github/workflows/wiki.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: wiki
+  cancel-in-progress: false
+
+jobs:
+  wiki:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Copy docs/wiki to the wiki
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git clone --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.wiki.git" wiki
+          find wiki -maxdepth 1 -name '*.md' -delete
+          cp docs/wiki/*.md wiki/
+          cd wiki
+          git add -A
+          if git diff --cached --quiet; then
+            echo "wiki already current"
+            exit 0
+          fi
+          git -c user.name=zqqqqx -c user.email=zqqqqx@users.noreply.github.com commit -m "Wiki from docs/wiki at ${GITHUB_SHA::7}"
+          git push
