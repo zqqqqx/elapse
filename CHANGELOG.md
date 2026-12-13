@@ -8,6 +8,24 @@
 ### English
 
 **New**
+
+**Improved**
+
+**Fixed**
+
+### Deutsch
+
+**Neu**
+
+**Verbessert**
+
+**Behoben**
+
+## 0.29.0 – 2026-12-13
+
+### English
+
+**New**
 - **Cutline is now Elapse.** New name, new logo, same app. Your projects, settings and downloads move along on their own: the data folder is now called Elapse, new projects end in `.elapse`, and your `.cutline` projects open as before. Updates now come from the new home of the project, github.com/zqqqqx/elapse. The program is now `elapse.exe`; `cutline.exe` stays as a starter, so your shortcuts keep working.
 - **Signal color.** The playhead, the in/out marks and the Export button now share their own color, coral by default. You can change it in Settings next to the accent color, including a color of your own.
 
@@ -25,6 +43,7 @@
 - **Track colors.** Audio clips are lighter than video clips, so the two stay apart even without telling the hues apart.
 
 **Fixed**
+- **Text with line breaks in the timeline.** A text clip with several lines shows its text in one row on the timeline instead of cut in half.
 
 ### Deutsch
 
@@ -47,6 +66,7 @@
 - **„Automatik“ statt „Smart“.** Der Reiter im Inspektor heißt auf Deutsch jetzt „Automatik“.
 
 **Behoben**
+- **Text mit Zeilenumbruch in der Zeitleiste.** Ein Text-Clip mit mehreren Zeilen zeigt seinen Text in der Zeitleiste in einer Zeile, statt ihn halb abzuschneiden.
 
 ## 0.28.2 – 2026-12-09
 
