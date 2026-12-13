@@ -14,8 +14,9 @@ use sha2::{Digest, Sha256};
 
 use crate::Version;
 
-/// Fixed address of the pre-release with list and packages
-pub const BASE: &str = "https://github.com/zqqqqx/cutline/releases/download/packs/";
+/// Fixed address of the pre-release with list and packages (the same release in the fallback
+/// repository is tried when this one fails, see [`crate::mirrors`])
+pub const BASE: &str = "https://github.com/zqqqqx/elapse/releases/download/packs/";
 pub const INDEX_FILE: &str = "index.json";
 /// Supported list format
 pub const FORMAT: u32 = 1;
@@ -158,14 +159,23 @@ impl Source {
                     .timeout_connect(std::time::Duration::from_secs(8))
                     .timeout_read(std::time::Duration::from_secs(30))
                     .build();
-                match agent.get(&format!("{BASE}{file}")).set("User-Agent", "cutline").call() {
-                    Ok(r) => {
-                        let len = r.header("Content-Length").and_then(|v| v.parse().ok());
-                        Ok((Box::new(r.into_reader()), len))
+                let urls = crate::mirrors(&format!("{BASE}{file}"));
+                let mut first_err = None;
+                for url in &urls {
+                    match agent.get(url).set("User-Agent", crate::USER_AGENT).call() {
+                        Ok(r) => {
+                            let len = r.header("Content-Length").and_then(|v| v.parse().ok());
+                            return Ok((Box::new(r.into_reader()), len));
+                        }
+                        Err(ureq::Error::Status(code, _)) => {
+                            first_err.get_or_insert(format!("GitHub responds with {code}"));
+                        }
+                        Err(e) => {
+                            first_err.get_or_insert(format!("Can't reach GitHub ({e})"));
+                        }
                     }
-                    Err(ureq::Error::Status(code, _)) => Err(format!("GitHub responds with {code}")),
-                    Err(e) => Err(format!("Can't reach GitHub ({e})")),
                 }
+                Err(first_err.unwrap_or_default())
             }
         }
     }

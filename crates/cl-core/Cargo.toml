@@ -1,6 +1,6 @@
 [package]
 name = "cl-core"
-description = "Cutline: data model, edit operations and undo history"
+description = "Elapse: data model, edit operations and undo history"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

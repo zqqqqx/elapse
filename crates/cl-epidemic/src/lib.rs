@@ -576,11 +576,11 @@ fn wait_for_callback(listener: &TcpListener, state: &str, until: std::time::Inst
         }
         let code = get("code");
         let html = if code.is_some() {
-            "Cutline is connected to Epidemic Sound. You can close this window."
+            "Elapse is connected to Epidemic Sound. You can close this window."
         } else {
-            "Sign-in failed. Please try again in Cutline."
+            "Sign-in failed. Please try again in Elapse."
         };
-        let body = format!("<!doctype html><meta charset=utf-8><title>Cutline</title><body style=\"font-family:sans-serif;background:#111;color:#eee;display:grid;place-items:center;height:90vh\"><p>{html}</p>");
+        let body = format!("<!doctype html><meta charset=utf-8><title>Elapse</title><body style=\"font-family:sans-serif;background:#111;color:#eee;display:grid;place-items:center;height:90vh\"><p>{html}</p>");
         let _ = write!(&stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
         return code.ok_or_else(|| {
             get("error_description")

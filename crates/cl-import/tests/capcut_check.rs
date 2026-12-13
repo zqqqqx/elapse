@@ -2,7 +2,7 @@
 //! preview audio (the same path as the player: `spawn_audio_window`) is audible, the right
 //! audio stream of the file plays and no audio runs twice. Output only as numbers (no names/paths).
 //!
-//! Drafts: all subfolders of `CUTLINE_CAPCUT_DIRS` with `draft_content.json`, otherwise the local
+//! Drafts: all subfolders of `ELAPSE_CAPCUT_DIRS` with `draft_content.json`, otherwise the local
 //! CapCut drafts. If `frequenzen.json` lies next to a draft folder (file → frequency per audio stream,
 //! from the test copy scripts), the audio stream is recognized by its frequency.
 //!
@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use cl_core::*;
 
 fn drafts() -> Vec<PathBuf> {
-    match std::env::var_os("CUTLINE_CAPCUT_DIRS") {
+    match std::env::var_os("ELAPSE_CAPCUT_DIRS") {
         Some(d) => std::fs::read_dir(d)
             .unwrap()
             .flatten()
@@ -55,7 +55,7 @@ fn amp(x: &[f32], hz: f64) -> f64 {
 #[test]
 #[ignore]
 fn capcut_drafts_audio() {
-    let max_checks: usize = std::env::var("CUTLINE_CHECK_MAX").ok().and_then(|v| v.parse().ok()).unwrap_or(150);
+    let max_checks: usize = std::env::var("ELAPSE_CHECK_MAX").ok().and_then(|v| v.parse().ok()).unwrap_or(150);
     // audible, silent, mix fails, wrong stream, doubled, intentionally not audible
     let mut sum = [0usize; 6];
     for (k, dir) in drafts().iter().enumerate() {

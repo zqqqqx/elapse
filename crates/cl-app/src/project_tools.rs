@@ -41,7 +41,7 @@ fn backups_in(dir: &Path) -> Vec<(PathBuf, SystemTime)> {
         .flatten()
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|e| e == "cutline"))
+        .filter(|p| cl_core::rename::is_project_file(p))
         .filter_map(|p| p.metadata().and_then(|m| m.modified()).ok().map(|t| (p, t)))
         .collect();
     v.sort_by_key(|(_, t)| std::cmp::Reverse(*t));
@@ -74,10 +74,10 @@ pub fn write_backup(project: &Path, json: &str, keep: usize) -> std::io::Result<
         .duration_since(SystemTime::UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    while dir.join(format!("{stamp}.cutline")).exists() {
+    while cl_core::rename::project_exists(&dir, &stamp.to_string()) {
         stamp += 1;
     }
-    let p = dir.join(format!("{stamp}.cutline"));
+    let p = cl_core::rename::project_file(&dir, &stamp.to_string());
     paths::write_atomic(&p, json)?;
     // only rotate in our own folder: the old one can contain other projects' backups.
     // Only plain backups (digits only): rescued `unsaved-…`/`exit-…` states are never removed.
@@ -201,7 +201,7 @@ fn archive_into(p: &Project, fonts: &[PathBuf], dir: &Path, safe: &str) -> Resul
             out.project_fonts.push(t);
         }
     }
-    paths::write_atomic(&dir.join(format!("{safe}.cutline")), out.to_json())
+    paths::write_atomic(&cl_core::rename::project_file(dir, &safe), out.to_json())
         .map_err(|e| e.to_string())?;
     Ok(dir.to_path_buf())
 }
@@ -422,7 +422,7 @@ pub(crate) fn local_offset_secs() -> i64 {
     *OFF.get_or_init(|| {
         // PowerShell/`date` would be expensive; we read the offset once via the Windows-API-free
         // variant: comparing file timestamps is not possible, hence the TZ variable or +1 h.
-        if let Ok(tz) = std::env::var("CUTLINE_TZ_OFFSET") {
+        if let Ok(tz) = std::env::var("ELAPSE_TZ_OFFSET") {
             return tz.parse::<i64>().unwrap_or(0) * 60;
         }
         if cfg!(windows) {
@@ -546,7 +546,7 @@ mod tests {
             p.media.push(m);
         }
         let out = archive(&p, &[], &home.path().join("out")).unwrap();
-        let back = Project::from_json(&std::fs::read_to_string(out.join("Film.cutline")).unwrap())
+        let back = Project::from_json(&std::fs::read_to_string(out.join("Film.elapse")).unwrap())
             .unwrap();
         assert!(back
             .media
@@ -594,7 +594,7 @@ mod tests {
         p.media.push(m);
         p.timeline.tracks.push(t);
         let out = archive(&p, &[], &home.path().join("out")).unwrap();
-        let back = Project::from_json(&std::fs::read_to_string(out.join("Mask.cutline")).unwrap()).unwrap();
+        let back = Project::from_json(&std::fs::read_to_string(out.join("Mask.elapse")).unwrap()).unwrap();
         let clips = &back.timeline.tracks[0].clips;
         for c in clips {
             for f in [&c.fx.cutout, &c.fx.lut] {

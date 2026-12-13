@@ -333,7 +333,7 @@ pub fn search(query: &str, items: &[(&'static str, Vec<String>)], recent: &[&str
 
 /// Presets: (name, differences from the default bindings)
 pub const PRESETS: &[(&str, &[(&str, &str)])] = &[
-    ("Cutline", &[]),
+    ("Elapse", &[]),
     (
         "Premiere-like",
         &[

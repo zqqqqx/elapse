@@ -926,7 +926,7 @@ impl App {
                 }
                 LibDialog::DeleteCat { area, key, label } => {
                     let text = if key.starts_with("p:") && area_kind(area).is_some() {
-                        format!("“{label}” and its contents will be moved to the Cutline trash.")
+                        format!("“{label}” and its contents will be moved to the Elapse trash.")
                     } else {
                         format!("The folder “{label}” will be removed. The items in it are kept.")
                     };

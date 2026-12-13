@@ -10,9 +10,9 @@ api = 1
 kind = "asset-pack"
 name = { de = "Effekte und Filter", en = "Effects and filters" }
 description = { de = "Weitere Effekte und Farblooks für Videos, Shorts und Vlogs", en = "More effects and colour looks for videos, shorts and vlogs" }
-authors = ["Cutline project"]
+authors = ["Elapse project"]
 license = "CC0-1.0"
-source = "https://github.com/zqqqqx/cutline"
+source = "https://github.com/zqqqqx/elapse"
 
 # ---------- Effects: basic ----------
 

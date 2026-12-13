@@ -15,13 +15,14 @@ members = [
     "crates/cl-epidemic",
     "crates/cl-import",
     "crates/cl-app",
+    "crates/cl-launcher",
 ]
 
 [workspace.package]
 version = "0.28.2"
 edition = "2021"
 license = "MPL-2.0"
-repository = "https://github.com/zqqqqx/cutline"
+repository = "https://github.com/zqqqqx/elapse"
 
 [workspace.dependencies]
 cl-core = { path = "crates/cl-core" }

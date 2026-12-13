@@ -61,7 +61,7 @@ pub fn set_compound_dir(dir: PathBuf) {
 }
 
 pub fn compound_dir() -> &'static Path {
-    COMPOUND_DIR.get_or_init(|| std::env::temp_dir().join("cutline-compounds"))
+    COMPOUND_DIR.get_or_init(|| std::env::temp_dir().join("elapse-compounds"))
 }
 
 /// A render of a compound clip (never relinked, archived or given a proxy).
@@ -135,7 +135,7 @@ impl Sequence {
 pub const LAST_GERMAN_ID_VERSION: u32 = 6;
 
 /// Load error for a project saved by a newer Cutline (the UI translates it as a whole).
-pub const NEWER_PROJECT: &str = "This project was saved with a newer version of Cutline. Please update Cutline.";
+pub const NEWER_PROJECT: &str = "This project was saved with a newer version of Elapse. Please update Elapse.";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Project {
@@ -401,6 +401,9 @@ impl Project {
     }
 
     pub fn from_json(s: &str) -> Result<Self, serde_json::Error> {
+        // paths into the data folder of the old name (Cutline) point into the moved one
+        let moved = crate::rename::moved_paths(s);
+        let s: &str = &moved;
         #[derive(Deserialize)]
         struct Version {
             schema_version: u32,

@@ -1,8 +1,8 @@
 //! Measurement (manual): import a large CapCut draft and export it entirely (sections).
-//! Output numbers only (no names/paths). Draft: `CUTLINE_CAPCUT_DRAFT` (folder with
+//! Output numbers only (no names/paths). Draft: `ELAPSE_CAPCUT_DRAFT` (folder with
 //! `draft_content.json`).
 //!
-//! `CUTLINE_CAPCUT_DRAFT=… cargo test --release -p cl-import --test capcut_export -- --ignored --nocapture`
+//! `ELAPSE_CAPCUT_DRAFT=… cargo test --release -p cl-import --test capcut_export -- --ignored --nocapture`
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -53,12 +53,12 @@ fn frames(f: &Path) -> usize {
         .unwrap_or(0)
 }
 
-/// Ignored: imports and exports a large real CapCut draft (needs FFmpeg and a draft in CUTLINE_CAPCUT_DRAFT).
-/// `CUTLINE_CAPCUT_DRAFT=<folder> cargo test --release -p cl-import --test capcut_export -- --ignored --nocapture`
+/// Ignored: imports and exports a large real CapCut draft (needs FFmpeg and a draft in ELAPSE_CAPCUT_DRAFT).
+/// `ELAPSE_CAPCUT_DRAFT=<folder> cargo test --release -p cl-import --test capcut_export -- --ignored --nocapture`
 #[test]
 #[ignore]
 fn capcut_big_export() {
-    let dir = std::env::var_os("CUTLINE_CAPCUT_DRAFT").map(PathBuf::from).expect("set CUTLINE_CAPCUT_DRAFT=<draft folder>");
+    let dir = std::env::var_os("ELAPSE_CAPCUT_DRAFT").map(PathBuf::from).expect("set ELAPSE_CAPCUT_DRAFT=<draft folder>");
     let (p, rep) = cl_import::capcut::import(&dir).unwrap();
     println!(
         "Import: {} clips, {} media, {} missing",
@@ -67,7 +67,7 @@ fn capcut_big_export() {
         rep.missing.len()
     );
     // compute small (measuring the sections, not the encoder)
-    let w: u32 = std::env::var("CUTLINE_W")
+    let w: u32 = std::env::var("ELAPSE_W")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(320);
@@ -77,7 +77,7 @@ fn capcut_big_export() {
     let mut s = ExportSettings::from_project(&p);
     (s.width, s.height) = (w, h);
     s.quality = cl_export::Quality::Lower;
-    let only_audio = std::env::var_os("CUTLINE_AUDIO_ONLY").is_some();
+    let only_audio = std::env::var_os("ELAPSE_AUDIO_ONLY").is_some();
     let t0 = Instant::now();
     let job = build(&p, &s, &no_fonts, &out).unwrap();
     let longest = job

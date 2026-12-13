@@ -4,13 +4,13 @@
 //!
 //! `cargo test --release -p cl-app -- --ignored --nocapture --test-threads 1 load_perf`
 //!
-//! Test material: `F:/cutline-testmedien/import` (or `CUTLINE_IMPORT_MEDIA`), created with
+//! Test material: `F:/cutline-testmedien/import` (or `ELAPSE_IMPORT_MEDIA`), created with
 //! `gen.sh` and `mkdraft.py` from that folder; if it is missing, the tests skip themselves.
 
 use super::*;
 
 fn material() -> Option<PathBuf> {
-    let d = std::env::var_os("CUTLINE_IMPORT_MEDIA")
+    let d = std::env::var_os("ELAPSE_IMPORT_MEDIA")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("F:/cutline-testmedien/import"));
     d.join("grosser_entwurf/draft_content.json").is_file().then_some(d)
@@ -70,8 +70,8 @@ struct Headless {
 }
 
 fn headless() -> Headless {
-    std::env::set_var("CUTLINE_PERF", "1");
-    assert!(perf(), "run measurement tests one by one (CUTLINE_PERF is read once)");
+    std::env::set_var("ELAPSE_PERF", "1");
+    assert!(perf(), "run measurement tests one by one (ELAPSE_PERF is read once)");
     let ctx = egui::Context::default();
     let app = crate::saving::tests::test_app_with(ctx.clone());
     Headless { app, ctx, frame: eframe::Frame::_new_kittest() }
@@ -181,8 +181,8 @@ fn big_project(dir: &Path) -> Project {
 #[test]
 #[ignore]
 fn load_perf_open_big_project() {
-    // own project (copy, the original stays untouched): CUTLINE_OPEN_FILE=<.cutline>
-    let own = std::env::var_os("CUTLINE_OPEN_FILE").filter(|s| !s.is_empty()).map(PathBuf::from);
+    // own project (copy, the original stays untouched): ELAPSE_OPEN_FILE=<.cutline>
+    let own = std::env::var_os("ELAPSE_OPEN_FILE").filter(|s| !s.is_empty()).map(PathBuf::from);
     let Some(dir) = material().or_else(|| own.clone()) else { return };
     let mut h = headless();
     h.frame();
@@ -217,7 +217,7 @@ fn load_perf_open_big_project() {
     let t = Instant::now();
     h.frame();
     println!("first frame in the editor: {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
-    let secs = std::env::var("CUTLINE_PERF_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(20.0);
+    let secs = std::env::var("ELAPSE_PERF_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(20.0);
     h.frames_for(secs, "after opening (proxies/thumbnails running)");
     // Saving a large project
     let mut s = h.app.project.settings.clone();

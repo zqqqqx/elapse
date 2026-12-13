@@ -3,25 +3,25 @@
 ## Essentials (cutline.standard)
 
 - License: MPL-2.0
-- Author: Cutline project
-- Source: https://github.com/zqqqqx/cutline
+- Author: Elapse project
+- Source: https://github.com/zqqqqx/elapse
 
 ## Basic effects (cutline.basis)
 
 - License: CC0-1.0
-- Author: Cutline project
+- Author: Elapse project
 
 ## Effects and filters (cutline.effects)
 
 - License: CC0-1.0
-- Author: Cutline project
-- Source: https://github.com/zqqqqx/cutline
+- Author: Elapse project
+- Source: https://github.com/zqqqqx/elapse
 
 ## Animated elements (cutline.elements)
 
 - License: CC0-1.0
-- Author: Cutline project
-- Source: https://github.com/zqqqqx/cutline
+- Author: Elapse project
+- Source: https://github.com/zqqqqx/elapse
 
 ## Emoji (cutline.emoji)
 
@@ -36,13 +36,13 @@ Different details:
 ## Sounds for creators (cutline.sounds)
 
 - License: CC0-1.0
-- Author: Cutline project
-- Source: https://github.com/zqqqqx/cutline
+- Author: Elapse project
+- Source: https://github.com/zqqqqx/elapse
 
 ## Transitions (cutline.transitions)
 
 - License: CC0-1.0
-- Author: Cutline project
+- Author: Elapse project
 
 Different details:
 
@@ -70,7 +70,7 @@ Different details:
 
 ## Bundled programs
 
-These are separate programs and libraries that Cutline starts or loads; they are not part of Cutline's source and keep their own licenses.
+These are separate programs and libraries that Elapse starts or loads; they are not part of Elapse's source and keep their own licenses.
 
 - **FFmpeg 8.1** (`ffmpeg/` in the Windows package), "full shared" build by gyan.dev, licensed under the GNU General Public License v3. Unmodified binaries from <https://github.com/GyanD/codexffmpeg/releases/tag/8.1>; source code: <https://ffmpeg.org/download.html> (release 8.1) and the build's own notes at <https://www.gyan.dev/ffmpeg/builds/>.
 - **FFmpeg 8.1.3** (`ffmpeg/` in the Linux package), static "linux64-gpl" build `ffmpeg-n8.1.3-36-ge22a4510c9-linux64-gpl-8.1` by BtbN, licensed under the GNU General Public License v3. Unmodified binaries from <https://github.com/BtbN/FFmpeg-Builds/releases> (a copy is kept in this repository's `ci-tools` release); source code: FFmpeg commit `e22a4510c9` on the `release/8.1` branch at <https://git.ffmpeg.org/ffmpeg.git> (also <https://github.com/FFmpeg/FFmpeg>), build scripts at <https://github.com/BtbN/FFmpeg-Builds>.

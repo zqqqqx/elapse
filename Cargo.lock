@@ -853,6 +853,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cl-launcher"
+version = "0.28.2"
+dependencies = [
+ "winresource",
+]
+
+[[package]]
 name = "cl-mcp"
 version = "0.28.2"
 dependencies = [

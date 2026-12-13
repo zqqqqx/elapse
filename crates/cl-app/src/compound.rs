@@ -502,7 +502,7 @@ mod tests {
         let dest = tempfile::tempdir().unwrap();
         let dir = crate::project_tools::archive(&p, &[], dest.path()).unwrap();
         assert_eq!(std::fs::read_dir(dir.join("Media")).unwrap().count(), 0);
-        let back = Project::from_json(&std::fs::read_to_string(dir.join("C.cutline")).unwrap()).unwrap();
+        let back = Project::from_json(&std::fs::read_to_string(dir.join("C.elapse")).unwrap()).unwrap();
         assert_eq!(back.media[0].path, path, "named by its content where it is opened");
     }
 

@@ -2112,12 +2112,12 @@ mod tests {
 
     /// Measurement test (manual): proxy in parts on a real source (default: 23 min 1080p60 original).
     /// `cargo test --release -p cl-app --bin cutline -- --ignored --nocapture measure_parts`
-    /// (`CUTLINE_PROXY_SRC=<file>`; `CUTLINE_PROXY_FULL=1`: whole build without and with simulated playback)
+    /// (`ELAPSE_PROXY_SRC=<file>`; `ELAPSE_PROXY_FULL=1`: whole build without and with simulated playback)
     #[test]
-    #[ignore = "measurement only: needs FFmpeg and a long video (CUTLINE_PROXY_SRC or %USERPROFILE%/Downloads/videoplayback.mp4), prints timings"]
+    #[ignore = "measurement only: needs FFmpeg and a long video (ELAPSE_PROXY_SRC or %USERPROFILE%/Downloads/videoplayback.mp4), prints timings"]
     fn measure_parts() {
         let src = PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default()).join("Downloads/videoplayback.mp4");
-        let src = std::env::var_os("CUTLINE_PROXY_SRC").map(PathBuf::from).unwrap_or(src);
+        let src = std::env::var_os("ELAPSE_PROXY_SRC").map(PathBuf::from).unwrap_or(src);
         if !src.is_file() {
             return;
         }
@@ -2224,7 +2224,7 @@ mod tests {
             std::fs::read_dir(&rdir).unwrap().flatten().any(|e| e.file_name().to_string_lossy().ends_with(".part.mp4")),
             before == after
         );
-        if std::env::var_os("CUTLINE_PROXY_FULL").is_none() {
+        if std::env::var_os("ELAPSE_PROXY_FULL").is_none() {
             return;
         }
         // whole build: without playback and with continuously running playback (stream from the original in real time)
@@ -2290,12 +2290,12 @@ mod tests {
     }
 
     /// Measurement test (manual): proxy for the 23 min 1080p60 original with each encoder.
-    /// `cargo test --release -p cl-app --bin cutline -- --ignored --nocapture measure_proxy_build` (`CUTLINE_PROXY_SRC=<file>`)
+    /// `cargo test --release -p cl-app --bin cutline -- --ignored --nocapture measure_proxy_build` (`ELAPSE_PROXY_SRC=<file>`)
     #[test]
-    #[ignore = "measurement only: needs FFmpeg and a long video (CUTLINE_PROXY_SRC or %USERPROFILE%/Downloads/videoplayback.mp4), prints timings"]
+    #[ignore = "measurement only: needs FFmpeg and a long video (ELAPSE_PROXY_SRC or %USERPROFILE%/Downloads/videoplayback.mp4), prints timings"]
     fn measure_proxy_build() {
         let src = PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default()).join("Downloads/videoplayback.mp4");
-        let src = std::env::var_os("CUTLINE_PROXY_SRC").map(PathBuf::from).unwrap_or(src);
+        let src = std::env::var_os("ELAPSE_PROXY_SRC").map(PathBuf::from).unwrap_or(src);
         if !src.is_file() {
             return;
         }

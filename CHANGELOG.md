@@ -1,13 +1,14 @@
 # Changelog
 
 <!-- Format: one section per version `## X.Y.Z – YYYY-MM-DD` with `### English` and `### Deutsch`, groups `**New**`/`**Improved**`/`**Fixed**` (`**Neu**`/`**Verbessert**`/`**Behoben**`), entries `- **Title.** Sentence.` or `- Sentence.`
-     Add changes users notice under `## Unreleased`; a release renames it to `## X.Y.Z – date`. Cutline and the GitHub release notes read exactly this layout. -->
+     Add changes users notice under `## Unreleased`; a release renames it to `## X.Y.Z – date`. Elapse and the GitHub release notes read exactly this layout. -->
 
 ## Unreleased
 
 ### English
 
 **New**
+- **Cutline is now Elapse.** New name, new logo, same app. Your projects, settings and downloads move along on their own: the data folder is now called Elapse, new projects end in `.elapse`, and your `.cutline` projects open as before. Updates now come from the new home of the project, github.com/zqqqqx/elapse. The program is now `elapse.exe`; `cutline.exe` stays as a starter, so your shortcuts keep working.
 - **Signal color.** The playhead, the in/out marks and the Export button now share their own color, coral by default. You can change it in Settings next to the accent color, including a color of your own.
 
 **Improved**
@@ -15,6 +16,8 @@
 - **Calmer track heads.** Lock, eye, speaker and solo only show while the pointer is over the track head, unless they are switched on. They are also larger and easier to hit.
 - **Split and Delete with a label.** The two most used tools in the timeline bar now show their name next to the icon.
 - **Larger timecode.** The current time in the player is larger.
+- **Full caption lines.** A caption line that is cut off in the list shows in full when you point at it.
+- **Tidy after the old updater.** After an update from Cutline through its own updater, Elapse renames the entry under Apps and the shortcuts, uninstalling removes everything, and "What's new" offers the new setup until it has run.
 - **Track colors.** Audio clips are lighter than video clips, so the two stay apart even without telling the hues apart.
 
 **Fixed**
@@ -22,6 +25,7 @@
 ### Deutsch
 
 **Neu**
+- **Aus Cutline wird Elapse.** Neuer Name, neues Logo, dieselbe App. Projekte, Einstellungen und Downloads ziehen von selbst mit um: Der Datenordner heißt jetzt Elapse, neue Projekte enden auf `.elapse`, und deine `.cutline`-Projekte öffnen sich wie bisher. Updates kommen jetzt aus dem neuen Zuhause des Projekts, github.com/zqqqqx/elapse. Das Programm heißt jetzt `elapse.exe`; `cutline.exe` bleibt als Starter, damit deine Verknüpfungen weiter funktionieren.
 - **Signalfarbe.** Playhead, In- und Out-Marken und der Export-Knopf haben jetzt eine eigene Farbe, standardmäßig Koralle. Du kannst sie in den Einstellungen neben der Akzentfarbe ändern, auch auf eine eigene Farbe.
 
 **Verbessert**
@@ -29,6 +33,8 @@
 - **Ruhigere Spurköpfe.** Schloss, Auge, Lautsprecher und Solo erscheinen nur, wenn der Mauszeiger über dem Spurkopf ist, außer sie sind eingeschaltet. Außerdem sind sie größer und leichter zu treffen.
 - **Teilen und Löschen mit Beschriftung.** Die zwei meistgenutzten Werkzeuge in der Timeline-Leiste zeigen jetzt ihren Namen neben dem Symbol.
 - **Größerer Timecode.** Die aktuelle Zeit im Player ist größer.
+- **Ganze Untertitel-Zeilen.** Eine in der Liste abgeschnittene Untertitel-Zeile erscheint ganz, wenn du darauf zeigst.
+- **Aufgeräumt nach dem alten Updater.** Nach einem Update von Cutline über den eigenen Updater benennt Elapse den Eintrag unter Apps und die Verknüpfungen um, die Deinstallation entfernt alles, und „Neuigkeiten“ bietet das neue Setup an, bis es gelaufen ist.
 - **Spurfarben.** Audio-Clips sind heller als Video-Clips, damit beide auch ohne Farbunterscheidung auseinanderzuhalten sind.
 - **„Automatik“ statt „Smart“.** Der Reiter im Inspektor heißt auf Deutsch jetzt „Automatik“.
 

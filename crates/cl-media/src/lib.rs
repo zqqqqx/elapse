@@ -24,7 +24,7 @@ pub use proc::{cpu_time, limit_threads, lower_priority, raise_priority, suspend}
 
 #[derive(Debug, thiserror::Error)]
 pub enum MediaError {
-    #[error("FFmpeg/FFprobe not found. Please install it or set CUTLINE_FFMPEG_DIR.")]
+    #[error("FFmpeg/FFprobe not found. Please install it or set ELAPSE_FFMPEG_DIR.")]
     FfmpegMissing,
     #[error("Cannot read file: {0}")]
     Unreadable(String),
@@ -72,7 +72,7 @@ fn tool(name: &str) -> Result<PathBuf> {
     } else {
         name.to_string()
     };
-    if let Some(dir) = std::env::var_os("CUTLINE_FFMPEG_DIR") {
+    if let Some(dir) = std::env::var_os("ELAPSE_FFMPEG_DIR") {
         let p = PathBuf::from(dir).join(&exe);
         if p.is_file() {
             return Ok(p);
@@ -118,17 +118,17 @@ pub fn ffmpeg_available() -> bool {
 }
 
 /// For tests: `true` if FFmpeg/ffprobe can be used. Without them the test should return early;
-/// that skip is printed to stderr (visible with `--nocapture`). With `CUTLINE_REQUIRE_TOOLS=1`
+/// that skip is printed to stderr (visible with `--nocapture`). With `ELAPSE_REQUIRE_TOOLS=1`
 /// a missing FFmpeg panics instead, so CI cannot pass by skipping.
 pub fn test_tools() -> bool {
-    let require = std::env::var("CUTLINE_REQUIRE_TOOLS").is_ok_and(|v| v == "1");
+    let require = std::env::var("ELAPSE_REQUIRE_TOOLS").is_ok_and(|v| v == "1");
     tools_decision(ffmpeg_available(), require)
 }
 
 /// Pure part of [`test_tools`]: panics if tools are required but missing.
 fn tools_decision(available: bool, require: bool) -> bool {
     if !available {
-        assert!(!require, "FFmpeg/ffprobe not found but CUTLINE_REQUIRE_TOOLS=1");
+        assert!(!require, "FFmpeg/ffprobe not found but ELAPSE_REQUIRE_TOOLS=1");
         eprintln!("skipped (no FFmpeg): {}", std::thread::current().name().unwrap_or("?"));
     }
     available
@@ -779,9 +779,9 @@ pub const MAX_HW_DECODERS: usize = 3;
 static HW_ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
 /// `-hwaccel` of this system: Windows D3D11VA, macOS VideoToolbox, otherwise none (untested).
-/// `CUTLINE_NO_HWDEC` turns off hardware decoding for the preview.
+/// `ELAPSE_NO_HWDEC` turns off hardware decoding for the preview.
 pub fn hwaccel() -> Option<&'static str> {
-    if std::env::var_os("CUTLINE_NO_HWDEC").is_some() {
+    if std::env::var_os("ELAPSE_NO_HWDEC").is_some() {
         return None;
     }
     if cfg!(windows) {
@@ -1026,12 +1026,12 @@ fn graph_file(dir: &Path, g: &str) -> Result<PathBuf> {
     static N: AtomicU64 = AtomicU64::new(0);
     let mut h = std::collections::hash_map::DefaultHasher::new();
     g.hash(&mut h);
-    let file = dir.join(format!("cutline-graph-{:016x}.txt", h.finish()));
+    let file = dir.join(format!("elapse-graph-{:016x}.txt", h.finish()));
     if let Ok(f) = std::fs::File::options().append(true).open(&file) {
         let _ = f.set_modified(std::time::SystemTime::now());
         return Ok(file);
     }
-    let tmp = dir.join(format!("cutline-graph-{}-{}.tmp", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    let tmp = dir.join(format!("elapse-graph-{}-{}.tmp", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
     std::fs::write(&tmp, g)?;
     // fails on Windows if a concurrent call has already created it and FFmpeg is reading
     if let Err(e) = std::fs::rename(&tmp, &file) {
@@ -1047,7 +1047,9 @@ fn graph_file(dir: &Path, g: &str) -> Result<PathBuf> {
 pub fn cleanup_graphs() {
     for e in std::fs::read_dir(std::env::temp_dir()).into_iter().flatten().flatten() {
         let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|m| m.elapsed().ok());
-        if e.file_name().to_string_lossy().starts_with("cutline-graph-") && old.is_some_and(|d| d.as_secs() > 3600) {
+        let name = e.file_name().to_string_lossy().into_owned();
+        // `cutline-graph-…`: files of versions up to 0.28
+        if (name.starts_with("elapse-graph-") || name.starts_with("cutline-graph-")) && old.is_some_and(|d| d.as_secs() > 3600) {
             let _ = std::fs::remove_file(e.path());
         }
     }
@@ -1453,7 +1455,7 @@ mod tests {
         assert!(tools_decision(true, true));
         assert!(!tools_decision(false, false));
         let e = std::panic::catch_unwind(|| tools_decision(false, true)).unwrap_err();
-        assert!(e.downcast_ref::<&str>().is_some_and(|m| m.contains("CUTLINE_REQUIRE_TOOLS=1")));
+        assert!(e.downcast_ref::<&str>().is_some_and(|m| m.contains("ELAPSE_REQUIRE_TOOLS=1")));
     }
 
     /// Long graphs: an existing file is not rewritten (another decoder may be reading

@@ -1,6 +1,6 @@
 # Architecture
 
-Cutline is a Rust workspace. The desktop app is built with egui on wgpu; decoding, effects
+Elapse is a Rust workspace. The desktop app is built with egui on wgpu; decoding, effects
 and export run through FFmpeg as a separate process. Local AI features use ONNX Runtime and
 the FFmpeg Whisper filter. Nothing in the editor needs an account or a network connection.
 
@@ -8,7 +8,7 @@ the FFmpeg Whisper filter. Nothing in the editor needs an account or a network c
 
 1. **One edit channel.** Every change is an `EditOp`: from the UI, from MCP clients and from
    plugins. All of them land in the same undo history, tagged with their source.
-2. **Local first.** Projects are plain JSON (`.cutline`). Models are downloaded on demand,
+2. **Local first.** Projects are plain JSON (`.elapse`; `.cutline` from versions up to 0.28 still opens). Models are downloaded on demand,
    verified and stored locally. Nothing is uploaded.
 3. **The preview matches the export.** The player and the exporter build their filter graphs
    from the same `cl-fx` chains, so what you see is what you get.
@@ -37,12 +37,13 @@ crates/
   cl-update   Updates from GitHub Releases: check, download, SHA-256 verify, swap binary
   cl-import   Projects from other editors: CapCut drafts, FCPXML (Final Cut Pro, DaVinci Resolve)
   cl-epidemic Epidemic Sound integration: search, preview, download, favorites, sign-in, usage report
-  cl-app      Desktop app (egui/wgpu), binary `cutline`
+  cl-app      Desktop app (egui/wgpu), binary `elapse`
+  cl-launcher Starter `cutline` for installations, shortcuts and MCP configurations from versions up to 0.28
 plugins/
   cutline-basis  Reference asset pack (plugin.toml, FFmpeg chains)
   cutline-transitions  Shader transitions (own CC0 work and ports of GL Transitions, MIT)
 installer/
-  cutline.iss    Windows installer (Inno Setup, per-user, file association)
+  elapse.iss     Windows installer (Inno Setup, per-user, file association)
 ```
 
 ## Preview pipeline
@@ -83,7 +84,7 @@ downloaded only when needed.
 
 The app can be controlled by MCP clients (scripts, tools):
 
-- **stdio:** `cutline --mcp project.cutline` runs headless.
+- **stdio:** `elapse --mcp project.elapse` runs headless.
 - **HTTP:** Settings → MCP interface. Binds to `127.0.0.1`, requires a bearer token, rejects
   browser origins and can be set to read-only.
 
@@ -132,7 +133,7 @@ next to it (`translations/de_DE/app.ftl`, `translations/en_US/app.ftl`). Two tex
 same in English but not in another language carry a context after `~` in the code
 (`"Track"` the noun, `"Track~verb"`); the context is never shown. Icons and shortcuts are handled
 automatically. To find untranslated strings, run a debug build in German with
-`CUTLINE_MISSING_TR=missing.txt` and click through the app.
+`ELAPSE_MISSING_TR=missing.txt` and click through the app.
 
 Up to version 0.19.3 the code and the ids of bundled content were German. Files of that time are
 converted when they are read: `cl_core::legacy` (ids and paths of bundled packs in projects,

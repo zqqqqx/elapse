@@ -1402,12 +1402,12 @@ mod tests {
         ms
     }
 
-    /// Manual measurement: `CUTLINE_QA_DIR=<folder with PL_cut.cutline> cargo test --release -p cl-app
+    /// Manual measurement: `ELAPSE_QA_DIR=<folder with PL_cut.cutline> cargo test --release -p cl-app
     /// -- --ignored first_audio_sample --nocapture`. Old way (full mix to project end) against windows.
     #[test]
     #[ignore]
     fn first_audio_sample_pl_cut() {
-        let Some(dir) = std::env::var_os("CUTLINE_QA_DIR") else { return };
+        let Some(dir) = std::env::var_os("ELAPSE_QA_DIR") else { return };
         let mut ok = false;
         for name in ["PL_cut.cutline", "PL_large.cutline"] {
             let Ok(json) = std::fs::read_to_string(std::path::Path::new(&dir).join(name)) else { continue };
@@ -1434,7 +1434,7 @@ mod tests {
             }
         }
         if !ok {
-            eprintln!("no test projects in CUTLINE_QA_DIR");
+            eprintln!("no test projects in ELAPSE_QA_DIR");
         }
     }
 

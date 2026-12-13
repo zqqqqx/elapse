@@ -10,7 +10,7 @@
 //! Blending happens in gamma-encoded RGB like FFmpeg `xfade` (textures without sRGB conversion)
 //! so start and end join exactly to the frames before and after.
 //!
-//! Without a GPU adapter (or with `CUTLINE_NO_GPU`) [`gpu`] returns `None`; callers then fall
+//! Without a GPU adapter (or with `ELAPSE_NO_GPU`) [`gpu`] returns `None`; callers then fall
 //! back to their `xfade` fallback. Driver errors become `Err`, never a panic.
 
 mod layer;
@@ -111,7 +111,7 @@ static GPU: OnceLock<Option<Gpu>> = OnceLock::new();
 /// The device, if a GPU (or a software adapter) is present.
 pub fn gpu() -> Option<&'static Gpu> {
     GPU.get_or_init(|| {
-        if std::env::var_os("CUTLINE_NO_GPU").is_some() {
+        if std::env::var_os("ELAPSE_NO_GPU").is_some() {
             return None;
         }
         // drivers can crash while requesting: never across the callers

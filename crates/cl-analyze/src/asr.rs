@@ -463,7 +463,7 @@ pub fn whisper(
     // own folder per call: two simultaneous runs don't delete each other's files
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("cutline-whisper-{}-{n}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("elapse-whisper-{}-{n}", std::process::id()));
     whisper_in(&dir, model, path, start, dur, language, progress)
 }
 

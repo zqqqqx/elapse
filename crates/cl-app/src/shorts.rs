@@ -495,12 +495,7 @@ impl App {
             let name = format!("{} – Short {}", self.project.name, i + 1);
             let proj = make_short(&self.project, Time::from_secs_f64(a), Time::from_secs_f64(b), &name, caps, &measure);
             let base = paths::safe_name(&name);
-            let mut p = dir.join(format!("{}.cutline", base.trim()));
-            let mut k = 2;
-            while p.exists() {
-                p = dir.join(format!("{} ({k}).cutline", base.trim()));
-                k += 1;
-            }
+            let p = crate::import_ui::free_project_path(&dir, &base);
             let r = std::fs::create_dir_all(&dir).and_then(|_| paths::write_atomic(&p, proj.to_json()));
             match r {
                 Ok(()) => {

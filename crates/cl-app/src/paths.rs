@@ -78,6 +78,8 @@ pub fn read_json_converted<T: serde::de::DeserializeOwned + Default>(p: &Path, e
             return T::default();
         }
     };
+    // paths into the data folder of the old name (Cutline) point into the moved one
+    let text = cl_core::rename::moved_paths(&text);
     let mut v: serde_json::Value = match serde_json::from_str(&text) {
         Ok(v) => v,
         Err(e) => {
@@ -283,7 +285,7 @@ pub fn may_write(target: &Path, locked_out: Option<&Path>, me: u32) -> bool {
 }
 
 /// Shown when a project file is not touched because another window holds its lock.
-pub const OPEN_ELSEWHERE: &str = "This project is already open in another Cutline window";
+pub const OPEN_ELSEWHERE: &str = "This project is already open in another Elapse window";
 
 /// Another Cutline window as the tests see it: a running child process holds the lock of `project`.
 #[cfg(test)]
@@ -360,7 +362,7 @@ pub fn clear_dir(dir: &Path, skip: &[&str]) {
     }
 }
 
-/// Tests that change process-wide state (CUTLINE_HOME, UI language, accent, animations, pack
+/// Tests that change process-wide state (ELAPSE_HOME, UI language, accent, animations, pack
 /// catalog – `App::new` sets all of them) run one after another
 #[cfg(test)]
 pub static HOME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -370,7 +372,7 @@ pub fn test_lock() -> std::sync::MutexGuard<'static, ()> {
     HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Test data folder: holds `HOME_LOCK`, points `CUTLINE_HOME` at a fresh temp folder and on drop
+/// Test data folder: holds `HOME_LOCK`, points `ELAPSE_HOME` at a fresh temp folder and on drop
 /// (also after a panic) clears the variables first, then deletes the folder, then releases the lock.
 #[cfg(test)]
 pub struct TestHome {
@@ -383,7 +385,7 @@ impl TestHome {
     pub fn new() -> Self {
         let _lock = test_lock();
         let dir = tempfile::tempdir().unwrap();
-        std::env::set_var("CUTLINE_HOME", dir.path());
+        std::env::set_var("ELAPSE_HOME", dir.path());
         TestHome { dir, _lock }
     }
 
@@ -412,7 +414,7 @@ pub fn set_age(p: &Path, secs: u64) {
 #[cfg(test)]
 impl Drop for TestHome {
     fn drop(&mut self) {
-        for v in ["CUTLINE_HOME", "CUTLINE_NO_UPDATE", "CUTLINE_NO_ONBOARDING"] {
+        for v in ["ELAPSE_HOME", "ELAPSE_NO_UPDATE", "ELAPSE_NO_ONBOARDING"] {
             std::env::remove_var(v);
         }
     }
@@ -549,17 +551,19 @@ pub fn move_projects(old: &Path, new: &Path) -> (Vec<(PathBuf, PathBuf)>, Vec<St
             Err(e) => errs.push(format!("{}: {e}", p.display())),
         }
     }
-    for p in entries.iter().filter(|p| p.extension().is_some_and(|x| x == "cutline")) {
+    for p in entries.iter().filter(|p| cl_core::rename::is_project_file(p)) {
         // the other window would keep writing into the old folder
         if lock_held_by_other(&lock_path(p), std::process::id()) {
             errs.push(format!("{}: {}", p.display(), crate::tr(OPEN_ELSEWHERE)));
             continue;
         }
         let stem = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        let mut to = new.join(format!("{stem}.cutline"));
+        // the file keeps its extension (`.cutline` of older versions too)
+        let ext = p.extension().unwrap_or_default().to_string_lossy().into_owned();
+        let mut to = new.join(format!("{stem}.{ext}"));
         let mut k = 2;
         while to.exists() {
-            to = new.join(format!("{stem} ({k}).cutline"));
+            to = new.join(format!("{stem} ({k}).{ext}"));
             k += 1;
         }
         let text = match std::fs::read_to_string(p) {
@@ -716,39 +720,58 @@ pub fn install_bundled_fonts() {
     }
 }
 
-/// User data folder: %APPDATA%\Cutline, ~/Library/Application Support/Cutline (macOS) or
-/// ~/.local/share/cutline
+/// User data folder: %APPDATA%\Elapse, ~/Library/Application Support/Elapse (macOS) or
+/// ~/.local/share/elapse. Versions up to 0.28 (Cutline) used the same places with their name;
+/// [`migrate_old_folders`] moves them once.
 pub fn data_dir() -> PathBuf {
-    if let Some(d) = std::env::var_os("CUTLINE_HOME") {
+    if let Some(d) = std::env::var_os("ELAPSE_HOME") {
         return PathBuf::from(d);
     }
     // tests without a `TestHome` never touch the real data folder
     #[cfg(test)]
-    return std::env::temp_dir().join(format!("cutline-test-{}", std::process::id()));
+    return std::env::temp_dir().join(format!("elapse-test-{}", std::process::id()));
     #[allow(unreachable_code)]
-    os_dir(std::env::consts::OS, "data", &|v| std::env::var_os(v))
+    os_dir(std::env::consts::OS, "data", app_name(), &|v| std::env::var_os(v))
 }
 
-/// Cache („Clear cache“ empties it): `cache` in the data folder, ~/Library/Caches/Cutline on macOS
+/// Cache („Clear cache“ empties it): `cache` in the data folder, ~/Library/Caches/Elapse on macOS
 pub fn cache_dir() -> PathBuf {
     below_data("cache")
 }
 
-/// Log files (`applog`): `logs` in the data folder, ~/Library/Logs/Cutline on macOS
+/// Log files (`applog`): `logs` in the data folder, ~/Library/Logs/Elapse on macOS
 pub fn logs_dir() -> PathBuf {
     below_data("logs")
 }
 
 fn below_data(kind: &str) -> PathBuf {
-    if cfg!(test) || std::env::var_os("CUTLINE_HOME").is_some() {
+    if cfg!(test) || std::env::var_os("ELAPSE_HOME").is_some() {
         return data_dir().join(kind);
     }
-    os_dir(std::env::consts::OS, kind, &|v| std::env::var_os(v))
+    os_dir(std::env::consts::OS, kind, app_name(), &|v| std::env::var_os(v))
+}
+
+/// Name of the program in folder names: (macOS and Windows, Linux)
+type AppName = (&'static str, &'static str);
+const NEW_NAME: AppName = ("Elapse", "elapse");
+/// Name up to 0.28
+const OLD_NAME: AppName = ("Cutline", "cutline");
+
+/// Set when the old folders could not be moved (another Cutline still running): this session
+/// keeps using them, the next start tries again.
+static STAY_OLD: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+
+fn app_name() -> AppName {
+    if STAY_OLD.get().is_some() {
+        OLD_NAME
+    } else {
+        NEW_NAME
+    }
 }
 
 /// Folder `kind` ("data", "cache" or "logs") of the system `os` (`std::env::consts::OS`) from the
 /// environment variables `var`
-fn os_dir(os: &str, kind: &str, var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> PathBuf {
+fn os_dir(os: &str, kind: &str, (name, lower): AppName, var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> PathBuf {
     let home = var("HOME").map(PathBuf::from);
     if let ("macos", Some(h)) = (os, &home) {
         let lib = match kind {
@@ -756,18 +779,156 @@ fn os_dir(os: &str, kind: &str, var: &dyn Fn(&str) -> Option<std::ffi::OsString>
             "cache" => "Caches",
             _ => "Logs",
         };
-        return h.join("Library").join(lib).join("Cutline");
+        return h.join("Library").join(lib).join(name);
     }
     let data = var("APPDATA")
         .filter(|_| os == "windows")
-        .map(|a| PathBuf::from(a).join("Cutline"))
-        .or_else(|| home.map(|h| h.join(".local/share/cutline")))
-        .unwrap_or_else(|| PathBuf::from(".cutline"));
+        .map(|a| PathBuf::from(a).join(name))
+        .or_else(|| home.map(|h| h.join(".local/share").join(lower)))
+        .unwrap_or_else(|| PathBuf::from(format!(".{lower}")));
     if kind == "data" {
         data
     } else {
         data.join(kind)
     }
+}
+
+/// What [`move_folder`] did
+#[derive(Debug, PartialEq)]
+enum Moved {
+    /// nothing to move (no old folder, or the new one exists already)
+    Nothing,
+    /// moved; a link at the old place points to the new one (`false`: the link failed)
+    Done { linked: bool },
+    /// the old folder could not be renamed (in use): it stays where it is
+    Failed,
+}
+
+/// Rename `old` to `new` unless `new` exists or `old` is no real folder (a link left by an
+/// earlier move). Afterwards a link at the old place keeps paths that other programs, shortcuts
+/// or files we don't read still contain working.
+fn move_folder(old: &Path, new: &Path) -> Moved {
+    let real_dir = std::fs::symlink_metadata(old).is_ok_and(|m| m.is_dir() && !is_link(old));
+    if !real_dir || new.exists() {
+        return Moved::Nothing;
+    }
+    if let Some(p) = new.parent() {
+        let _ = std::fs::create_dir_all(p);
+    }
+    match std::fs::rename(old, new) {
+        Ok(()) => {
+            let linked = link_dir(new, old);
+            log::info!(target: "session", "folder of the old name moved: {} -> {} (link: {linked})", old.display(), new.display());
+            Moved::Done { linked }
+        }
+        Err(e) => {
+            log::warn!(target: "session", "folder of the old name not moved, using it for now: {} ({e})", old.display());
+            Moved::Failed
+        }
+    }
+}
+
+/// Is `p` a symbolic link or (Windows) a junction?
+fn is_link(p: &Path) -> bool {
+    let Ok(m) = std::fs::symlink_metadata(p) else { return false };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // FILE_ATTRIBUTE_REPARSE_POINT: symbolic links and junctions
+        if m.file_attributes() & 0x400 != 0 {
+            return true;
+        }
+    }
+    m.file_type().is_symlink()
+}
+
+/// Link `at` to the folder `target`: a junction on Windows (needs no rights), a symbolic link elsewhere
+fn link_dir(target: &Path, at: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("cmd")
+            .arg("/C")
+            .arg("mklink")
+            .arg("/J")
+            .arg(at)
+            .arg(target)
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, at).is_ok()
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = (target, at);
+        false
+    }
+}
+
+/// Once at the start, before anything reads the data folder: the folders of the old name
+/// (Cutline, up to 0.28) move to the new name. Paths into them that projects, settings and the
+/// library contain are rewritten when read (`cl_core::rename`). With `ELAPSE_HOME` nothing moves.
+pub fn migrate_old_folders() {
+    if std::env::var_os("ELAPSE_HOME").is_some() {
+        return;
+    }
+    let var = |v: &str| std::env::var_os(v);
+    let os = std::env::consts::OS;
+    match migrate_in(os, &var) {
+        None => {
+            let _ = STAY_OLD.set(());
+            let _ = MIGRATION_NOTE.set(format!("data folder of the old name still in use, not moved: {}", data_dir().display()));
+        }
+        Some(Migration { known, now }) => {
+            // only a move of this start goes into the log, not the link left by an earlier one
+            if !now.is_empty() {
+                let pairs: Vec<String> = now.iter().map(|(o, n)| format!("{} -> {}", o.display(), n.display())).collect();
+                let _ = MIGRATION_NOTE.set(format!("folders of the old name: {}", pairs.join(", ")));
+            }
+            cl_core::rename::set_moved_dirs(known);
+        }
+    }
+}
+
+/// What [`migrate_old_folders`] did, for the log (it runs before the log is open)
+pub static MIGRATION_NOTE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Result of [`migrate_in`]: folder pairs (old, new)
+#[derive(Debug, PartialEq)]
+struct Migration {
+    /// all known moves, those of earlier starts included (old paths may still be in files)
+    known: Vec<(PathBuf, PathBuf)>,
+    /// only the moves of this start
+    now: Vec<(PathBuf, PathBuf)>,
+}
+
+/// [`migrate_old_folders`] for the system `os`; `None` when the data folder could not be moved
+/// (stay with the old one).
+fn migrate_in(os: &str, var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Option<Migration> {
+    // the data folder holds cache and logs except on macOS, where they have their own places
+    let kinds: &[&str] = if os == "macos" { &["data", "cache", "logs"] } else { &["data"] };
+    let (mut out, mut now) = (Vec::new(), Vec::new());
+    for kind in kinds {
+        let (old, new) = (os_dir(os, kind, OLD_NAME, var), os_dir(os, kind, NEW_NAME, var));
+        match move_folder(&old, &new) {
+            Moved::Failed if *kind == "data" => return None,
+            Moved::Failed => {}
+            // a move of this start or an earlier one: old paths may still be in files
+            Moved::Done { .. } => {
+                now.push((old.clone(), new.clone()));
+                out.push((old, new));
+            }
+            Moved::Nothing if is_link(&old) || (!old.exists() && new.exists()) => out.push((old, new)),
+            Moved::Nothing => {}
+        }
+    }
+    Some(Migration { known: out, now })
 }
 
 #[test]
@@ -778,17 +939,65 @@ fn system_folders_per_os() {
         _ => None,
     };
     let mac = Path::new("/Users/u/Library");
-    assert_eq!(os_dir("macos", "data", &env), mac.join("Application Support").join("Cutline"));
-    assert_eq!(os_dir("macos", "cache", &env), mac.join("Caches").join("Cutline"));
-    assert_eq!(os_dir("macos", "logs", &env), mac.join("Logs").join("Cutline"));
-    let win = Path::new(r"C:\Users\u\AppData\Roaming").join("Cutline");
-    assert_eq!(os_dir("windows", "data", &env), win);
-    assert_eq!(os_dir("windows", "cache", &env), win.join("cache"));
-    assert_eq!(os_dir("windows", "logs", &env), win.join("logs"));
-    let linux = Path::new("/Users/u").join(".local/share/cutline");
-    assert_eq!(os_dir("linux", "data", &env), linux);
-    assert_eq!(os_dir("linux", "cache", &env), linux.join("cache"));
-    assert_eq!(os_dir("macos", "data", &|_| None), Path::new(".cutline"));
+    assert_eq!(os_dir("macos", "data", NEW_NAME, &env), mac.join("Application Support").join("Elapse"));
+    assert_eq!(os_dir("macos", "cache", NEW_NAME, &env), mac.join("Caches").join("Elapse"));
+    assert_eq!(os_dir("macos", "logs", NEW_NAME, &env), mac.join("Logs").join("Elapse"));
+    assert_eq!(os_dir("macos", "data", OLD_NAME, &env), mac.join("Application Support").join("Cutline"));
+    let win = Path::new(r"C:\Users\u\AppData\Roaming").join("Elapse");
+    assert_eq!(os_dir("windows", "data", NEW_NAME, &env), win);
+    assert_eq!(os_dir("windows", "cache", NEW_NAME, &env), win.join("cache"));
+    assert_eq!(os_dir("windows", "logs", NEW_NAME, &env), win.join("logs"));
+    assert_eq!(os_dir("windows", "data", OLD_NAME, &env), Path::new(r"C:\Users\u\AppData\Roaming").join("Cutline"));
+    let linux = Path::new("/Users/u").join(".local/share/elapse");
+    assert_eq!(os_dir("linux", "data", NEW_NAME, &env), linux);
+    assert_eq!(os_dir("linux", "cache", NEW_NAME, &env), linux.join("cache"));
+    assert_eq!(os_dir("linux", "data", OLD_NAME, &env), Path::new("/Users/u").join(".local/share/cutline"));
+    assert_eq!(os_dir("macos", "data", NEW_NAME, &|_| None), Path::new(".elapse"));
+}
+
+/// First start after the rename: the old data folder moves with everything in it, a link stays
+/// at the old place, and a second start finds nothing to move but still knows the pair.
+#[test]
+fn old_data_folder_moves_once_and_leaves_a_link() {
+    let d = tempfile::tempdir().unwrap();
+    let home = d.path().to_path_buf();
+    let env = |v: &str| (v == "HOME").then(|| home.clone().into_os_string());
+    let old = home.join(".local/share/cutline");
+    std::fs::create_dir_all(old.join("Projects")).unwrap();
+    std::fs::write(old.join("Projects/Film.cutline"), "{}").unwrap();
+    std::fs::write(old.join("settings.json"), "{}").unwrap();
+    let moved = migrate_in("linux", &env).unwrap();
+    let new = home.join(".local/share/elapse");
+    assert_eq!(moved.known, vec![(old.clone(), new.clone())]);
+    assert_eq!(moved.now, moved.known, "the first start moves and says so");
+    assert!(new.join("Projects/Film.cutline").is_file() && new.join("settings.json").is_file());
+    #[cfg(unix)]
+    {
+        assert!(is_link(&old), "a link stays at the old place");
+        assert!(old.join("settings.json").is_file(), "old paths still lead to the files");
+    }
+    // second start: nothing moves, the pair is still known (old paths may remain in files)
+    let again = migrate_in("linux", &env).unwrap();
+    assert_eq!(again.known, vec![(old.clone(), new.clone())]);
+    assert_eq!(again.now, vec![], "no log note on later starts");
+    assert!(new.join("settings.json").is_file());
+}
+
+/// No old folder: nothing to move. Both there (e.g. copied back by hand): the new one is used
+/// and the old one is left alone.
+#[test]
+fn nothing_moves_without_an_old_folder_or_with_both() {
+    let d = tempfile::tempdir().unwrap();
+    let home = d.path().to_path_buf();
+    let env = |v: &str| (v == "HOME").then(|| home.clone().into_os_string());
+    assert_eq!(migrate_in("linux", &env).unwrap(), Migration { known: vec![], now: vec![] });
+    let (old, new) = (home.join(".local/share/cutline"), home.join(".local/share/elapse"));
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::create_dir_all(&new).unwrap();
+    std::fs::write(old.join("a"), "old").unwrap();
+    assert_eq!(migrate_in("linux", &env).unwrap(), Migration { known: vec![], now: vec![] });
+    assert_eq!(std::fs::read_to_string(old.join("a")).unwrap(), "old");
+    assert!(!new.join("a").exists());
 }
 
 pub fn font_dir() -> PathBuf {
@@ -810,7 +1019,7 @@ pub fn plugin_dirs() -> Vec<PathBuf> {
 
 /// Folder for local AI models (speech recognition, cutout) and ONNX Runtime.
 pub fn models_dir() -> PathBuf {
-    if let Some(d) = std::env::var_os("CUTLINE_MODELS") {
+    if let Some(d) = std::env::var_os("ELAPSE_MODELS") {
         return PathBuf::from(d);
     }
     data_dir().join("Models")

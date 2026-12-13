@@ -210,7 +210,7 @@ impl McpServer {
                 Ok(json!({
                     "protocolVersion": version,
                     "capabilities": { "tools": { "listChanged": false }, "resources": { "listChanged": false } },
-                    "serverInfo": { "name": "cutline", "title": "Cutline Videoeditor", "version": env!("CARGO_PKG_VERSION") },
+                    "serverInfo": { "name": "elapse", "title": "Elapse Videoeditor", "version": env!("CARGO_PKG_VERSION") },
                     "instructions": "Times are seconds (float). Read list_timeline/list_media first, then edit. Every change can be reverted with 'undo'."
                 }))
             }

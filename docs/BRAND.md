@@ -1,7 +1,7 @@
-# Cutline brand
+# Elapse brand
 
-**Cutline – the open video editor for creators.** Easy to use, fast, and entirely on your machine.
-German wording: **Cutline – das offene Schnittprogramm für Creator.** Einfach zu bedienen, schnell, komplett auf
+**Elapse – the open video editor for creators.** Easy to use, fast, and entirely on your machine.
+German wording: **Elapse – das offene Schnittprogramm für Creator.** Einfach zu bedienen, schnell, komplett auf
 deinem Rechner.
 
 It is made for content creators: YouTube, Shorts/TikTok/Reels, streaming, podcasts. The brand stays out of the
@@ -20,7 +20,13 @@ hochgeladen; keine erzeugende KI."
 
 ## Name
 
-- Always **Cutline**: one word, capital C. Never "CutLine", "Cut Line" or "CUTLINE" in running text.
+- Always **Elapse**: one word, capital E. Never "ELAPSE" or "eLapse" in running text. The word mark is the one
+  place where the name is written in lowercase (`elapse`).
+- The project was called **Cutline** until version 0.28. Use the old name only where users need it to find
+  their way (the release notes of the rename, migration hints). What still says `cutline` is kept for
+  existing installations and files and is never shown as the product name: the starter `cutline.exe`, the
+  old project extension `.cutline`, the `CUTLINE_*` variables, the fallback repository and the pack ids
+  (`cutline.effects` …).
 - Features get plain descriptive names ("Remove pauses", "Vertical layout"), not invented brand words.
 - Don't name other editors in product text. The importers and shortcut presets are the only places where
   another product's name helps the user.
@@ -29,13 +35,16 @@ hochgeladen; keine erzeugende KI."
 
 | File | Use |
 |---|---|
-| [`brand/logo.svg`](brand/logo.svg) | App icon, favicon, avatar: white tile, three clips on the left, one cut, three clips on the right |
+| [`brand/logo.svg`](brand/logo.svg) | App icon, favicon, avatar: white tile with the "shifted sun", two half discs of the same size, the lower one shifted to the right and down |
 | [`brand/banner.svg`](brand/banner.svg) | README and release header |
-| `assets/logo.png`, `assets/cutline.ico` | Raster versions for the window and the installer |
+| `assets/logo.png`, `assets/elapse.ico` | Raster versions for the window and the installer |
 
 The logo is drawn in code from the same geometry (`theme::logo`, `theme::LOGO_SVG`), so the window icon,
 the title bar and the welcome screen always match. Keep clear space of at least a quarter of the logo
-width around it. Don't recolor the tile, rotate it or add effects.
+width around it. Don't recolor the tile, rotate it or add effects. The app icon is always monochrome; a variant
+with the lower half disc in the signal colour is only for the website, splash screens and marketing.
+The word mark is `elapse` in lowercase next to the sign (Outfit on the website and in marketing, the UI font in
+the app).
 
 ## Colors
 

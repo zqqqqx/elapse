@@ -25,7 +25,7 @@ pub fn effective_ui_scale(setting: f32, base: egui::Vec2) -> f32 {
 }
 
 pub fn load_ui_scale() -> f32 {
-    if let Some(v) = std::env::var("CUTLINE_UI_SCALE")
+    if let Some(v) = std::env::var("ELAPSE_UI_SCALE")
         .ok()
         .and_then(|v| v.parse::<f32>().ok())
     {

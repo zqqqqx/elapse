@@ -373,7 +373,7 @@ impl Manifest {
                 AssetKind::VideoEffect | AssetKind::Filter => (!fx || sh).then_some("needs an FFmpeg chain (shaders only for transitions)"),
                 AssetKind::Transition => (!sh || fx).then_some("needs a shader (no FFmpeg chain)"),
                 AssetKind::Sound | AssetKind::Sticker => (fx || sh).then_some("may have neither a shader nor an FFmpeg chain"),
-                _ => Some("has a kind Cutline cannot show yet"),
+                _ => Some("has a kind Elapse cannot show yet"),
             };
             if let Some(why) = unsupported {
                 return bad(format!("Asset '{}' {why}", a.id));

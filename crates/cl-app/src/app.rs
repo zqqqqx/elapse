@@ -268,7 +268,7 @@ pub struct App {
     pub tour_rects: HashMap<&'static str, egui::Rect>,
     /// Preview: masked effect elements (clip, second version, mask)
     pub fx_overlays: Vec<(ClipId, ClipId, Option<Mask>, f32)>,
-    /// Measurement (CUTLINE_PERF): UI frames; streams and frames are counted by the player core
+    /// Measurement (ELAPSE_PERF): UI frames; streams and frames are counted by the player core
     pub perf_ui: u32,
     pub perf_since: Instant,
     /// Measurement: start of playback or of the audio restart (first frame, first sound still pending?)
@@ -474,7 +474,7 @@ impl App {
         theme::select(&cc.egui_ctx, &settings.theme);
         theme::apply(&cc.egui_ctx);
         let onboard = (!settings.onboarding_done
-            && std::env::var_os("CUTLINE_NO_ONBOARDING").is_none())
+            && std::env::var_os("ELAPSE_NO_ONBOARDING").is_none())
         .then(|| crate::onboarding::Onboard::new(&settings.use_cases));
         perf_mark("Settings");
         paths::install_bundled_fonts();
@@ -704,7 +704,7 @@ impl App {
             app.start_mcp();
         }
         crate::update::startup_cleanup();
-        if app.settings.auto_update && std::env::var_os("CUTLINE_NO_UPDATE").is_none() {
+        if app.settings.auto_update && std::env::var_os("ELAPSE_NO_UPDATE").is_none() {
             app.updater.check(&cc.egui_ctx);
             app.updater.startup_popup = true;
         }
@@ -713,9 +713,9 @@ impl App {
         if let Some(p) = open {
             app.open_project(&p);
         }
-        // click test (only with CUTLINE_SHOTS): import a draft without a file dialog
-        if std::env::var_os("CUTLINE_SHOTS").is_some() {
-            if let Some(d) = std::env::var_os("CUTLINE_IMPORT_DRAFT") {
+        // click test (only with ELAPSE_SHOTS): import a draft without a file dialog
+        if std::env::var_os("ELAPSE_SHOTS").is_some() {
+            if let Some(d) = std::env::var_os("ELAPSE_IMPORT_DRAFT") {
                 app.import.open = true;
                 app.start_import(PathBuf::from(d), &cc.egui_ctx);
             }
@@ -2285,13 +2285,13 @@ impl App {
     pub fn default_project_path(&self) -> PathBuf {
         let name: String = paths::safe_name(&self.project.name);
         let dir = paths::projects_dir();
-        let mut p = dir.join(format!("{}.cutline", name.trim()));
-        let mut n = 2;
-        while p.exists() && Some(&p) != self.project_path.as_ref() {
-            p = dir.join(format!("{} ({n}).cutline", name.trim()));
-            n += 1;
+        // the open project keeps its file, also one of the old extension
+        if let Some(own) = &self.project_path {
+            if own.parent() == Some(dir.as_path()) && own.file_stem().is_some_and(|s| s.to_string_lossy() == name.trim()) {
+                return own.clone();
+            }
         }
-        p
+        crate::import_ui::free_project_path(&dir, &name)
     }
 
     /// Save the project: snapshot to the save thread (serializes and writes
@@ -2355,13 +2355,13 @@ impl App {
             (Some(p), false) => Some(p.clone()),
             (None, false) => Some(self.default_project_path()),
             _ => crate::dialog()
-                .add_filter("Cutline project", &["cutline"])
-                .set_file_name(format!("{}.cutline", self.project.name))
+                .add_filter("Elapse project", &cl_core::rename::PROJECT_EXTS)
+                .set_file_name(format!("{}.{}", self.project.name, cl_core::rename::PROJECT_EXT))
                 .save_file(),
         };
         if let Some(p) = path {
             if !self.write_project(&p) {
-                self.toast_err("This project is already open in another Cutline window");
+                self.toast_err("This project is already open in another Elapse window");
                 return;
             }
             crate::applog::project("saved", &self.project, Some(t0));
@@ -2408,7 +2408,7 @@ impl App {
 
     pub fn open_dialog(&mut self) {
         if let Some(p) = crate::dialog()
-            .add_filter("Cutline project", &["cutline", "json"])
+            .add_filter("Elapse project", &[cl_core::rename::PROJECT_EXT, cl_core::rename::OLD_PROJECT_EXT, "json"])
             .pick_file()
         {
             self.open_project(&p);
@@ -2627,7 +2627,7 @@ impl App {
         let me = std::process::id();
         if paths::lock_held_by_other(&lock, me) {
             // the other window keeps its lock; this one does not write the file (see `write_project`)
-            self.toast_err("This project is already open in another Cutline window");
+            self.toast_err("This project is already open in another Elapse window");
             self.locked_out = Some(p.to_path_buf());
             return;
         }
@@ -2764,8 +2764,8 @@ impl App {
             return;
         }
         if !perf() {
-            // without `CUTLINE_PERF` nobody reads the counters otherwise: count from here
-            // shortcut: with `CUTLINE_PERF` it counts up to 1 s before the start too; enough for the line
+            // without `ELAPSE_PERF` nobody reads the counters otherwise: count from here
+            // shortcut: with `ELAPSE_PERF` it counts up to 1 s before the start too; enough for the line
             self.core.take_stats();
         }
         self.play_log = Some(PlayLog::new(self.playhead, t0.unwrap_or_else(Instant::now)));
@@ -3460,7 +3460,7 @@ impl App {
             self.toast_err(crate::tr("Graphics driver outdated: hardware encoding needs a driver update, encoding in software until then"));
         }
         if let Some(v) = crate::applog::take_old_ffmpeg() {
-            self.toast_err(format!("FFmpeg {v} found – Cutline needs {} or newer", crate::applog::MIN_FFMPEG));
+            self.toast_err(format!("FFmpeg {v} found – Elapse needs {} or newer", crate::applog::MIN_FFMPEG));
         }
         self.toasts
             .retain(|(_, t, err)| t.elapsed().as_secs_f32() < toast_secs(*err));
@@ -3560,7 +3560,7 @@ impl App {
         }
         let (projects, rest): (Vec<_>, Vec<_>) = crate::library_ui::svg_as_png(dropped)
             .into_iter()
-            .partition(|p| p.extension().is_some_and(|e| e == "cutline"));
+            .partition(|p| cl_core::rename::is_project_file(p));
         if let Some(p) = projects.first() {
             self.open_project(p);
             return;
@@ -3606,7 +3606,7 @@ impl App {
         wait + EGUI_PREDICTED_DT
     }
 
-    /// Playback measurement points: Play → first sound (also for the normal log), audio dropouts (`CUTLINE_PERF`)
+    /// Playback measurement points: Play → first sound (also for the normal log), audio dropouts (`ELAPSE_PERF`)
     fn perf_audio(&mut self) {
         if let (Some(l), Some(t)) = (&mut self.play_log, self.audio.as_ref().and_then(|a| a.first_sound())) {
             // after a pause the sound from before does not count
@@ -3653,7 +3653,7 @@ impl eframe::App for App {
         visuals.panel_fill.to_normalized_gamma_f32()
     }
 
-    /// Click tests without a real mouse pointer (only with `CUTLINE_SHOTS`), see `devinput.rs`
+    /// Click tests without a real mouse pointer (only with `ELAPSE_SHOTS`), see `devinput.rs`
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         crate::devinput::feed(ctx, raw);
         for e in &raw.events {
@@ -3720,7 +3720,7 @@ impl eframe::App for App {
             }
         }
         #[cfg(debug_assertions)]
-        if std::env::var_os("CUTLINE_DEBUG_HITS").is_some() {
+        if std::env::var_os("ELAPSE_DEBUG_HITS").is_some() {
             ctx.style_mut(|s| s.debug.show_widget_hits = true);
         }
         self.apply_pending_fonts(ctx);
@@ -4006,7 +4006,7 @@ impl eframe::App for App {
                 None => paths::data_dir().join("Backups").join(paths::safe_name(&self.project.name)),
             };
             let _ = std::fs::create_dir_all(&dir);
-            let p = dir.join(format!("exit-{}.cutline", paths::unix_secs()));
+            let p = cl_core::rename::project_file(&dir, &format!("exit-{}", paths::unix_secs()));
             if let Err(e) = paths::write_atomic(&p, self.project.to_json()) {
                 log::error!("{}: {e}", p.display());
             }
@@ -4176,10 +4176,10 @@ impl App {
     }
 }
 
-/// Measurement with `CUTLINE_PERF` (variable read once, not in every frame)
+/// Measurement with `ELAPSE_PERF` (variable read once, not in every frame)
 pub fn perf() -> bool {
     static P: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *P.get_or_init(|| std::env::var_os("CUTLINE_PERF").is_some())
+    *P.get_or_init(|| std::env::var_os("ELAPSE_PERF").is_some())
 }
 
 /// Measurement: compute time per UI frame (sum and maximum since the last `perf` line, µs)
@@ -4201,16 +4201,16 @@ impl Drop for PerfFrame {
     }
 }
 
-/// From here on `CUTLINE_PERF` reports a frame as too long.
+/// From here on `ELAPSE_PERF` reports a frame as too long.
 const SLOW_FRAME: Duration = Duration::from_millis(100);
 thread_local! {
-    /// Sections of the running UI frame (only with `CUTLINE_PERF`)
+    /// Sections of the running UI frame (only with `ELAPSE_PERF`)
     static PERF_SECTIONS: std::cell::RefCell<Vec<(&'static str, Duration)>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Duration and sections of the last UI frame (for measurement tests)
     static PERF_LAST: std::cell::RefCell<(Duration, Vec<(&'static str, Duration)>)> = const { std::cell::RefCell::new((Duration::ZERO, Vec::new())) };
 }
 
-/// Measure a section of a UI frame (`CUTLINE_PERF`) until the guard drops:
+/// Measure a section of a UI frame (`ELAPSE_PERF`) until the guard drops:
 /// `let _s = section("Proxys");`. Without measurement it costs nothing.
 pub fn section(what: &'static str) -> PerfSection {
     PerfSection(what, perf().then(Instant::now))
@@ -4283,7 +4283,7 @@ fn slowest_section(total: Duration, sections: &[(&'static str, Duration)]) -> (&
         .unwrap_or(("rest of the interface", rest))
 }
 
-/// Measurement (`CUTLINE_PERF`): one playback or one audio restart
+/// Measurement (`ELAPSE_PERF`): one playback or one audio restart
 pub struct PerfPlay {
     pub what: &'static str,
     pub pressed: Instant,
@@ -4300,7 +4300,7 @@ impl PerfPlay {
 }
 
 /// One playback for the normal log: one line when it ends (stop, pause, end, jump).
-/// The counters are those of `playcore::Stats`, the times those of the `CUTLINE_PERF` measurement points.
+/// The counters are those of `playcore::Stats`, the times those of the `ELAPSE_PERF` measurement points.
 pub struct PlayLog {
     pressed: Instant,
     /// Playhead at the start (first frame "advanced" = playhead after it)
@@ -4481,7 +4481,7 @@ fn limit_frame_rate() {
     });
 }
 
-/// Measurement point at startup (`CUTLINE_PERF`): time since the first call (in `main`)
+/// Measurement point at startup (`ELAPSE_PERF`): time since the first call (in `main`)
 pub fn perf_mark(what: &str) {
     static T0: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     let t0 = *T0.get_or_init(Instant::now);
@@ -4490,12 +4490,12 @@ pub fn perf_mark(what: &str) {
     }
 }
 
-/// For documentation: with `CUTLINE_SHOTS=<folder>` Cutline saves the window image as PNG
+/// For documentation: with `ELAPSE_SHOTS=<folder>` Cutline saves the window image as PNG
 /// as soon as a file `take` lies there (straight from the app, without overlapping windows).
 fn dev_screenshot(ctx: &egui::Context) {
     static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     let Some(dir) = DIR
-        .get_or_init(|| std::env::var_os("CUTLINE_SHOTS").filter(|d| !d.is_empty()).map(PathBuf::from))
+        .get_or_init(|| std::env::var_os("ELAPSE_SHOTS").filter(|d| !d.is_empty()).map(PathBuf::from))
         .as_ref()
     else {
         return;

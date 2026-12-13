@@ -231,8 +231,8 @@ fn progress_text(done: u64, total: u64, comma: bool) -> String {
     }
 }
 
-/// Source of the packs: none with `CUTLINE_NO_UPDATE`; in developer builds (debug or
-/// `CUTLINE_SHOTS`) `CUTLINE_PACKS_DIR=<folder with index.json and ZIPs>` replaces the URL.
+/// Source of the packs: none with `ELAPSE_NO_UPDATE`; in developer builds (debug or
+/// `ELAPSE_SHOTS`) `ELAPSE_PACKS_DIR=<folder with index.json and ZIPs>` replaces the URL.
 fn source_from(dev: bool, dir: Option<std::ffi::OsString>, no_update: bool) -> Option<Source> {
     match dir.filter(|d| dev && !d.is_empty()) {
         Some(d) => Some(Source::Dir(d.into())),
@@ -241,8 +241,8 @@ fn source_from(dev: bool, dir: Option<std::ffi::OsString>, no_update: bool) -> O
 }
 
 fn source() -> Option<Source> {
-    let dev = cfg!(debug_assertions) || std::env::var_os("CUTLINE_SHOTS").is_some();
-    source_from(dev, std::env::var_os("CUTLINE_PACKS_DIR"), std::env::var_os("CUTLINE_NO_UPDATE").is_some())
+    let dev = cfg!(debug_assertions) || std::env::var_os("ELAPSE_SHOTS").is_some();
+    source_from(dev, std::env::var_os("ELAPSE_PACKS_DIR"), std::env::var_os("ELAPSE_NO_UPDATE").is_some())
 }
 
 /// Temp files of the downloads (startup cleans up leftovers of ended runs)
@@ -264,7 +264,7 @@ pub enum ListState {
     #[default]
     Idle,
     Loading,
-    /// Downloading switched off (`CUTLINE_NO_UPDATE`)
+    /// Downloading switched off (`ELAPSE_NO_UPDATE`)
     Off,
     Ready(Vec<IndexPack>),
     /// Unknown list format
@@ -495,7 +495,7 @@ impl App {
                             let line = if counts.is_empty() { size } else { format!("{counts} · {size}") };
                             ui.label(RichText::new(line).small().color(theme::TEXT_DIM()));
                             if p.api > cl_plugin::API_VERSION {
-                                ui.label(RichText::new(crate::tr("Needs a newer version of Cutline")).small().color(theme::WARN_TEXT()));
+                                ui.label(RichText::new(crate::tr("Needs a newer version of Elapse")).small().color(theme::WARN_TEXT()));
                             }
                             job_lines(ui, snap, &p.id);
                         });
@@ -549,7 +549,7 @@ impl App {
                     .any(|p| p.manifest.plugin.id == id && !p.dir.starts_with(&root));
                 if bundled {
                     let _ = cl_plugin::remove_pack(&root, &root.join(&id));
-                    self.settings_error = Some(crate::tr(format!("“{id}” already ships with Cutline")));
+                    self.settings_error = Some(crate::tr(format!("“{id}” already ships with Elapse")));
                     return;
                 }
                 self.reload_plugins();
@@ -792,7 +792,7 @@ mod tests {
     }
 
     /// The credits in the repo are current; every bundled pack names a license.
-    /// Regenerate: `CUTLINE_WRITE_THIRD_PARTY=1 cargo test -p cl-app third_party`
+    /// Regenerate: `ELAPSE_WRITE_THIRD_PARTY=1 cargo test -p cl-app third_party`
     #[test]
     fn third_party_file_is_current() {
         let reg = cl_plugin::Registry::scan([bundled().as_path()]);
@@ -805,7 +805,7 @@ mod tests {
         let bundled = "
 ## Bundled programs
 
-These are separate programs and libraries that Cutline starts or loads; they are not part of Cutline's source and keep their own licenses.
+These are separate programs and libraries that Elapse starts or loads; they are not part of Elapse's source and keep their own licenses.
 
 - **FFmpeg 8.1** (`ffmpeg/` in the Windows package), \"full shared\" build by gyan.dev, licensed under the GNU General Public License v3. Unmodified binaries from <https://github.com/GyanD/codexffmpeg/releases/tag/8.1>; source code: <https://ffmpeg.org/download.html> (release 8.1) and the build's own notes at <https://www.gyan.dev/ffmpeg/builds/>.
 - **FFmpeg 8.1.3** (`ffmpeg/` in the Linux package), static \"linux64-gpl\" build `ffmpeg-n8.1.3-36-ge22a4510c9-linux64-gpl-8.1` by BtbN, licensed under the GNU General Public License v3. Unmodified binaries from <https://github.com/BtbN/FFmpeg-Builds/releases> (a copy is kept in this repository's `ci-tools` release); source code: FFmpeg commit `e22a4510c9` on the `release/8.1` branch at <https://git.ffmpeg.org/ffmpeg.git> (also <https://github.com/FFmpeg/FFmpeg>), build scripts at <https://github.com/BtbN/FFmpeg-Builds>.
@@ -815,7 +815,7 @@ These are separate programs and libraries that Cutline starts or loads; they are
         // the file in the repo is English: English pack names and the UI texts as written in the code
         let want = catalog::credits(&packs, &|s| s.to_string()) + bundled;
         let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../THIRD_PARTY.md");
-        if std::env::var_os("CUTLINE_WRITE_THIRD_PARTY").is_some() {
+        if std::env::var_os("ELAPSE_WRITE_THIRD_PARTY").is_some() {
             std::fs::write(&file, &want).unwrap();
         }
         let have = std::fs::read_to_string(&file).unwrap_or_default().replace("\r\n", "\n");
@@ -943,7 +943,7 @@ license = "CC-BY-4.0"
     fn pack_source_follows_environment() {
         let d = || Some(std::ffi::OsString::from("D:/pakete"));
         assert_eq!(source_from(false, None, false), Some(Source::Github));
-        assert_eq!(source_from(false, None, true), None, "CUTLINE_NO_UPDATE");
+        assert_eq!(source_from(false, None, true), None, "ELAPSE_NO_UPDATE");
         assert_eq!(source_from(false, d(), false), Some(Source::Github), "folder only in developer builds");
         assert_eq!(source_from(true, d(), true), Some(Source::Dir("D:/pakete".into())));
         assert_eq!(source_from(true, Some("".into()), false), Some(Source::Github));

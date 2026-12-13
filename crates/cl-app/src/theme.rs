@@ -1192,32 +1192,35 @@ pub fn empty_state(ui: &mut egui::Ui, glyph: &str, title: &str, hint: &str) {
 
 // ---------------------------------------------------------------- logo
 
-/// Logo as SVG (for the window icon): white tile, three clip bars, one cut,
-/// slightly offset to the right of it.
-pub const LOGO_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="15" fill="#F4F4F6"/><g fill="#111113"><rect x="11" y="16" width="20" height="8" rx="4"/><rect x="11" y="28" width="13" height="8" rx="4"/><rect x="11" y="40" width="20" height="8" rx="4"/><rect x="37" y="13" width="16" height="8" rx="4"/><rect x="30" y="25" width="23" height="8" rx="4"/><rect x="37" y="37" width="12" height="8" rx="4"/></g><rect x="32.5" y="8" width="2" height="48" rx="1" fill="#111113"/></svg>"##;
+/// Logo as SVG (for the window icon): white tile with the "shifted sun", two half discs of
+/// the same size, the lower one shifted to the right and down.
+pub const LOGO_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="15" fill="#F4F4F6"/><g fill="#111113"><path d="M11.84 30.32A16.8 16.8 0 0 1 45.44 30.32Z"/><path d="M18.56 33.68A16.8 16.8 0 0 0 52.16 33.68Z"/></g></svg>"##;
+
+/// Half discs of the logo in the 64×64 tile: (centre x, centre y, upper half?)
+const LOGO_SUN: [(f32, f32, bool); 2] = [(28.64, 30.32, true), (35.36, 33.68, false)];
+/// Radius of both half discs in the 64×64 tile
+const LOGO_SUN_R: f32 = 16.8;
 
 /// Draw the logo directly (same geometry as [`LOGO_SVG`]).
 pub fn logo(painter: &egui::Painter, rect: Rect) {
     let s = rect.width().min(rect.height()) / 64.0;
     let o = rect.center() - vec2(32.0 * s, 32.0 * s);
-    let r = |x: f32, y: f32, w: f32, h: f32| {
-        Rect::from_min_size(o + vec2(x * s, y * s), vec2(w * s, h * s))
-    };
     // logo geometry scales with `s` (no UI radii)
     // the logo stays neutral: palette accent instead of the chosen accent color
-    painter.rect_filled(r(0.0, 0.0, 64.0, 64.0), 15.0 * s, pal().accent);
+    painter.rect_filled(Rect::from_min_size(o, vec2(64.0 * s, 64.0 * s)), 15.0 * s, pal().accent);
     let ink = pal().accent_ink;
-    for (x, y, w) in [
-        (11.0, 16.0, 20.0),
-        (11.0, 28.0, 13.0),
-        (11.0, 40.0, 20.0),
-        (37.0, 13.0, 16.0),
-        (30.0, 25.0, 23.0),
-        (37.0, 37.0, 12.0),
-    ] {
-        painter.rect_filled(r(x, y, w, 8.0), 4.0 * s, ink);
+    const STEPS: usize = 48;
+    for (cx, cy, upper) in LOGO_SUN {
+        let c = o + vec2(cx * s, cy * s);
+        let pts: Vec<Pos2> = (0..=STEPS)
+            .map(|i| {
+                // screen y points down: the upper half runs from π to 2π
+                let a = std::f32::consts::PI * (i as f32 / STEPS as f32 + if upper { 1.0 } else { 0.0 });
+                c + vec2(a.cos(), a.sin()) * LOGO_SUN_R * s
+            })
+            .collect();
+        painter.add(egui::Shape::convex_polygon(pts, ink, Stroke::NONE));
     }
-    painter.rect_filled(r(32.5, 8.0, 2.0, 48.0), 1.0 * s, ink);
 }
 
 /// Logo + word mark.
@@ -1225,7 +1228,7 @@ pub fn wordmark(ui: &mut egui::Ui, size: f32) {
     let (r, _) = ui.allocate_exact_size(vec2(size, size), egui::Sense::hover());
     logo(ui.painter(), r);
     ui.label(
-        RichText::new("Cutline")
+        RichText::new("elapse")
             .strong()
             .size(size * 0.62)
             .color(TEXT()),

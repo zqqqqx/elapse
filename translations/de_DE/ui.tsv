@@ -79,7 +79,7 @@ Projects~overview	Projektübersicht
 Back to projects	Zur Projektübersicht
 Open project …	Projekt öffnen …
 Project folder	Projektordner
-Cutline {} · Open source · MPL-2.0	Cutline {} · Open Source · MPL-2.0
+Elapse {} · Open source · MPL-2.0	Elapse {} · Open Source · MPL-2.0
 List	Liste
 Grid	Kacheln
 Search projects	Projekte suchen
@@ -92,10 +92,10 @@ just now	gerade eben
 Project duplicated	Projekt dupliziert
 Rename project	Projekt umbenennen
 Delete project?	Projekt löschen?
-“{}” will be moved to the Cutline trash. Your media files stay untouched.	„{}“ wird in den Cutline-Papierkorb verschoben. Deine Medien-Dateien bleiben unverändert.
+“{}” will be moved to the Elapse trash. Your media files stay untouched.	„{}“ wird in den Elapse-Papierkorb verschoben. Deine Medien-Dateien bleiben unverändert.
 Trash	Papierkorb
 Project moved to trash	Projekt in den Papierkorb verschoben
-Cutline project	Cutline-Projekt
+Elapse project	Elapse-Projekt
 Project saved: {}	Projekt gespeichert: {}
 Missing fonts: {}	Fehlende Schriften: {}
 # Kopfzeile
@@ -409,7 +409,7 @@ Keyboard shortcuts	Tastenkürzel
 Models (local AI)	Modelle (lokale KI)
 Models	Modelle
 Updates	Updates
-About Cutline	Über Cutline
+About Elapse	Über Elapse
 Play / pause	Abspielen / Pause
 Split at playhead	Am Playhead teilen
 Delete left / right of the playhead	Links / rechts vom Playhead löschen
@@ -505,12 +505,12 @@ Redo	Wiederholen
 Update {}	Update {}
 New version available	Neue Version verfügbar
 Restart ({})	Neu starten ({})
-Update installed. Restart Cutline	Update ist installiert. Cutline neu starten
+Update installed. Restart Elapse	Update ist installiert. Elapse neu starten
 Check for updates on startup	Beim Start automatisch nach Updates suchen
 Show new versions in a window	Neue Versionen in einem Fenster zeigen
 Not checked yet	Noch nicht gesucht
 Checking for updates …	Suche nach Updates …
-Cutline is up to date	Cutline ist aktuell
+Elapse is up to date	Elapse ist aktuell
 Version {} is available	Version {} ist verfügbar
 {} MB	{} MB
 Download and install	Herunterladen und installieren
@@ -815,7 +815,7 @@ Connect …	Verbinden …
 Connect to Epidemic Sound	Mit Epidemic Sound verbinden
 Connected to Epidemic Sound	Mit Epidemic Sound verbunden
 Finish signing in in your browser …	Anmeldung im Browser abschließen …
-Integrations connect Cutline to services that need your own account. They stay off until you turn them on under Plugins.	Integrationen verbinden Cutline mit Diensten, für die du ein eigenes Konto brauchst. Sie sind ausgeschaltet, bis du sie unter Plugins aktivierst.
+Integrations connect Elapse to services that need your own account. They stay off until you turn them on under Plugins.	Integrationen verbinden Elapse mit Diensten, für die du ein eigenes Konto brauchst. Sie sind ausgeschaltet, bis du sie unter Plugins aktivierst.
 Epidemic Sound isn't connected yet	Epidemic Sound ist noch nicht verbunden
 Sign in under Settings → Plugins and accounts	Melde dich unter Einstellungen → Plugins und Konten an
 Discover	Entdecken
@@ -848,7 +848,7 @@ New folder	Neuer Ordner
 New folder …	Neuer Ordner …
 Remove folder	Ordner entfernen
 Remove folder?	Ordner entfernen?
-“{}” and its contents will be moved to the Cutline trash.	„{}“ und sein Inhalt werden in den Cutline-Papierkorb verschoben.
+“{}” and its contents will be moved to the Elapse trash.	„{}“ und sein Inhalt werden in den Elapse-Papierkorb verschoben.
 Move to	Verschieben nach
 Hide	Verbergen
 {} hidden · show again	{} verborgen · wieder anzeigen
@@ -954,7 +954,7 @@ Destination folder for the archive	Zielordner für das Archiv
 Archiving project …	Projekt wird archiviert …
 Archive created: {}	Archiv erstellt: {}
 Archiving failed: {}	Archivieren fehlgeschlagen: {}
-Cutline backs up open projects every 5 minutes when something changed. The last 30 versions are kept.	Cutline sichert geöffnete Projekte alle 5 Minuten, wenn sich etwas geändert hat. Die letzten 30 Stände bleiben erhalten.
+Elapse backs up open projects every 5 minutes when something changed. The last 30 versions are kept.	Elapse sichert geöffnete Projekte alle 5 Minuten, wenn sich etwas geändert hat. Die letzten 30 Stände bleiben erhalten.
 The project hasn't been saved yet.	Das Projekt ist noch nicht gespeichert.
 Back up now	Jetzt sichern
 No backups yet	Noch keine Sicherungen
@@ -1018,7 +1018,7 @@ New project from template	Neues Projekt aus Vorlage
 Template moved to trash	Vorlage in den Papierkorb verschoben
 Proxies	Proxys
 Use proxies for large videos	Proxys für große Videos verwenden
-For videos above 1080p, above 30 fps or in HEVC/AV1/ProRes, Cutline creates small copies (540p) in the background. Preview gets smoother; export always uses the originals.	Für Videos über 1080p, über 30 fps oder in HEVC/AV1/ProRes erstellt Cutline im Hintergrund kleine Kopien (540p). Die Vorschau wird flüssiger, der Export nutzt immer die Originale.
+For videos above 1080p, above 30 fps or in HEVC/AV1/ProRes, Elapse creates small copies (540p) in the background. Preview gets smoother; export always uses the originals.	Für Videos über 1080p, über 30 fps oder in HEVC/AV1/ProRes erstellt Elapse im Hintergrund kleine Kopien (540p). Die Vorschau wird flüssiger, der Export nutzt immer die Originale.
 {} proxies · {} MB	{} Proxys · {} MB
 Delete proxies	Proxys löschen
 Creating proxy: {}	Proxy wird erstellt: {}
@@ -1186,7 +1186,7 @@ Already built in	Schon eingebaut
 Tour · {} of {}	Rundgang · {} von {}
 End~quit	Beenden
 You can find the tour and introduction in the menu at any time	Rundgang und Einführung findest du jederzeit im Menü
-Welcome to Cutline	Willkommen bei Cutline
+Welcome to Elapse	Willkommen bei Elapse
 Easy to use, fast, and entirely on your machine.	Einfach zu bedienen, schnell, komplett auf deinem Rechner.
 Simple	Einfach schneiden
 Familiar layout: drag in, cut, export. Every function is unlocked from the first start.	Vertraute Bedienung: reinziehen, schneiden, exportieren. Jede Funktion ist ab dem ersten Start freigeschaltet.
@@ -1194,8 +1194,8 @@ Fast	Schnell arbeiten
 Written in Rust. Smooth preview with proxies, quick exports with hardware encoders.	In Rust geschrieben. Flüssige Vorschau mit Proxys, schnelle Exporte mit Hardware-Encodern.
 Open~state	Offen
 Open source, runs locally, no account, no subscription, no watermark. Projects are open JSON.	Open Source, läuft lokal, ohne Konto, ohne Abo, ohne Wasserzeichen. Projekte sind offenes JSON.
-Set up Cutline for your videos in three short steps.	In drei kurzen Schritten richtest du Cutline für deine Videos ein.
-What do you use Cutline for?	Wofür nutzt du Cutline?
+Set up Elapse for your videos in three short steps.	In drei kurzen Schritten richtest du Elapse für deine Videos ein.
+What do you use Elapse for?	Wofür nutzt du Elapse?
 Pick as many as you like. We'll suggest matching Quick Actions and plugins next.	Mehrfachauswahl. Danach schlagen wir passende Schnellaktionen und Plugins vor.
 Shortcuts like in	Tastenkürzel wie in
 Tour	Rundgang
@@ -1454,10 +1454,10 @@ Clean up	Aufräumen
 This name already exists	Diesen Namen gibt es schon
 Autosave failed: {}	Automatisch speichern fehlgeschlagen: {}
 Could not save the project: {}	Projekt konnte nicht gespeichert werden: {}
-This project is already open in another Cutline window	Dieses Projekt ist schon in einem anderen Cutline-Fenster geöffnet
+This project is already open in another Elapse window	Dieses Projekt ist schon in einem anderen Elapse-Fenster geöffnet
 "{}" contains files used by the open project and is kept	„{}“ enthält Dateien, die im offenen Projekt verwendet werden, und bleibt deshalb erhalten
 yesterday	gestern
-Cutline – Preview	Cutline – Vorschau
+Elapse – Preview	Elapse – Vorschau
 Blade	Klinge
 Solo	Solo
 Unsolo	Solo aufheben
@@ -1602,7 +1602,7 @@ Replace pack?	Paket ersetzen?
 “{}” is already installed. Replace it with the new pack?	„{}“ ist schon installiert. Durch das neue Paket ersetzen?
 Remove pack?	Paket entfernen?
 “{}” will be deleted. Projects that use its content will report it as missing.	„{}“ wird gelöscht. Projekte, die seine Inhalte nutzen, melden sie danach als fehlend.
-“{}” already ships with Cutline	„{}“ ist schon mitgeliefert
+“{}” already ships with Elapse	„{}“ ist schon mitgeliefert
 Pack “{}” added	Paket „{}“ hinzugefügt
 Pack removed	Paket entfernt
 Copied to the clipboard	In die Zwischenablage kopiert
@@ -1699,7 +1699,7 @@ Exclamation mark (icon)	Ausrufezeichen (Symbol)
 1 sticker	1 Sticker
 Import failed (internal error)	Import fehlgeschlagen (interner Fehler)
 Export in progress – quit anyway?	Export läuft – wirklich beenden?
-Quit Cutline	Cutline beenden
+Quit Elapse	Elapse beenden
 File missing: {}	Datei fehlt: {}
 {} files missing: {}	{} Dateien fehlen: {}
 Pack turned off – rendered as “{}”	Paket ausgeschaltet – wird als „{}“ gerechnet
@@ -1777,7 +1777,7 @@ Downloads are turned off	Nachladen ist ausgeschaltet
 Newer version required	Neuere Version nötig
 List not reachable	Liste nicht erreichbar
 All packs are installed	Alle Pakete sind installiert
-Needs a newer version of Cutline	Braucht eine neuere Version von Cutline
+Needs a newer version of Elapse	Braucht eine neuere Version von Elapse
 Pack “{}” installed	Paket „{}“ installiert
 Checksum does not match	Prüfsumme stimmt nicht
 Pack is larger than stated	Paket ist größer als angegeben
@@ -1793,7 +1793,7 @@ Save the last 24 hours as a text file	Letzte 24 Stunden als Textdatei speichern
 Open log folder	Protokollordner öffnen
 Log saved	Protokoll gespeichert
 Exporting log	Protokoll wird exportiert
-Cutline quit unexpectedly last time	Cutline wurde beim letzten Mal unerwartet beendet
+Elapse quit unexpectedly last time	Elapse wurde beim letzten Mal unerwartet beendet
 Text file	Textdatei
 Audio track of the file	Tonspur der Datei
 Track imported muted	Spur stumm übernommen
@@ -1817,7 +1817,7 @@ Draft too large	Entwurf zu groß
 Graphics driver outdated: hardware encoding needs a driver update, encoding in software until then	Grafiktreiber veraltet: Hardware-Kodierung geht erst nach einem Treiber-Update, bis dahin wird in Software kodiert
 Hardware encoding	Hardware-Kodierung
 Windows (Media Foundation)	Windows (Media Foundation)
-FFmpeg {} found – Cutline needs {} or newer	FFmpeg {} gefunden – Cutline braucht {} oder neuer
+FFmpeg {} found – Elapse needs {} or newer	FFmpeg {} gefunden – Elapse braucht {} oder neuer
 Preparing …	Wird vorbereitet …
 Project could not be opened	Projekt konnte nicht geöffnet werden
 Speech recognition	Spracherkennung
@@ -1909,7 +1909,7 @@ Playback volume: {} %	Lautstärke der Wiedergabe: {} %
 Playback volume: muted	Lautstärke der Wiedergabe: stumm
 Playback speed	Wiedergabegeschwindigkeit
 {} older parts will be removed when overwriting	Beim Überschreiben werden {} ältere Teile entfernt
-This project was saved with a newer version of Cutline. Please update Cutline.	Dieses Projekt wurde mit einer neueren Cutline-Version gespeichert. Bitte Cutline aktualisieren.
+This project was saved with a newer version of Elapse. Please update Elapse.	Dieses Projekt wurde mit einer neueren Elapse-Version gespeichert. Bitte Elapse aktualisieren.
 Cannot read file: “{}”	Datei kann nicht gelesen werden: „{}“
 Go to projects when closing	Beim Schließen zur Projektübersicht
 Scrollbar in the timeline	Scrollleiste in der Zeitleiste
@@ -2009,7 +2009,7 @@ FLAC (audio only)	FLAC (nur Ton)
 Shader transition: {}	Shader-Übergang: {}
 WOFF2 is not supported yet. Please import as TTF/OTF.	WOFF2 wird noch nicht unterstützt. Bitte als TTF/OTF importieren.
 Font file is damaged: {}	Schriftdatei ist beschädigt: {}
-POV: you edit with Cutline	POV: du schneidest mit Cutline
+POV: you edit with Elapse	POV: du schneidest mit Elapse
 “Good ideas take time.”	„Gute Ideen brauchen Zeit.“
 CapCut project	CapCut-Projekt
 FCPXML not readable: {}	FCPXML nicht lesbar: {}
@@ -2017,7 +2017,7 @@ Not an FCPXML file	Keine FCPXML-Datei
 No sequence found	Keine Sequenz gefunden
 No main track (spine) found	Keine Hauptspur (spine) gefunden
 No transferable clips found in the FCPXML	In der FCPXML wurden keine übertragbaren Clips gefunden
-FFmpeg/FFprobe not found. Please install it or set CUTLINE_FFMPEG_DIR.	FFmpeg/FFprobe nicht gefunden. Bitte installieren oder CUTLINE_FFMPEG_DIR setzen.
+FFmpeg/FFprobe not found. Please install it or set ELAPSE_FFMPEG_DIR.	FFmpeg/FFprobe nicht gefunden. Bitte installieren oder ELAPSE_FFMPEG_DIR setzen.
 Cannot read file: {}	Datei kann nicht gelesen werden: {}
 No video or audio stream found	Kein Video- oder Audiostrom gefunden
 Unexpected FFprobe output: {}	Unerwartete FFprobe-Ausgabe: {}
@@ -2036,7 +2036,7 @@ Integrations must declare the permission 'net'	Integrationen müssen das Recht '
 needs an FFmpeg chain (shaders only for transitions)	braucht eine FFmpeg-Kette (Shader nur bei Übergängen)
 needs a shader (no FFmpeg chain)	braucht einen Shader (keine FFmpeg-Kette)
 may have neither a shader nor an FFmpeg chain	darf weder Shader noch FFmpeg-Kette haben
-has a kind Cutline cannot show yet	hat eine Art, die Cutline noch nicht anzeigen kann
+has a kind Elapse cannot show yet	hat eine Art, die Elapse noch nicht anzeigen kann
 Transition '{}' needs 'fallback' (a built-in transition, e.g. "fade")	Übergang '{}' braucht 'fallback' (eingebauter Übergang, z. B. "fade")
 Transition '{}': {}	Übergang '{}': {}
 The FFmpeg chain of '{}' contains elements that are not allowed	FFmpeg-Kette von '{}' enthält nicht erlaubte Elemente
@@ -2140,3 +2140,6 @@ Compounds	Verbund-Clips
 Remove unused	Ungenutzte entfernen
 Templates with compound clips can only be opened as a new project	Vorlagen mit Verbund-Clips lassen sich nur als neues Projekt öffnen
 A sound-only compound clip cannot show pictures	Ein Verbund-Clip nur aus Ton kann kein Bild zeigen
+Cutline is now Elapse	Aus Cutline wird Elapse
+Your projects and settings came along. Install the new setup once, so Windows lists Elapse completely and a later uninstall removes everything.	Deine Projekte und Einstellungen sind mitgekommen. Installiere einmal das neue Setup, damit Windows Elapse vollständig anzeigt und eine spätere Deinstallation alles entfernt.
+Download setup	Setup herunterladen

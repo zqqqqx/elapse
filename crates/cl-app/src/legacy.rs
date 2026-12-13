@@ -67,8 +67,35 @@ pub fn remove_old_pack_folders(plugins: &Path) {
     }
 }
 
+/// Environment variables of the old name (`CUTLINE_HOME` …) that still count: for each one set
+/// without its `ELAPSE_` twin, the twin with its value (the `ELAPSE_` one wins when both are set).
+pub fn old_env_vars(vars: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>) -> Vec<(String, std::ffi::OsString)> {
+    let vars: Vec<(std::ffi::OsString, std::ffi::OsString)> = vars.collect();
+    let has = |k: &str| vars.iter().any(|(n, _)| n.to_str() == Some(k));
+    vars.iter()
+        .filter_map(|(n, v)| {
+            let new = format!("ELAPSE_{}", n.to_str()?.strip_prefix("CUTLINE_")?);
+            (!has(&new)).then(|| (new, v.clone()))
+        })
+        .collect()
+}
+
+/// At the very start of `main`, before any thread runs: take over the old variables
+pub fn adopt_old_env_vars() {
+    for (k, v) in old_env_vars(std::env::vars_os()) {
+        std::env::set_var(k, v);
+    }
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn old_environment_variables_still_count() {
+        let v = |pairs: &[(&str, &str)]| pairs.iter().map(|(a, b)| (a.into(), b.into())).collect::<Vec<(std::ffi::OsString, std::ffi::OsString)>>();
+        let got = old_env_vars(v(&[("CUTLINE_SHOTS", "C:/shots"), ("CUTLINE_HOME", "old"), ("ELAPSE_HOME", "new"), ("PATH", "x")]).into_iter());
+        assert_eq!(got, vec![("ELAPSE_SHOTS".to_string(), "C:/shots".into())], "ELAPSE_HOME set: it wins");
+    }
     use super::*;
 
     #[test]

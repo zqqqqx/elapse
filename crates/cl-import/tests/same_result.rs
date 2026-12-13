@@ -1,6 +1,6 @@
 //! The import in steps (background, progress, parallel probing) yields the same project
 //! as the earlier one-piece path: comparison with stored results
-//! (`tests/snapshots`, rewrite with `CUTLINE_SNAPSHOT_WRITE=1`).
+//! (`tests/snapshots`, rewrite with `ELAPSE_SNAPSHOT_WRITE=1`).
 
 use std::path::{Path, PathBuf};
 
@@ -134,7 +134,7 @@ fn snapshot(name: &str, dir: &Path, p: &cl_core::Project, rep: &cl_import::Repor
     // paths in short form (Windows: paths without `\\?\`, `/`) so the file is the same everywhere
     let got = serde_json::to_string_pretty(&v).unwrap();
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/snapshots").join(format!("{name}.json"));
-    if std::env::var_os("CUTLINE_SNAPSHOT_WRITE").is_some() {
+    if std::env::var_os("ELAPSE_SNAPSHOT_WRITE").is_some() {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, &got).unwrap();
         return;

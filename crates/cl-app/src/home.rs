@@ -50,18 +50,18 @@ pub fn thumb_path(project: &Path) -> PathBuf {
         .join(format!("{:016x}.rgba", h.finish()))
 }
 
-/// Free file name for a duplicated project: `<name> (Copy).cutline`, then `(Copy 2)` …, in the interface language
+/// Free file name for a duplicated project: `<name> (Copy).elapse`, then `(Copy 2)` …, in the interface language
 /// Special characters in the name (`/`, `:`, `?` …) are replaced.
 fn copy_path(dir: &Path, name: &str) -> PathBuf {
     let base = paths::safe_name(name);
     let copy = crate::tr("Copy~noun");
-    let mut out = dir.join(format!("{base} ({copy}).cutline"));
+    let mut stem = format!("{base} ({copy})");
     let mut n = 2;
-    while out.exists() {
-        out = dir.join(format!("{base} ({copy} {n}).cutline"));
+    while cl_core::rename::project_exists(dir, &stem) {
+        stem = format!("{base} ({copy} {n})");
         n += 1;
     }
-    out
+    cl_core::rename::project_file(dir, &stem)
 }
 
 #[cfg(test)]
@@ -125,7 +125,7 @@ pub fn next_project_name() -> String {
     let dir = paths::projects_dir();
     (1..)
         .map(|n| crate::tr(format!("Project {n}")))
-        .find(|n| !dir.join(format!("{n}.cutline")).exists())
+        .find(|n| !cl_core::rename::project_exists(&dir, n))
         .unwrap_or_else(|| crate::tr("Project"))
 }
 
@@ -211,7 +211,7 @@ pub fn scan_projects(dir: &Path, recent: &[PathBuf], cache: &ScanCache) -> Vec<E
         .map(|rd| {
             rd.flatten()
                 .map(|e| e.path())
-                .filter(|p| p.extension().is_some_and(|e| e == "cutline"))
+                .filter(|p| cl_core::rename::is_project_file(p))
                 .collect()
         })
         .unwrap_or_default();
@@ -352,7 +352,7 @@ impl App {
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                 ui.label(
                     RichText::new(crate::tr(format!(
-                        "Cutline {} · Open source · MPL-2.0",
+                        "Elapse {} · Open source · MPL-2.0",
                         env!("CARGO_PKG_VERSION")
                     )))
                     .small()
@@ -777,7 +777,7 @@ impl App {
                 ui.set_width(380.0);
                 close |= crate::dialog::title(ui, "Delete project?");
                 let name = self.home.entries.iter().find(|e| e.path == path).map(|e| e.name.clone()).unwrap_or_default();
-                ui.label(crate::tr(format!("“{name}” will be moved to the Cutline trash. Your media files stay untouched.")));
+                ui.label(crate::tr(format!("“{name}” will be moved to the Elapse trash. Your media files stay untouched.")));
                 ui.label(RichText::new(paths::shown(&paths::data_dir().join(cl_core::legacy::TRASH_DIR))).small().color(theme::TEXT_DIM()));
                 crate::dialog::footer(ui, |ui| {
                     if ui.add(theme::danger("Delete")).clicked() {
@@ -830,7 +830,8 @@ fn rename_project(path: &Path, name: &str) -> Result<Option<PathBuf>, String> {
     let mut now = path.to_path_buf();
     // rename the file in the project folder too
     if path.starts_with(paths::projects_dir()) {
-        let np = path.with_file_name(format!("{}.cutline", paths::safe_name(&proj.name)));
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or(cl_core::rename::PROJECT_EXT);
+        let np = path.with_file_name(format!("{}.{ext}", paths::safe_name(&proj.name)));
         if !np.exists() && std::fs::rename(path, &np).is_ok() {
             let _ = std::fs::rename(thumb_path(path), thumb_path(&np));
             crate::project_tools::move_backups(path, &np);

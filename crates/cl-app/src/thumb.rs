@@ -311,7 +311,7 @@ impl App {
     }
 
     pub fn thumb_open(&mut self) {
-        let Ok(dir) = tempfile::Builder::new().prefix("cutline-thumb").tempdir() else {
+        let Ok(dir) = tempfile::Builder::new().prefix("elapse-thumb").tempdir() else {
             self.toast_err("Thumbnail could not be saved");
             return;
         };

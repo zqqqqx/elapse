@@ -744,6 +744,10 @@ impl App {
                                     let mut buf = edit.text.clone();
                                     let out = egui::TextEdit::singleline(&mut buf).id(id.with("edit")).desired_width(f32::INFINITY).frame(false).show(ui);
                                     let r = out.response;
+                                    // cut off at the edge (the field shows no „…“): the whole line as a tooltip
+                                    if !r.has_focus() && cut_off(out.galley.size().x, out.text_clip_rect.width()) {
+                                        r.clone().on_hover_text(out.galley.text());
+                                    }
                                     edit.set_text(buf, out.cursor_range.map(|c| c.primary.ccursor.index));
                                     if r.has_focus() {
                                         editing_now = Some(c.id);
@@ -1447,4 +1451,15 @@ pub(crate) mod tests {
         assert!(lines[0].len().abs_diff(lines[1].len()) <= 8, "{t}");
         assert_eq!(t.replace('\n', " "), "Today we talk about cutting and sound in long videos");
     }
+}
+
+/// Whether a caption line `text_w` px wide is cut off in its field `field_w` px wide
+fn cut_off(text_w: f32, field_w: f32) -> bool {
+    text_w > field_w + 0.5
+}
+
+#[test]
+fn long_caption_lines_get_a_tooltip() {
+    assert!(cut_off(240.0, 180.0), "„Roads above the clou…“ shows in full on hover");
+    assert!(!cut_off(120.0, 180.0) && !cut_off(180.2, 180.0));
 }

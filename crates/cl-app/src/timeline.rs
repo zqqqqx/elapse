@@ -1269,7 +1269,8 @@ fn make_head(ctx: &egui::Context, kern: &mut Kerning, c: &Clip, project: &Projec
         let body = match (&c.content, fam) {
             (ClipContent::Text(st), Some(fam)) => {
                 let bf = egui::FontId::new(11.5, fam.clone());
-                Some((fam, kern.measured(f, &bf, &st.text)))
+                // one row: the clip shows a single line, a second one would be cut through the middle
+                Some((fam, kern.measured(f, &bf, &st.text.split_whitespace().collect::<Vec<_>>().join(" "))))
             }
             _ => None,
         };
@@ -4880,6 +4881,18 @@ mod tests {
     }
 
     #[test]
+    fn text_with_line_breaks_shows_in_one_row() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |_| {});
+        let mut st = cl_core::TextStyle::default();
+        st.text = "INTO THE\nWILD".into();
+        let c = Clip::new(ClipContent::Text(st), cl_core::Time::ZERO, cl_core::Time::from_secs_f64(1.0));
+        let h = make_head(&ctx, &mut Kerning::default(), &c, &Project::new("t"), Some(egui::FontFamily::Proportional));
+        let body: String = h.body.unwrap().1.chars.iter().collect();
+        assert_eq!(body, "INTO THE WILD");
+    }
+
+    #[test]
     fn clip_head_keeps_duration_and_elides_name() {
         let w = |s: &str| s.chars().count() as f32 * 6.0;
         assert_eq!(clip_head("Sunset.webm", " ✧ 2", "2.0s", 500.0, w), "Sunset.webm ✧ 2  2.0s");
@@ -5136,7 +5149,7 @@ mod tests {
             TESS.with(|t| t.set(run_ms));
             static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
             let nf = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if let Some(d) = std::env::var_os("CUTLINE_BENCH_DUMP").filter(|_| nf == 31) {
+            if let Some(d) = std::env::var_os("ELAPSE_BENCH_DUMP").filter(|_| nf == 31) {
                 let txt: Vec<String> = out.shapes.iter().map(|c| {
                     let extra = match &c.shape { egui::Shape::Text(t) => format!("{:?} @{:?}", t.galley.text(), t.pos), s => format!("{:?}", s.visual_bounding_rect()) };
                     format!("{:?} {}", c.clip_rect, extra)
@@ -5330,8 +5343,8 @@ mod tests {
                 app.playing = false;
             }
             app.playing = false;
-            // real project (e.g. `qa/PL_cut.cutline`), if given: CUTLINE_BENCH_PROJECT=file
-            let Some(path) = std::env::var_os("CUTLINE_BENCH_PROJECT").filter(|p| std::path::Path::new(p).is_file()) else {
+            // real project (e.g. `qa/PL_cut.cutline`), if given: ELAPSE_BENCH_PROJECT=file
+            let Some(path) = std::env::var_os("ELAPSE_BENCH_PROJECT").filter(|p| std::path::Path::new(p).is_file()) else {
                 return;
             };
             let proj = Project::from_json(&std::fs::read_to_string(path).unwrap()).unwrap();

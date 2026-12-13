@@ -69,6 +69,8 @@ pub struct AppSettings {
     pub skipped_version: Option<String>,
     /// Last started version (for „What's new“ after an update)
     pub last_version: Option<String>,
+    /// Updated from Cutline through the old updater: „What's new“ offers the new setup until it ran
+    pub setup_hint: bool,
     /// Plugin ID → active (overrides the manifest's `default_enabled`)
     pub plugin_states: std::collections::BTreeMap<String, bool>,
     /// Packs whose entries do not appear in the tabs (they stay switched on)
@@ -165,6 +167,7 @@ impl Default for AppSettings {
             update_popup: true,
             skipped_version: None,
             last_version: None,
+            setup_hint: false,
             plugin_states: Default::default(),
             hidden_packs: Vec::new(),
             import_capcut: true,
@@ -240,7 +243,7 @@ impl AppSettings {
         if !Self::path().is_file() {
             s.ui_scale = crate::chrome::load_ui_scale();
         }
-        if let Some(v) = std::env::var("CUTLINE_UI_SCALE")
+        if let Some(v) = std::env::var("ELAPSE_UI_SCALE")
             .ok()
             .and_then(|v| v.parse::<f32>().ok())
         {
@@ -430,7 +433,7 @@ const SECTIONS: [(Section, &str, &str); 15] = [
     (Section::Updates, icon::ARROW_CIRCLE_UP, "Updates"),
     (Section::Integrations, icon::PUZZLE_PIECE, "Plugins and accounts"),
     (Section::Import, icon::DOWNLOAD_SIMPLE, "Import"),
-    (Section::About, icon::INFO, "About Cutline"),
+    (Section::About, icon::INFO, "About Elapse"),
 ];
 
 impl App {
@@ -716,8 +719,8 @@ impl App {
                     egui::ComboBox::from_id_salt("set-lang")
                         .selected_text(crate::tr(self.i18n.lang().native_name()))
                         .show_ui(ui, |ui| {
-                            // pseudo-language only in developer builds (debug or CUTLINE_SHOTS)
-                            let dev = cfg!(debug_assertions) || std::env::var_os("CUTLINE_SHOTS").is_some();
+                            // pseudo-language only in developer builds (debug or ELAPSE_SHOTS)
+                            let dev = cfg!(debug_assertions) || std::env::var_os("ELAPSE_SHOTS").is_some();
                             for l in cl_i18n::Lang::ALL.into_iter().filter(|l| dev || *l != cl_i18n::Lang::Pseudo) {
                                 if ui
                                     .selectable_label(
@@ -1135,7 +1138,7 @@ impl App {
                         )))
                         .clicked()
                     {
-                        let cfg = serde_json::json!({ "mcpServers": { "cutline": {
+                        let cfg = serde_json::json!({ "mcpServers": { "elapse": {
                             "type": "http", "url": format!("http://127.0.0.1:{port}/mcp"),
                             "headers": { "Authorization": format!("Bearer {token}") } } } });
                         ui.ctx()
@@ -1159,7 +1162,7 @@ impl App {
                 }
                 theme::section(ui, "Without the running app (stdio)");
                 ui.label(
-                    RichText::new(crate::tr("cutline --mcp project.cutline"))
+                    RichText::new(crate::tr("elapse --mcp project.elapse"))
                         .monospace()
                         .color(theme::TEXT_DIM()),
                 );

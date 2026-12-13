@@ -32,6 +32,7 @@ mod library;
 mod library_ui;
 mod multi_edit;
 mod navigate;
+mod old_install;
 mod onboarding;
 mod palette;
 mod paths;
@@ -128,20 +129,31 @@ fn empty_argument_opens_no_project() {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // uninstall command of an installation updated from Cutline (see `old_install`)
+    if std::env::args().nth(1).as_deref() == Some(old_install::UNINSTALL_ARG) {
+        return old_install::uninstall_old(std::env::args().any(|a| a == old_install::SILENT_ARG));
+    }
+    // the project was called Cutline up to 0.28: its variables and folders carry over
+    legacy::adopt_old_env_vars();
+    paths::migrate_old_folders();
     app::perf_mark("main");
     let args: Vec<String> = std::env::args().collect();
     // before any project loads: its compound renders are named there ("Clear cache" includes them)
     cl_core::set_compound_dir(paths::cache_dir().join("compounds"));
 
-    // Headless MCP over stdio: `cutline --mcp project.cutline`
+    // Headless MCP over stdio: `elapse --mcp project.elapse`
     if let Some(i) = args.iter().position(|a| a == "--mcp") {
         return run_mcp_stdio(args.get(i + 1).map(std::path::PathBuf::from));
     }
 
     applog::init();
+    if let Some(note) = paths::MIGRATION_NOTE.get() {
+        log::info!(target: "session", "{note}");
+    }
+    old_install::fix_entry_after_old_update();
     let open = open_arg(&args);
     let mut viewport = eframe::egui::ViewportBuilder::default()
-        .with_title("Cutline")
+        .with_title("Elapse")
         .with_inner_size([1440.0, 900.0])
         .with_min_inner_size([900.0, 560.0])
         .with_decorations(false) // own title bar (chrome.rs)
@@ -150,20 +162,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(icon) = theme::window_icon() {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));
     }
-    // Optional start position, e.g. CUTLINE_WINDOW_POS="-1900,40" (development/tests on a second monitor)
-    if let Some((x, y)) = std::env::var("CUTLINE_WINDOW_POS").ok().and_then(|s| {
+    // Optional start position, e.g. ELAPSE_WINDOW_POS="-1900,40" (development/tests on a second monitor)
+    if let Some((x, y)) = std::env::var("ELAPSE_WINDOW_POS").ok().and_then(|s| {
         let (x, y) = s.split_once(',')?;
         Some((x.trim().parse::<f32>().ok()?, y.trim().parse::<f32>().ok()?))
     }) {
         viewport = viewport.with_position([x, y]);
     }
-    if let Some((w, h)) = std::env::var("CUTLINE_WINDOW_SIZE").ok().and_then(|s| {
+    if let Some((w, h)) = std::env::var("ELAPSE_WINDOW_SIZE").ok().and_then(|s| {
         let (w, h) = s.split_once('x')?;
         Some((w.trim().parse::<f32>().ok()?, h.trim().parse::<f32>().ok()?))
     }) {
         viewport = viewport.with_inner_size([w, h]);
     }
-    if std::env::var("CUTLINE_MAXIMIZED").is_ok_and(|v| v == "1") {
+    if std::env::var("ELAPSE_MAXIMIZED").is_ok_and(|v| v == "1") {
         viewport = viewport.with_maximized(true);
     }
     let options = eframe::NativeOptions {
@@ -180,7 +192,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ..Default::default()
     };
     eframe::run_native(
-        "Cutline",
+        "Elapse",
         options,
         Box::new(move |cc| {
             blend::init(cc);
@@ -201,7 +213,7 @@ fn mcp_save(p: &std::path::Path, d: &cl_core::Document, saved: &mut u64, me: u32
         return;
     }
     if paths::lock_held_by_other(&paths::lock_path(p), me) {
-        eprintln!("Not saved: {} is open in another Cutline window", p.display());
+        eprintln!("Not saved: {} is open in another Elapse window", p.display());
         return;
     }
     match paths::write_atomic(p, d.project().to_json()) {

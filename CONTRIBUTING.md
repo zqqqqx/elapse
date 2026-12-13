@@ -1,11 +1,11 @@
-# Contributing to Cutline
+# Contributing to Elapse
 
-Issues and pull requests are welcome. This page is for people who want to build Cutline or change its code.
-If you only want to use it, the [README](README.md) and the [guide](https://github.com/zqqqqx/cutline/wiki) are the right place.
+Issues and pull requests are welcome. This page is for people who want to build Elapse or change its code.
+If you only want to use it, the [README](README.md) and the [guide](https://github.com/zqqqqx/elapse/wiki) are the right place.
 
 ## Build from source
 
-Requirements: a current stable Rust from [rustup](https://rustup.rs) (the Rust packaged by distributions such as Debian 13, 1.85, is too old), and FFmpeg 7 or newer plus FFprobe on your `PATH` (or set `CUTLINE_FFMPEG_DIR`). On Windows you also need the MSVC build tools; on Linux, the usual X11/Wayland and ALSA development packages.
+Requirements: a current stable Rust from [rustup](https://rustup.rs) (the Rust packaged by distributions such as Debian 13, 1.85, is too old), and FFmpeg 7 or newer plus FFprobe on your `PATH` (or set `ELAPSE_FFMPEG_DIR`). On Windows you also need the MSVC build tools; on Linux, the usual X11/Wayland and ALSA development packages.
 
 ```bash
 cargo test --workspace
@@ -18,7 +18,7 @@ For local captions and background removal, place an ONNX Runtime 1.31 library (`
 
 - Run `cargo test --workspace` and `cargo clippy --workspace`.
 - A bug fix comes with a test that fails without it.
-- Every change that users notice gets a line under `## Unreleased` in [`CHANGELOG.md`](CHANGELOG.md), in English and German, written for users rather than developers. The release notes on GitHub and the "What's new" view in Cutline are taken from that file.
+- Every change that users notice gets a line under `## Unreleased` in [`CHANGELOG.md`](CHANGELOG.md), in English and German, written for users rather than developers. The release notes on GitHub and the "What's new" view in Elapse are taken from that file.
 - The code is English: names, comments, log lines and interface texts. Every new interface text gets its German line in `translations/de_DE/ui.tsv` (`English<TAB>German`; a test fails without it).
 - Product texts follow [`docs/POSITIONING.md`](docs/POSITIONING.md) and [`docs/BRAND.md`](docs/BRAND.md).
 
@@ -34,18 +34,20 @@ git config core.hooksPath .githooks
 
 ## Environment variables
 
+The app also accepts the old names (`CUTLINE_HOME` …) from versions up to 0.28; the `ELAPSE_` one wins when both are set.
+
 | Variable | Purpose |
 |---|---|
-| `CUTLINE_HOME` | Data folder (fonts, plugins, settings); default `%APPDATA%\Cutline` |
-| `CUTLINE_MODELS` | Folder for AI models; default `CUTLINE_HOME/Models` |
-| `CUTLINE_FFMPEG_DIR` | Folder containing `ffmpeg` and `ffprobe` |
-| `CUTLINE_NO_UPDATE=1` | Don't check for updates on startup |
-| `CUTLINE_UI_SCALE`, `CUTLINE_WINDOW_SIZE`, `CUTLINE_WINDOW_POS`, `CUTLINE_MAXIMIZED=1` | Window and scale for testing |
-| `CUTLINE_MISSING_TR=file` | Debug builds: log UI strings that have no translation yet |
-| `CUTLINE_SHOTS=folder` | Save the window as PNG whenever a file named `take` appears in that folder (for docs) |
-| `CUTLINE_DEBUG_HITS=1` | Debug builds: highlight the widget under the pointer |
-| `CUTLINE_PERF=1` | Log preview frame rate, stream starts and the largest gap between frames once per second |
-| `CUTLINE_NO_ONBOARDING=1` | Skip the first-start introduction |
+| `ELAPSE_HOME` | Data folder (fonts, plugins, settings); default `%APPDATA%\Elapse` (moved there from `%APPDATA%\Cutline` once) |
+| `ELAPSE_MODELS` | Folder for AI models; default `ELAPSE_HOME/Models` |
+| `ELAPSE_FFMPEG_DIR` | Folder containing `ffmpeg` and `ffprobe` |
+| `ELAPSE_NO_UPDATE=1` | Don't check for updates on startup |
+| `ELAPSE_UI_SCALE`, `ELAPSE_WINDOW_SIZE`, `ELAPSE_WINDOW_POS`, `ELAPSE_MAXIMIZED=1` | Window and scale for testing |
+| `ELAPSE_MISSING_TR=file` | Debug builds: log UI strings that have no translation yet |
+| `ELAPSE_SHOTS=folder` | Save the window as PNG whenever a file named `take` appears in that folder (for docs) |
+| `ELAPSE_DEBUG_HITS=1` | Debug builds: highlight the widget under the pointer |
+| `ELAPSE_PERF=1` | Log preview frame rate, stream starts and the largest gap between frames once per second |
+| `ELAPSE_NO_ONBOARDING=1` | Skip the first-start introduction |
 
 ## Security
 

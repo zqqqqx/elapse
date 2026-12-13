@@ -1,0 +1,44 @@
+# Bridge release: installations up to 0.28 (still called Cutline) only ask the old repository
+# zqqqqx/cutline for updates and only take a package named cutline-<os>-<arch>.zip. This copies the
+# packages of a finished release here into a release of the same tag there, so they update to
+# Elapse; from then on the app asks zqqqqx/elapse first (cl-update::REPOS).
+# Start by hand after the release run: Actions → Bridge release → tag.
+# Needs the secret BRIDGE_TOKEN: a fine-grained token with "Contents: read and write" on
+# zqqqqx/cutline only.
+name: Bridge release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag of the release to copy (vX.Y.Z)"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  bridge:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Packages of the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          mkdir dist
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dist \
+            --pattern 'cutline-*.zip' --pattern 'cutline-*.zip.sha256' --pattern 'changes.json'
+          ls -l dist
+          # every package with its checksum, or nothing is published
+          for z in dist/cutline-*.zip; do (cd dist && sha256sum -c "$(basename "$z").sha256"); done
+          test "$(ls dist/cutline-*.zip | wc -l)" -ge 3
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body > notes.md
+          printf '\n\n---\nCutline is now **Elapse**. This release brings existing installations over; new releases: https://github.com/%s/releases\n' "$GITHUB_REPOSITORY" >> notes.md
+      - name: Release in zqqqqx/cutline
+        env:
+          GH_TOKEN: ${{ secrets.BRIDGE_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          test -n "$GH_TOKEN" || { echo "secret BRIDGE_TOKEN missing"; exit 1; }
+          gh release create "$TAG" dist/* --repo zqqqqx/cutline --title "Elapse ${TAG#v}" --notes-file notes.md --latest

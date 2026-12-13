@@ -10,6 +10,6 @@ entry = "builtin:epidemic-sound"
 default_enabled = false
 name = { de = "Epidemic Sound", en = "Epidemic Sound" }
 description = { de = "Musik suchen, vorhören und einfügen, mit Favoriten. Benötigt ein Epidemic-Sound-Konto.", en = "Search, preview and add music, with favorites. Requires an Epidemic Sound account." }
-authors = ["Cutline contributors"]
+authors = ["Elapse contributors"]
 license = "MPL-2.0"
 permissions = ["net:api.epidemicsound.com", "net:login.epidemicsound.com", "project.write"]

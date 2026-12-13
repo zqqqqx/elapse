@@ -1,0 +1,13 @@
+[package]
+name = "cl-launcher"
+description = "Elapse: the `cutline` starter that older installations, shortcuts and file associations still call"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "cutline"
+path = "src/main.rs"
+
+[build-dependencies]
+winresource = "0.1"

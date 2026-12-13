@@ -150,8 +150,8 @@ pub fn standard_info() -> PackInfo {
         version: env!("CARGO_PKG_VERSION").into(),
         description: "Built-in effects, filters, transitions, sounds and stickers".into(),
         license: "MPL-2.0".into(),
-        author: "Cutline project".into(),
-        source: Some("https://github.com/zqqqqx/cutline".into()),
+        author: "Elapse project".into(),
+        source: Some("https://github.com/zqqqqx/elapse".into()),
     }
 }
 

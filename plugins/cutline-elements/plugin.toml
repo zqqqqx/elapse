@@ -8,9 +8,9 @@ api = 1
 kind = "asset-pack"
 name = { de = "Bewegte Elemente", en = "Animated elements" }
 description = { de = "Eigene bewegte Elemente zum Drüberlegen", en = "Original animated overlay elements" }
-authors = ["Cutline project"]
+authors = ["Elapse project"]
 license = "CC0-1.0"
-source = "https://github.com/zqqqqx/cutline"
+source = "https://github.com/zqqqqx/elapse"
 
 [[asset]]
 id = "subscribe-german-red"

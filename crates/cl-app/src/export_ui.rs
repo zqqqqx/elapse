@@ -600,7 +600,7 @@ impl ExportDialog {
             ui.set_width(340.0);
             let t = theme::count_text(pending, "Export in progress – quit anyway?", "{} exports pending – quit anyway?");
             stay |= crate::dialog::title(ui, &t);
-            let (q, c) = crate::dialog::buttons(ui, theme::danger("Quit Cutline"), true);
+            let (q, c) = crate::dialog::buttons(ui, theme::danger("Quit Elapse"), true);
             quit = q;
             stay |= c;
         });
@@ -2154,7 +2154,7 @@ fn enter_that_opened_overwrite_prompt_does_not_confirm_it() {
     assert_eq!(d.name, "t (2)");
 }
 
-/// Test home of the crate (lock, `CUTLINE_HOME`, cleanup on drop)
+/// Test home of the crate (lock, `ELAPSE_HOME`, cleanup on drop)
 #[cfg(test)]
 pub(crate) use crate::paths::TestHome;
 
