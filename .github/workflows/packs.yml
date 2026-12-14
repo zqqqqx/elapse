@@ -46,6 +46,6 @@ jobs:
           if ! gh release view packs >/dev/null 2>&1; then
             gh release create packs --target packs --prerelease --latest=false \
               --title "Inhaltspakete" \
-              --notes "Nachladbare Inhaltspakete für Cutline (Zweig packs). Kein App-Update."
+              --notes "Nachladbare Inhaltspakete für Elapse (Zweig packs). Kein App-Update."
           fi
           gh release upload packs dist/*.zip dist/index.json --clobber

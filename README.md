@@ -1,6 +1,6 @@
-# Cutline – Inhaltspakete (Zweig `packs`)
+# Elapse – Inhaltspakete (Zweig `packs`)
 
-*English: this branch holds downloadable CC0 content packs (sounds, stickers) for the Cutline video editor; each folder becomes one ZIP on the `packs` release.*
+*English: this branch holds downloadable CC0 content packs (sounds, stickers) for the Elapse video editor (formerly Cutline); each folder becomes one ZIP on the `packs` release.*
 
 Dieser Zweig hat keine gemeinsame Geschichte mit `main`. Jeder Ordner mit `plugin.toml` ist ein
 Inhaltspaket (`kind = "asset-pack"`). Bei jedem Push baut `.github/workflows/packs.yml` je Ordner
@@ -63,4 +63,4 @@ Pakete (`plugins/` in `main`) anlegen – der Workflow packt jeden Ordner mit `p
   "sha256": "…", "counts": {"sound": 73}, "license": "CC0-1.0" } ] }
 ```
 
-Download: `https://github.com/zqqqqx/cutline/releases/download/packs/<file>` (gleiches Schema für `index.json`).
+Download: `https://github.com/zqqqqx/elapse/releases/download/packs/<file>` (gleiches Schema für `index.json`).

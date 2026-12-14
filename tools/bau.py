@@ -1,4 +1,4 @@
-"""Baut die Kenney-Inhaltspakete für Cutline.
+"""Baut die Kenney-Inhaltspakete für Elapse.
 
     python bau.py <entpackt> <ausgabe>
 
