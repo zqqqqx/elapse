@@ -50,4 +50,4 @@
 - [Automatisierung MCP](Automatisierung-MCP)
 - [Von Cutline zu Elapse](Von-Cutline-zu-Elapse)
 
-[Download](https://github.com/zqqqqx/elapse/releases/latest)
+[Download](https://github.com/zqqqqx/elapse/releases/latest) · [Discord](https://discord.gg/BkjJhndJ8j)

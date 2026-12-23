@@ -37,4 +37,6 @@
 | **[Troubleshooting](Troubleshooting)** | When something does not work, and how to send a useful report. |
 | **[Automation (MCP)](Automation-MCP)** | Let other programs control Elapse. |
 
+Questions, ideas or something to show? Join the [Discord](https://discord.gg/BkjJhndJ8j).
+
 New versions are listed in the [changelog](https://github.com/zqqqqx/elapse/blob/main/CHANGELOG.md); what is planned is in the [roadmap](https://github.com/zqqqqx/elapse/blob/main/docs/ROADMAP.md).

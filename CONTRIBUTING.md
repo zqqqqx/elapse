@@ -2,6 +2,7 @@
 
 Issues and pull requests are welcome. This page is for people who want to build Elapse or change its code.
 If you only want to use it, the [README](README.md) and the [guide](https://github.com/zqqqqx/elapse/wiki) are the right place.
+Questions and ideas are also welcome on [Discord](https://discord.gg/BkjJhndJ8j).
 
 ## Build from source
 

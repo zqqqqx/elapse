@@ -1,5 +1,7 @@
 **English** · [Deutsch](Fehlerbehebung)
 
+For quick questions, ask on [Discord](https://discord.gg/BkjJhndJ8j).
+
 ## Send a useful report
 
 If something does not work, open an [issue](https://github.com/zqqqqx/elapse/issues/new/choose) and attach the log:

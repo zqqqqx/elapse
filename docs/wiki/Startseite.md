@@ -37,4 +37,6 @@
 | **[Fehlerbehebung](Fehlerbehebung)** | Wenn etwas nicht funktioniert, und wie du einen hilfreichen Bericht schickst. |
 | **[Automatisierung (MCP)](Automatisierung-MCP)** | Andere Programme steuern Elapse. |
 
+Fragen, Ideen oder etwas zum Zeigen? Komm auf den [Discord](https://discord.gg/BkjJhndJ8j).
+
 Neue Versionen stehen im [Changelog](https://github.com/zqqqqx/elapse/blob/main/CHANGELOG.md); was geplant ist, steht in der [Roadmap](https://github.com/zqqqqx/elapse/blob/main/docs/ROADMAP.md).

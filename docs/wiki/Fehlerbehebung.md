@@ -1,5 +1,7 @@
 [English](Troubleshooting) · **Deutsch**
 
+Kurze Fragen kannst du auf [Discord](https://discord.gg/BkjJhndJ8j) stellen.
+
 ## Einen brauchbaren Bericht senden
 
 Wenn etwas nicht funktioniert, öffne ein [Issue](https://github.com/zqqqqx/elapse/issues/new/choose) und hänge das Protokoll an:

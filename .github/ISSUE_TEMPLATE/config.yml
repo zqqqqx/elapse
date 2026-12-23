@@ -3,6 +3,9 @@ contact_links:
   - name: Guide
     url: https://github.com/zqqqqx/elapse/wiki
     about: Installation, a first video, every area of the editor and troubleshooting.
+  - name: Discord
+    url: https://discord.gg/BkjJhndJ8j
+    about: Ask questions, share ideas and talk to other Elapse users.
   - name: Security problem
     url: https://github.com/zqqqqx/elapse/security/advisories/new
     about: Please report security problems privately, not as an issue.

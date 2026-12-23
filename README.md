@@ -30,6 +30,7 @@
   <a href="https://github.com/zqqqqx/elapse/releases/latest"><img src="https://img.shields.io/github/v/release/zqqqqx/elapse?label=latest&color=FF6B4A&labelColor=19191C" alt="Latest release"></a>
   <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/what's_new-changelog-ECECEE?labelColor=19191C" alt="What's new"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MPL--2.0-ECECEE?labelColor=19191C" alt="MPL-2.0"></a>
+  <a href="https://discord.gg/BkjJhndJ8j"><img src="https://img.shields.io/badge/chat-Discord-ECECEE?labelColor=19191C" alt="Discord"></a>
 </p>
 
 > **Formerly Cutline.** Same app, new name. Installed Cutline updates to Elapse on its own, and your projects,
@@ -162,6 +163,7 @@ projects open as before. [From Cutline to Elapse](https://github.com/zqqqqx/elap
 
 ## Help and feedback
 
+- **Community:** join the [Discord](https://discord.gg/BkjJhndJ8j) to ask questions, share ideas and talk to other Elapse users.
 - **Guide:** the [wiki](https://github.com/zqqqqx/elapse/wiki) covers installation, a first video, every area of the editor, shortcuts and troubleshooting.
 - **Something does not work:** open an [issue](https://github.com/zqqqqx/elapse/issues/new/choose) and attach the log from **Settings → About Elapse → Export log**. It contains no project names, file paths or keys.
 - **An idea:** feature requests are welcome as issues too. The [roadmap](docs/ROADMAP.md) shows what is planned.
