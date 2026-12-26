@@ -283,8 +283,15 @@ pub fn tone_file(src: &Path, (a, b): (f64, f64), secs: f64, dir: &Path) -> Resul
     let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let stem: String = stem.chars().take(60).collect();
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    // the place is part of the name: the same one is not made twice, another one replaces no file in use
-    let out = dir.join(format!("Room tone {stem} {}-{}.wav", (a * 1000.0) as u64, (secs * 1000.0) as u64));
+    // recording and place are part of the name: the same one is not made twice, another one (also a
+    // recording of the same name) replaces no file in use
+    let id = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        crate::sense::key(src).hash(&mut h);
+        h.finish() as u32
+    };
+    let out = dir.join(format!("Room tone {stem} {}-{} {id:08x}.wav", (a * 1000.0) as u64, (secs * 1000.0) as u64));
     if out.is_file() {
         return Ok(out);
     }

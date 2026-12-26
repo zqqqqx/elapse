@@ -622,3 +622,33 @@ fn a_part_of_a_clip_is_copied_in_one_call() {
     assert_eq!(s.doc.lock().unwrap().undo_entries().len(), steps + 2);
     fails(s, "copy_clip", json!({"clip_id": clip, "from": 30, "to": 40, "start": 0}));
 }
+
+/// Permission taken back while a job ran, or before its result was fetched
+#[test]
+fn a_finished_job_keeps_pictures_when_permission_is_gone() {
+    let Some(r) = rig() else { return };
+    let s = &r.s;
+    s.share.store(true, Ordering::Relaxed);
+    let j = raw(s, "overview", json!({"wait": 0}));
+    let v: Value = serde_json::from_str(j["content"][0]["text"].as_str().unwrap()).unwrap();
+    let id = json!({"job_id": v["job_id"], "wait": 25});
+    s.share.store(false, Ordering::Relaxed);
+    let refused = fails(s, "job_status", id.clone());
+    assert!(refused.contains("not allowed"), "{refused}");
+    s.share.store(true, Ordering::Relaxed);
+    assert_eq!(raw(s, "job_status", id)["content"][1]["type"], "image");
+}
+
+/// Two recordings of the same name in different folders share no room tone.
+#[test]
+fn room_tone_belongs_to_its_recording() {
+    let Some(r) = rig() else { return };
+    let other = r.dir.path().join("b");
+    std::fs::create_dir(&other).unwrap();
+    let copy = other.join("talk.mp4");
+    std::fs::copy(&r.file, &copy).unwrap();
+    let out = r.dir.path().join("tone");
+    let make = |f: &Path| sound::tone_file(f, (2.2, 3.3), 1.0, &out).unwrap();
+    assert_ne!(make(&r.file), make(&copy));
+    assert_eq!(make(&r.file), make(&r.file));
+}

@@ -77,10 +77,18 @@ impl<E: std::fmt::Display> From<E> for ToolErr {
 pub(crate) struct Out {
     value: Value,
     images: Vec<Arc<Vec<u8>>>,
+    /// Holds something that needs the user's permission (its name for the message)
+    private: Option<&'static str>,
+}
+impl Out {
+    fn private(mut self, what: &'static str) -> Self {
+        self.private = Some(what);
+        self
+    }
 }
 impl From<Value> for Out {
     fn from(value: Value) -> Self {
-        Out { value, images: Vec::new() }
+        Out { value, ..Default::default() }
     }
 }
 type ToolResult = Result<Out, ToolErr>;

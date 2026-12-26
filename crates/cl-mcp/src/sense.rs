@@ -19,9 +19,9 @@ const MAX_CHUNKS: usize = 2000;
 const ASR_BLOCK: f64 = 300.0;
 
 /// A file in the state it was read in
-type FileKey = (PathBuf, u64);
+pub type FileKey = (PathBuf, u64);
 
-fn key(p: &Path) -> FileKey {
+pub fn key(p: &Path) -> FileKey {
     let m = std::fs::metadata(p).ok();
     let t = m.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
     (p.to_path_buf(), t.map_or(0, |t| t.as_millis() as u64) ^ m.map_or(0, |m| m.len()).rotate_left(32))
@@ -312,9 +312,17 @@ impl Cache {
                 // a second around it, so that a word at the edge is heard whole
                 let (x, y) = ((at - 1.0).max(0.0), if len > 0.0 { (end + 1.0).min(len) } else { end + 1.0 });
                 let prog = |f: f32| job.progress(((done + f as f64 * (end - at)) / total) as f32);
-                let (words, lines_only) = if models.parakeet().is_some() && models.ort_dll().is_some() {
-                    (cl_analyze::asr::parakeet(models, &k.0, x, y - x, &prog, &job.cancel)?, false)
+                let exact = (models.parakeet().is_some() && models.ort_dll().is_some()).then(|| cl_analyze::asr::parakeet(models, &k.0, x, y - x, &prog, &job.cancel));
+                let (words, lines_only) = if let Some(Ok(words)) = exact {
+                    (words, false)
                 } else {
+                    // Whisper gives lines only, but that is better than nothing when Parakeet fails
+                    if let Some(Err(e)) = exact {
+                        if job.cancelled() || models.whisper().is_none() {
+                            return Err(e);
+                        }
+                        eprintln!("Parakeet failed, using Whisper: {e}");
+                    }
                     let opt = cl_analyze::asr::Options { force: Some(cl_analyze::asr::Engine::Whisper), ..Default::default() };
                     let (_, segs) = cl_analyze::asr::transcribe(models, &k.0, x, y - x, &opt, &prog, &job.cancel)?;
                     (segs.into_iter().map(|s| Word { start: s.start, end: s.end, text: s.text }).collect(), true)

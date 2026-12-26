@@ -759,6 +759,10 @@ impl McpServer {
     pub(crate) fn call_tool(&self, name: &str, a: &Value) -> ToolResult {
         let mut r = self.call_quietly(name, a);
         if let Ok(o) = &mut r {
+            // asked again at the end: the user may have taken the permission back while a job ran
+            if let Some(what) = o.private {
+                self.allowed(what)?;
+            }
             self.news(o);
         }
         r
@@ -1700,7 +1704,7 @@ impl McpServer {
                         v["sound_without_text"] = json!(missed.iter().take(30).map(|r| json!([ms(r.0), ms(r.1)])).collect::<Vec<_>>());
                         v["sound_without_text_note"] = json!("Something is heard here that the recognition gave no words for: unclear speech, music, noise or laughter. Do not take it for a pause.");
                     }
-                    Ok(v.into())
+                    Ok(Out::from(v).private("the transcript"))
                 })
             }
             "find_speakers" | "level_speakers" => {
@@ -1798,7 +1802,7 @@ impl McpServer {
                     let img = picture::overview(&picture::Overview { from, to, video: &video, env: &env, pauses: &pauses, cuts: &cuts, words: &words }, &job.cancel)?;
                     Ok(Out {
                         value: json!({ "from": ms(from), "to": ms(to), "cuts": cuts.len(), "pauses": pauses.len(), "words_known": me.cache.words_known(&parts), "note": "Film strip: source pictures of the main track. look_at shows the finished edit." }),
-                        images: vec![Arc::new(picture::jpeg(&img)?)],
+                        images: vec![Arc::new(picture::jpeg(&img)?)], private: Some("pictures"),
                     })
                 })
             }
@@ -1846,7 +1850,7 @@ impl McpServer {
                     if total > 60 {
                         v.retain(|c| c["ok"] == false);
                     }
-                    Ok(Out { value: json!({ "checked": total, "with_problems": bad, "words_checked": known && share, "cuts": v }), images })
+                    Ok(Out { value: json!({ "checked": total, "with_problems": bad, "words_checked": known && share, "cuts": v }), images, private: share.then_some("words and pictures") })
                 })
             }
             _ => unreachable!("tool list and match agree"),
@@ -1999,7 +2003,7 @@ impl McpServer {
                     let t = if m.kind == MediaKind::Image { 0.0 } else { t.as_secs_f64().clamp(0.0, (m.duration.as_secs_f64() - 0.05).max(0.0)) };
                     cells.push((format!("source {t:.3} s"), picture::source(&m, t, w)?));
                 }
-                Ok(Out { value: json!({ "source_times": times.iter().map(|t| ms(*t)).collect::<Vec<_>>() }), images: vec![Arc::new(picture::jpeg(&picture::sheet(&cells, columns))?)] })
+                Ok(Out { value: json!({ "source_times": times.iter().map(|t| ms(*t)).collect::<Vec<_>>() }), images: vec![Arc::new(picture::jpeg(&picture::sheet(&cells, columns))?)], private: Some("pictures") })
             });
         }
         if p.duration() == Time::ZERO {
@@ -2008,7 +2012,7 @@ impl McpServer {
         let fonts = self.fonts();
         self.jobs.run("frames", wait_secs(a), move |job| {
             let images = stills(&p, &times, w, columns, &fonts, job)?.into_iter().collect();
-            Ok(Out { value: json!({ "times": times.iter().map(|t| ms(*t)).collect::<Vec<_>>() }), images })
+            Ok(Out { value: json!({ "times": times.iter().map(|t| ms(*t)).collect::<Vec<_>>() }), images, private: Some("pictures") })
         })
     }
 
@@ -2052,7 +2056,7 @@ impl McpServer {
             let peak = env.iter().copied().fold(0.0f32, f32::max);
             Ok(Out {
                 value: json!({ "path": out, "from": ms(from), "to": ms(to), "loudest_db": round1(cl_analyze::audio::db(peak).max(-90.0)), "note": "Temporary file, for looking only; export makes the real one" }),
-                images: vec![Arc::new(picture::jpeg(&picture::sheet(&cells, 4))?)],
+                images: vec![Arc::new(picture::jpeg(&picture::sheet(&cells, 4))?)], private: Some("pictures"),
             })
         })
     }
