@@ -8,6 +8,24 @@
 ### English
 
 **New**
+
+**Improved**
+
+**Fixed**
+
+### Deutsch
+
+**Neu**
+
+**Verbessert**
+
+**Behoben**
+
+## 0.30.0 – 2026-12-26
+
+### English
+
+**New**
 - **AI agents can now really edit.** Connect any program that speaks MCP, such as Claude Code or Codex, and tell it what you want. It hears pauses, beats and every word with its time, looks at frames, cuts many places in one step without cutting into words, checks its cuts and exports. On connecting it gets a guide that explains how Elapse works.
 - **Agents move clips, too.** They change the order, shift clips in time and between tracks, copy them, and move, scale and rotate them in the picture, also over time. In the window you see every clip glide to its new place.
 - **See what the agent does.** While an agent works, its own playhead shows where it is and what it is doing, the timeline and the player go there, changed clips light up, and a small picture shows what it is looking at. A second after its last action all of it is gone.
