@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod agent_live;
 mod app;
 mod applog;
 mod arrange;
@@ -265,7 +266,11 @@ fn run_mcp_stdio(project: Option<std::path::PathBuf>) -> Result<(), Box<dyn std:
     let fonts = cl_fonts::FontLibrary::open(paths::font_dir())
         .ok()
         .map(|f| Arc::new(Mutex::new(f)));
-    let server = cl_mcp::McpServer::new(doc.clone(), fonts);
+    let mut server = cl_mcp::McpServer::new(doc.clone(), fonts);
+    server.models = Some(paths::models_dir());
+    server.generated = Some(paths::generated_dir());
+    // only this one switch: loading the settings would also start the app's cleaning up
+    server.share.store(settings::AppSettings::shares_with_agents(), std::sync::atomic::Ordering::Relaxed);
     // save after every change: an abort by the client or a broken line loses nothing
     let mut saved = doc.lock().unwrap().revision();
     let r = server.serve_stdio(|| {

@@ -526,11 +526,14 @@ struct ClipGlide {
     e0: f64,
     dy0: f32,
     t0: f64,
+    /// Times the usual duration: an agent's moves are slower, to be followed
+    slow: f32,
 }
 
 impl ClipGlide {
     /// Displayed position `age` s after the start: (begin, end, offset); `secs` = 0 → at the target at once
     fn at(&self, to: Place, age: f32, secs: f32) -> (f64, f64, f32) {
+        let secs = secs * self.slow;
         if secs <= 0.0 || age >= secs {
             return (to.s, to.e, 0.0);
         }
@@ -605,6 +608,8 @@ type HeightGlide = (f32, f32, f64);
 /// Movement state of the timeline
 #[derive(Default)]
 struct Motion {
+    /// The next change comes from an agent
+    agent: bool,
     places: HashMap<ClipId, Place>,
     glides: HashMap<ClipId, ClipGlide>,
     born: HashMap<ClipId, f64>,
@@ -637,6 +642,7 @@ impl Motion {
             Some(g) => g.at(p, (now - g.t0) as f32, secs),
             None => (p.s, p.e, 0.0),
         };
+        let slow = if std::mem::take(&mut self.agent) { theme::MOTION_SLOW / theme::MOTION } else { 1.0 };
         if secs > 0.0 {
             for id in &ch.moved {
                 let (from, to) = (self.places[id], target[id]);
@@ -644,7 +650,7 @@ impl Motion {
                 let old_top = self.rows.get(&from.track).map_or(0.0, |r| r.0);
                 let new_top = row_top.get(&to.track).copied().unwrap_or(old_top);
                 let dy0 = if from.track != to.track { old_top + dy - new_top } else { dy };
-                self.glides.insert(*id, ClipGlide { s0, e0, dy0, t0: now });
+                self.glides.insert(*id, ClipGlide { s0, e0, dy0, t0: now, slow });
             }
         }
         if fast > 0.0 {
@@ -1017,6 +1023,17 @@ fn make_primary(selected: &mut Option<ClipId>, extra: &mut HashSet<ClipId>, c: C
     extra.remove(&c);
 }
 
+/// Scroll position that shows `a`…`b` (s); `None` = it is in view already, or it is the whole
+/// project. A stretch longer than the view shows its beginning.
+fn scroll_for(a: f64, b: f64, scroll: f64, visible: f64, total: f64) -> Option<f64> {
+    let fits = b - a <= visible * 0.8;
+    let end = if fits { b } else { a + visible * 0.5 };
+    if (a >= scroll && end <= scroll + visible) || (a <= 0.0 && b >= total * 0.95 && !fits) {
+        return None;
+    }
+    Some(if fits { (a + b - visible) / 2.0 } else { a - visible * 0.1 }.max(0.0))
+}
+
 /// How far (px) must it scroll vertically so that `row` lies entirely in `lanes` (4 px margin)?
 fn reveal_delta(row: Rect, lanes: Rect) -> f32 {
     if row.top() < lanes.top() + 4.0 {
@@ -1091,6 +1108,8 @@ pub struct TimelineState {
     cache: ViewCache,
     /// running smooth zoom/scroll
     view_glide: Option<ViewGlide>,
+    /// Last time the user scrolled or zoomed with the wheel
+    user_scroll: f64,
     /// visible width of the tracks in the last frame (for the zoom limits of the toolbar)
     view_w: f32,
     motion: Motion,
@@ -1104,6 +1123,11 @@ pub struct TimelineState {
 }
 
 impl TimelineState {
+    /// Clips glide to where an agent just put them
+    pub fn agent_moves(&mut self) {
+        self.motion.agent = true;
+    }
+
     /// Scale being zoomed to right now (target of a running movement)
     fn target_pps(&self) -> f32 {
         self.view_glide.map_or(self.pps, |g| g.pps.1)
@@ -1170,6 +1194,7 @@ impl Default for TimelineState {
             track_drag: None,
             cache: ViewCache::default(),
             view_glide: None,
+            user_scroll: f64::MIN,
             view_w: 1000.0,
             motion: Motion::default(),
             reveal: None,
@@ -1660,6 +1685,9 @@ impl App {
                     i.pointer.hover_pos(),
                 )
             });
+            if dx != 0.0 || dy != 0.0 {
+                self.timeline.user_scroll = now_s;
+            }
             // scroll left at most to 0:00 – or to the margin left by „Fit timeline“
             let floor = self.timeline.scroll.min(0.0);
             if ctrl && dy != 0.0 {
@@ -1733,6 +1761,26 @@ impl App {
                     let thumb = Rect::from_min_size(pos2(bar.left() + left, bar.center().y - 2.0), vec2(w, 4.0));
                     let a = if r.hovered() || r.dragged() { 100 } else { 60 };
                     ui.painter().rect_filled(thumb, 2.0, theme::overlay(a));
+                }
+            }
+        }
+        // the view goes where an agent works, unless the user is doing something here right now
+        if let Some((a, b, clip)) = self.agent.view.take() {
+            let busy = self.playing || ui.input(|i| i.pointer.any_down()) || self.agent.quiet() || self.agent.hands_on(now_s) || now_s - self.timeline.user_scroll < 2.0;
+            if !busy {
+                let visible = ((lanes.right() - x0) / pps) as f64;
+                if let Some(to) = scroll_for(a, b, self.timeline.scroll, visible, total_t) {
+                    self.timeline.scroll_to(to, now_s);
+                }
+                if let Some(t) = clip.and_then(|c| self.project.find_clip(c)).map(|(t, _)| t.id) {
+                    self.timeline.reveal_track(t);
+                }
+                let (from, at) = (Time::from_secs_f64(a.max(0.0)), self.playhead);
+                let whole = a <= 0.0 && b >= total_t * 0.95;
+                if self.settings.mcp_follow && !whole && (at < from || at >= Time::from_secs_f64(b.max(a + 0.001))) {
+                    self.playhead = from.snap_to_frame(self.project.settings.fps);
+                    // the view is on its way there already
+                    self.timeline.last_playhead = Some(self.playhead);
                 }
             }
         }
@@ -2974,6 +3022,7 @@ impl App {
                 self.draw_clip(pc, &c, tr, cr, lanes_clip, rect.right(), x0, is_ghost, missing, rooms.0, labels, w);
                 self.proxy_line(ctx, pc, &c, cr);
                 self.compound_line(pc, &c, cr);
+                self.agent_glow(pc, cr, c.id, now_s);
                 if missing && hovered_clip == Some(c.id) {
                     egui::show_tooltip_at_pointer(ui.ctx(), ui.layer_id(), egui::Id::new(("missing", c.id)), |ui| {
                         ui.label(crate::tr("File missing"));
@@ -3115,7 +3164,7 @@ impl App {
         // remove finished movements; keep drawing while something runs
         let m = &mut self.timeline.motion;
         m.glides = glides;
-        m.glides.retain(|_, g| ((now_s - g.t0) as f32) < secs);
+        m.glides.retain(|_, g| ((now_s - g.t0) as f32) < secs * g.slow);
         m.born = born;
         m.born.retain(|_, t| ((now_s - *t) as f32) < fast);
         m.gone = gone;
@@ -3520,6 +3569,8 @@ impl App {
                 Stroke::new(1.0_f32, theme::SNAP),
             );
         }
+
+        self.agent_playhead(&painter, Rect::from_min_max(pos2(x0, ruler.bottom()), rect.max), tx, now_s);
 
         // ---------- Playhead ----------
         let px = tx(self.playhead.as_secs_f64());
@@ -4436,7 +4487,7 @@ mod tests {
     #[test]
     fn gliding_clip_moves_from_old_to_new_place() {
         let tr = TrackId::new();
-        let g = ClipGlide { s0: 10.0, e0: 14.0, dy0: -40.0, t0: 5.0 };
+        let g = ClipGlide { s0: 10.0, e0: 14.0, dy0: -40.0, t0: 5.0, slow: 1.0 };
         let to = place(20.0, 24.0, tr);
         let secs = theme::MOTION;
         assert_eq!(g.at(to, 0.0, secs), (10.0, 14.0, -40.0), "start: old place");
@@ -4686,6 +4737,16 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_view_goes_to_a_place_only_if_it_is_out_of_view() {
+        assert_eq!(scroll_for(12.0, 14.0, 10.0, 20.0, 100.0), None);
+        assert_eq!(scroll_for(50.0, 52.0, 10.0, 20.0, 100.0), Some(41.0), "in the middle");
+        assert_eq!(scroll_for(2.0, 3.0, 10.0, 20.0, 100.0), Some(0.0), "never before 0");
+        assert_eq!(scroll_for(40.0, 90.0, 0.0, 20.0, 100.0), Some(38.0), "long: its beginning");
+        assert_eq!(scroll_for(12.0, 90.0, 10.0, 20.0, 100.0), None, "its beginning is in view");
+        assert_eq!(scroll_for(0.0, 100.0, 50.0, 20.0, 100.0), None, "the whole project is no place");
     }
 
     #[test]

@@ -356,6 +356,7 @@ pub struct App {
     pub last_saved: Option<Instant>,
     pub font_scope_project: bool,
     pub mcp: Option<McpRunning>,
+    pub agent: crate::agent_live::AgentLive,
     pub player_max: bool,
     pub ui_scale: f32,
     pub export: ExportDialog,
@@ -659,6 +660,7 @@ impl App {
             last_saved: None,
             font_scope_project: false,
             mcp: None,
+            agent: Default::default(),
             player_max: false,
             export: ExportDialog::default(),
             gizmo: Default::default(),
@@ -783,9 +785,12 @@ impl App {
         self.push_toast(crate::tr(msg), true);
     }
     fn push_toast(&mut self, msg: String, err: bool) {
-        // the same message while it is still shown: no second one (a repeating error stacked hundreds)
-        if !self.toasts.iter().any(|t| t.0 == msg && t.2 == err) {
-            self.toasts.push((msg, Instant::now(), err));
+        // the same message while it is still shown: no second one (a repeating error stacked hundreds),
+        // but it stays its full time again, without sliding in anew
+        let settled = Instant::now().checked_sub(std::time::Duration::from_millis(400));
+        match self.toasts.iter_mut().find(|t| t.0 == msg && t.2 == err) {
+            Some(t) => t.1 = t.1.max(settled.unwrap_or(t.1)),
+            None => self.toasts.push((msg, Instant::now(), err)),
         }
     }
 
@@ -850,7 +855,7 @@ impl App {
     pub fn undo(&mut self) {
         self.picker_rev = None;
         self.live = None;
-        let r = self.doc.lock().unwrap_or_else(|e| e.into_inner()).undo();
+        let r = self.undo_step();
         match r {
             Ok(l) => self.toast(format!("{}: {}", self.t("undo"), crate::tr(l))),
             Err(e) => self.toast_err(e.to_string()),
@@ -877,7 +882,7 @@ impl App {
         self.commit_live();
         self.live = None;
         self.picker_rev = None;
-        let n = self.doc.lock().unwrap_or_else(|e| e.into_inner()).step(steps);
+        let n = self.jump_steps(steps);
         if n > 0 {
             let what = if steps < 0 { self.t("undo") } else { self.t("redo") };
             self.toast(format!("{what}: {n} {}", crate::tr(if n == 1 { "step" } else { "steps" })));
@@ -894,7 +899,7 @@ impl App {
     pub fn redo(&mut self) {
         self.picker_rev = None;
         self.live = None;
-        let r = self.doc.lock().unwrap_or_else(|e| e.into_inner()).redo();
+        let r = self.redo_step();
         match r {
             Ok(l) => self.toast(format!("{}: {}", self.t("redo"), crate::tr(l))),
             Err(e) => self.toast_err(e.to_string()),
@@ -906,7 +911,13 @@ impl App {
         let doc = self.doc.lock().unwrap_or_else(|e| e.into_inner());
         if doc.revision() != self.revision {
             self.revision = doc.revision();
-            self.project = doc.project().clone();
+            let new = doc.project().clone();
+            self.agent.note_steps(&doc);
+            if doc.undo_entries().last().is_some_and(|e| matches!(e.source, OpSource::Mcp(_))) && !self.agent.by_user(self.revision) {
+                self.timeline.agent_moves();
+                self.agent.project_changed(&self.project, &new, self.ui_ctx.input(|i| i.time));
+            }
+            self.project = new;
             self.project_epoch += 1;
             drop(doc);
             if let Some(s) = self.selected {
@@ -1297,30 +1308,7 @@ impl App {
 
     /// Font file for the export: library, then system fonts.
     pub fn font_files(&self) -> HashMap<String, (PathBuf, u32)> {
-        let lib = self.fonts.lock().unwrap();
-        let mut m: HashMap<String, (PathBuf, u32)> = lib
-            .families()
-            .keys()
-            .filter_map(|k| {
-                lib.regular_face(k)
-                    .map(|f| (k.clone(), (f.path.clone(), f.info.index)))
-            })
-            .collect();
-        for (fam, file) in [
-            ("Georgia", "georgia.ttf"),
-            ("Impact", "impact.ttf"),
-            ("Arial", "arial.ttf"),
-            ("Segoe UI", "segoeui.ttf"),
-            ("Consolas", "consola.ttf"),
-            ("Comic Sans MS", "comic.ttf"),
-            ("Times New Roman", "times.ttf"),
-        ] {
-            let p = PathBuf::from("C:/Windows/Fonts").join(file);
-            if p.is_file() {
-                m.entry(fam.to_string()).or_insert((p, 0));
-            }
-        }
-        m
+        self.fonts.lock().unwrap().files()
     }
 
     pub fn import_fonts(&mut self, ctx: &egui::Context, files: Vec<PathBuf>) {
@@ -3784,6 +3772,7 @@ impl eframe::App for App {
             self.preload_fx_thumbs();
         }
         self.sync_project();
+        self.agent_tick(ctx);
         if self.presence.tick(&self.project, ctx) {
             self.request_media_previews();
         }
@@ -4935,6 +4924,153 @@ fn export_reframe_snapshot_is_dropped_with_the_project() {
     app.export.framed = Some(((0, (1080, 1920), 0, 0), std::sync::Arc::new(Project::new("Alt"))));
     app.reset_editor();
     assert!(app.export.framed.is_none());
+}
+
+/// A minimized window has no size at all: the editor draws on, and the areas are back afterwards.
+#[test]
+fn editor_survives_a_minimized_window() {
+    let ctx = egui::Context::default();
+    let mut app = crate::saving::tests::test_app_with(ctx.clone());
+    app.set_doc(Project::new("Small"));
+    app.screen = Screen::Editor;
+    let mut areas = |w: f32, h: f32| {
+        // panels settle over a few frames
+        for _ in 0..3 {
+            let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(w, h))), ..Default::default() };
+            let _ = ctx.run(raw, |ctx| eframe::App::update(&mut *app, ctx, &mut eframe::Frame::_new_kittest()));
+        }
+        ["assets", "inspector", "player"].map(|a| app.tour_rects[a].width().round())
+    };
+    let before = areas(1500.0, 900.0);
+    areas(0.0, 0.0);
+    areas(160.0, 28.0);
+    assert_eq!(areas(1500.0, 900.0), before);
+}
+
+/// View and playhead go where the agent works, but stay with a user who edits alongside or sent it
+/// to the background; Ctrl+Z then takes back the user's own step.
+#[test]
+fn an_agent_in_the_background_leaves_the_view_alone() {
+    let ctx = egui::Context::default();
+    let mut app = crate::saving::tests::test_app_with(ctx.clone());
+    let mut p = Project::new("Two");
+    let mut t = Track::new(TrackKind::Text);
+    t.clips = (0..60).map(|i| Clip::new(ClipContent::Text(TextStyle::default()), Time::from_secs_f64(i as f64 * 10.0), Time::from_secs_f64(9.0))).collect();
+    let ids: Vec<String> = t.clips.iter().map(|c| c.id.to_string()).collect();
+    p.timeline.tracks.push(t);
+    app.set_doc(p);
+    app.screen = Screen::Editor;
+    let srv = cl_mcp::McpServer::new(app.doc.clone(), None);
+    app.agent.follow(srv.activity.clone());
+    let mut clock = 0.0;
+    // the agent changes clip `i`; where is the playhead a while later?
+    let mut touch = |app: &mut App, tool: &str, args: serde_json::Value| {
+        let r = srv.handle(serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":tool,"arguments":args}})).unwrap();
+        assert_eq!(r["result"]["isError"], false, "{r}");
+        for _ in 0..12 {
+            clock += 0.25;
+            let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1500.0, 900.0))), time: Some(clock), ..Default::default() };
+            let _ = ctx.run(raw, |ctx| eframe::App::update(&mut *app, ctx, &mut eframe::Frame::_new_kittest()));
+        }
+        app.playhead.as_secs_f64()
+    };
+    let fade = |i: usize| serde_json::json!({"clip_id": ids[i], "opacity": 0.5});
+    assert_eq!(touch(&mut app, "set_clip", fade(20)), 200.0);
+    touch(&mut app, "work_in_background", serde_json::json!({}));
+    assert_eq!(touch(&mut app, "set_clip", fade(40)), 200.0);
+    touch(&mut app, "work_in_background", serde_json::json!({"on": false}));
+    assert_eq!(touch(&mut app, "set_clip", fade(30)), 300.0);
+    // the user edits too, the agent goes on
+    let own = app.project.timeline.tracks[0].clips[5].id;
+    app.doc.lock().unwrap().apply(EditOp::RemoveClip { clip: own }, OpSource::Ui).unwrap();
+    assert_eq!(touch(&mut app, "set_clip", fade(50)), 300.0);
+    assert!(app.agent.quiet());
+    app.undo();
+    app.sync_project();
+    assert!(app.project.find_clip(own).is_some());
+    assert_eq!(app.project.timeline.tracks[0].clips[50].opacity, 0.5);
+    // none of their own left: the agent's steps stay
+    app.undo();
+    app.sync_project();
+    assert_eq!(app.project.timeline.tracks[0].clips[50].opacity, 0.5);
+    // the agent goes on, and the user's undone step still comes back
+    touch(&mut app, "set_clip", fade(10));
+    app.redo();
+    app.sync_project();
+    assert!(app.project.find_clip(own).is_none());
+    assert_eq!(app.project.timeline.tracks[0].clips[9].opacity, 0.5);
+    // going through the history by hand is no work of the agent's: nothing to jump to
+    app.history_step(-1);
+    app.playhead = Time::ZERO;
+    app.redo();
+    app.sync_project();
+    assert!(app.agent.view.is_none());
+}
+
+/// Window finding: an error repeated shortly before it faded was gone almost at once.
+#[test]
+fn a_repeated_message_stays_its_full_time() {
+    let mut app = crate::saving::tests::test_app();
+    app.toasts.clear();
+    app.toast_err("Nothing to undo");
+    app.toasts[0].1 -= std::time::Duration::from_secs(9);
+    app.toast_err("Nothing to undo");
+    assert_eq!(app.toasts.len(), 1);
+    assert!(app.toasts[0].1.elapsed().as_secs_f32() < 1.0);
+}
+
+/// Window finding: the note about the agent and the progress of the proxies lay on "Saved" and on
+/// the project name.
+#[test]
+fn the_title_bar_has_room_for_everything_it_shows() {
+    let ctx = egui::Context::default();
+    let mut app = crate::saving::tests::test_app_with(ctx.clone());
+    app.set_doc(Project::new("A project with a rather long name"));
+    app.screen = Screen::Editor;
+    let srv = cl_mcp::McpServer::new(app.doc.clone(), None);
+    app.agent.follow(srv.activity.clone());
+    app.tasks.spawn(&ctx, "proxy", "Proxies 1 / 5", |_, cancel| {
+        while !cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        crate::tasks::TaskDone::Failed(String::new())
+    });
+    let mut clock = 0.0;
+    for w in [800.0, 960.0, 1100.0, 1280.0, 1500.0, 1900.0] {
+        srv.handle(serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_timeline"}}));
+        for _ in 0..4 {
+            clock += 0.1;
+            app.tour_rects.remove("title-name");
+            let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(w, 900.0))), time: Some(clock), ..Default::default() };
+            let _ = ctx.run(raw, |ctx| eframe::App::update(&mut *app, ctx, &mut eframe::Frame::_new_kittest()));
+        }
+        assert!(app.agent.entry().is_some());
+        let (free, tasks) = (app.tour_rects["title-free"], app.tour_rects["title-tasks"]);
+        assert!(free.width() >= 0.0 && tasks.left() >= free.right(), "{w}: {free:?} {tasks:?}");
+        if let Some(n) = app.tour_rects.get("title-name") {
+            assert!(free.contains_rect(*n), "{w}: {free:?} {n:?}");
+        }
+        assert!(w < 1900.0 || app.tour_rects.contains_key("title-name"));
+    }
+    // only a status: pause and cancel wait in the list a click opens
+    let at = app.tour_rects["title-tasks"].center();
+    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    assert!(!ctx.memory(|m| m.any_popup_open()));
+    for events in [vec![egui::Event::PointerMoved(at)], vec![button(true)], vec![button(false)], vec![]] {
+        clock += 0.05;
+        let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1900.0, 900.0))), time: Some(clock), events, ..Default::default() };
+        let _ = ctx.run(raw, |ctx| eframe::App::update(&mut *app, ctx, &mut eframe::Frame::_new_kittest()));
+    }
+    assert!(ctx.memory(|m| m.any_popup_open()));
+    app.tasks.list.iter().for_each(|t| t.cancel());
+    // the work ends: the list goes with it and does not come back by itself
+    app.tasks.list.clear();
+    for _ in 0..12 {
+        clock += 0.25;
+        let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1900.0, 900.0))), time: Some(clock), ..Default::default() };
+        let _ = ctx.run(raw, |ctx| eframe::App::update(&mut *app, ctx, &mut eframe::Frame::_new_kittest()));
+    }
+    assert!(!ctx.memory(|m| m.any_popup_open()));
 }
 
 /// Window finding: the release of the held play key got lost once and playback stayed fast. Releases

@@ -29,10 +29,20 @@ pub struct Document {
     project: Project,
     undo: Vec<HistoryEntry>,
     redo: Vec<HistoryEntry>,
+    /// Undone steps of the one who has not edited since, while the other one did
+    aside: Vec<Undone>,
     revision: u64,
     /// Revision right after the last undo, redo or rollback (see [`Self::squash_since`])
     jumped: u64,
     pub max_history: usize,
+}
+
+/// An undone step that can still be made again after others edited
+#[derive(Debug, Clone)]
+struct Undone {
+    /// `snapshot`: the project with the step
+    step: HistoryEntry,
+    without: Project,
 }
 
 impl Document {
@@ -41,6 +51,7 @@ impl Document {
             project,
             undo: Vec::new(),
             redo: Vec::new(),
+            aside: Vec::new(),
             revision: 0,
             jumped: 0,
             max_history: 100,
@@ -76,6 +87,17 @@ impl Document {
             // Nothing changed (e.g. a field writes the same value again): no history step
             Ok(out) if self.project == before => Ok(out),
             Ok(out) => {
+                self.aside.retain(|u| u.step.source != source);
+                let mut without = before.clone();
+                let mut kept = Vec::new();
+                for step in self.redo.drain(..).rev() {
+                    let with = step.snapshot.clone();
+                    if step.source != source {
+                        kept.push(Undone { step, without });
+                    }
+                    without = with;
+                }
+                self.aside.extend(kept.into_iter().rev());
                 self.undo.push(HistoryEntry {
                     label,
                     source,
@@ -89,7 +111,6 @@ impl Document {
                 if self.undo.len() > cap {
                     self.undo.drain(..self.undo.len() - cap);
                 }
-                self.redo.clear();
                 self.revision += 1;
                 Ok(out)
             }
@@ -141,6 +162,74 @@ impl Document {
         self.revision += 1;
         self.jumped = self.revision;
         Ok(label)
+    }
+
+    /// Undo the newest step whose source fits `own` and keep the later steps of others. Fails
+    /// if one of those touched the same. Steps of which nothing is left (a clip moved, then
+    /// deleted by another) are dropped on the way.
+    pub fn undo_own(&mut self, own: impl Fn(&OpSource) -> bool) -> Result<String> {
+        loop {
+            let before = self.project.clone();
+            let r = self.undo_newest(&own)?;
+            if self.project != before {
+                return Ok(r);
+            }
+            self.redo.pop();
+        }
+    }
+
+    fn undo_newest(&mut self, own: impl Fn(&OpSource) -> bool) -> Result<String> {
+        let k = self.undo.iter().rposition(|e| own(&e.source)).ok_or(CoreError::NothingToUndo)?;
+        if k + 1 == self.undo.len() {
+            return self.undo();
+        }
+        let (before, after) = (&self.undo[k].snapshot, &self.undo[k + 1].snapshot);
+        let less = |p: &Project| crate::unpick::without(before, after, p).ok_or(CoreError::ChangedSince);
+        let project = less(&self.project)?;
+        // the later steps must not bring it back when they are undone themselves
+        let later = self.undo[k + 2..].iter().map(|e| less(&e.snapshot)).collect::<Result<Vec<_>>>()?;
+        let entry = self.undo.remove(k);
+        self.undo[k].snapshot = entry.snapshot;
+        for (e, s) in self.undo[k + 1..].iter_mut().zip(later) {
+            e.snapshot = s;
+        }
+        let current = std::mem::replace(&mut self.project, project);
+        self.redo.push(HistoryEntry { label: entry.label.clone(), source: entry.source, at: entry.at, snapshot: current });
+        self.revision += 1;
+        self.jumped = self.revision;
+        Ok(entry.label)
+    }
+
+    /// Redo the step whose source fits `own` that was undone last, also when others have edited
+    /// or undone since.
+    pub fn redo_own(&mut self, own: impl Fn(&OpSource) -> bool) -> Result<String> {
+        if self.redo.last().is_some_and(|e| own(&e.source)) {
+            return self.redo();
+        }
+        let k = self.redo.iter().rposition(|e| own(&e.source));
+        let i = self.aside.iter().rposition(|u| own(&u.step.source));
+        let (with, without, from) = match (k, i) {
+            (Some(k), _) => (&self.redo[k].snapshot, &self.redo[k + 1].snapshot, k + 1),
+            (_, Some(i)) => (&self.aside[i].step.snapshot, &self.aside[i].without, 0),
+            _ => return Err(CoreError::NothingToRedo),
+        };
+        // making a step is taking out its undoing
+        let more = |p: &Project| crate::unpick::without(with, without, p).ok_or(CoreError::ChangedSince);
+        let project = more(&self.project)?;
+        let later = self.redo[from..].iter().map(|e| more(&e.snapshot)).collect::<Result<Vec<_>>>()?;
+        for (e, s) in self.redo[from..].iter_mut().zip(later) {
+            e.snapshot = s;
+        }
+        let step = match (k, i) {
+            (Some(k), _) => self.redo.remove(k),
+            (_, Some(i)) => self.aside.remove(i).step,
+            _ => return Err(CoreError::NothingToRedo),
+        };
+        let snapshot = std::mem::replace(&mut self.project, project);
+        self.undo.push(HistoryEntry { snapshot, ..step.clone() });
+        self.revision += 1;
+        self.jumped = self.revision;
+        Ok(step.label)
     }
 
     pub fn redo(&mut self) -> Result<String> {
@@ -209,6 +298,18 @@ impl Document {
                     self.revision += 1;
                     self.jumped = self.revision;
                 }
+            }
+        }
+        r
+    }
+
+    /// [`Self::transaction`] whose history step is called `label` (otherwise the last op names it).
+    pub fn transaction_as<T>(&mut self, label: &str, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let rev = self.revision;
+        let r = self.transaction(f);
+        if r.is_ok() && self.revision > rev && self.jumped <= rev {
+            if let Some(e) = self.undo.last_mut() {
+                e.label = label.to_string();
             }
         }
         r
@@ -1165,5 +1266,190 @@ mod tests {
             d.undo().unwrap();
             assert_eq!(*d.project(), before, "one undo step takes the whole batch back");
         }
+    }
+
+    fn agent() -> OpSource {
+        OpSource::Mcp("a".into())
+    }
+
+    /// Clips a, b, c, d of 10 s in turn on the main track
+    fn four() -> (Document, Vec<ClipId>) {
+        let mut d = Document::new(Project::new("Two"));
+        let m = media(60.0);
+        d.apply(EditOp::ImportMedia { media: m.clone() }, OpSource::Ui).unwrap();
+        let ids = (0..4)
+            .map(|i| match d.apply(EditOp::AddClip { track: None, clip: video_clip(&m, i as f64 * 10.0, 10.0) }, OpSource::Ui).unwrap() {
+                OpOutput::Clip(c) => c,
+                _ => panic!(),
+            })
+            .collect();
+        (d, ids)
+    }
+
+    /// The user edits while an agent cuts: Ctrl+Z takes back the user's step, the cut stays.
+    #[test]
+    fn each_takes_back_their_own_steps() {
+        let s = Time::from_secs_f64;
+        let ui = |x: &OpSource| *x == OpSource::Ui;
+        let (mut d, i) = four();
+        let start = d.project().clone();
+        // user: quieter d, deletes b; agent in between: cuts 2 s out of a and splits d
+        d.apply(EditOp::SetVolume { clip: i[3], volume_db: -6.0 }, OpSource::Ui).unwrap();
+        d.apply(EditOp::RippleRange { track: d.project().timeline.tracks[0].id, from: s(3.0), to: s(5.0), all_tracks: true }, agent()).unwrap();
+        d.apply(EditOp::RemoveClip { clip: i[1] }, OpSource::Ui).unwrap();
+        d.apply(EditOp::SplitClip { clip: i[3], at: s(22.0) }, agent()).unwrap();
+        let all = d.project().clone();
+        assert_eq!(d.undo_own(ui).unwrap(), EditOp::RemoveClip { clip: i[1] }.label());
+        let b = d.project().find_clip(i[1]).unwrap().1.clone();
+        assert_eq!((b.start, b.duration), (s(8.0), s(10.0)));
+        assert_eq!(d.project().duration(), s(38.0));
+        // both pieces of d get their volume back
+        d.undo_own(ui).unwrap();
+        assert!(d.project().timeline.tracks[0].clips.iter().all(|c| c.volume_db == 0.0));
+        assert_eq!(d.project().timeline.tracks[0].clips.len(), 6);
+        // forward again, then the agent's steps alone lead back to the start
+        assert!(d.redo().is_ok() && d.redo().is_ok());
+        assert_eq!(*d.project(), all);
+        assert_eq!(d.step(-2), 2);
+        while d.undo_own(|x| *x == agent()).is_ok() {}
+        assert_eq!(d.project().timeline, start.timeline);
+        assert_eq!(d.undo_entries().len(), 5);
+    }
+
+    #[test]
+    fn a_step_changed_again_is_not_taken_out() {
+        let s = Time::from_secs_f64;
+        let ui = |x: &OpSource| *x == OpSource::Ui;
+        let (mut d, i) = four();
+        d.apply(EditOp::SetVolume { clip: i[0], volume_db: -6.0 }, OpSource::Ui).unwrap();
+        d.apply(EditOp::SetVolume { clip: i[0], volume_db: -9.0 }, agent()).unwrap();
+        d.apply(EditOp::SplitClip { clip: i[2], at: s(24.0) }, OpSource::Ui).unwrap();
+        d.apply(EditOp::RemoveClip { clip: i[2] }, agent()).unwrap();
+        let (p, n) = (d.project().clone(), d.undo_entries().len());
+        // half of the clip is gone: joining it again would lose the other half
+        assert!(matches!(d.undo_own(ui), Err(CoreError::ChangedSince)));
+        assert_eq!((d.project(), d.undo_entries().len()), (&p, n));
+        d.step(-2);
+        assert!(matches!(d.undo_own(ui), Err(CoreError::ChangedSince)), "the agent set the same volume");
+    }
+
+    /// Steps of two that do not touch each other: taking out one side's leaves what the other alone makes.
+    #[test]
+    fn taking_out_steps_equals_never_having_made_them() {
+        let mut seed = 7u64;
+        let mut rnd = |n: u64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        let (mut done, mut refused) = (0, 0);
+        for _ in 0..300 {
+            let (mut d, i) = four();
+            let mut alone = d.clone();
+            let base = d.undo_entries().len();
+            for _ in 0..6 {
+                let user = rnd(2) == 0;
+                // each has two clips of their own
+                let c = i[if user { rnd(2) } else { 2 + rnd(2) } as usize];
+                let op = match rnd(5) {
+                    0 => EditOp::SetVolume { clip: c, volume_db: -(rnd(20) as f32) - 1.0 },
+                    1 => EditOp::SetOpacity { clip: c, opacity: rnd(9) as f32 / 10.0 },
+                    2 => EditOp::RemoveClip { clip: c },
+                    3 => EditOp::SetSpeed { clip: c, speed: 1.0 + rnd(4) as f32 / 4.0 },
+                    _ => EditOp::SetFades { clip: c, fade_in: Time(rnd(900_000) as i64), fade_out: Time::ZERO },
+                };
+                let r = d.apply(op.clone(), if user { OpSource::Ui } else { agent() });
+                if !user && r.is_ok() {
+                    alone.apply(op, agent()).unwrap();
+                }
+            }
+            let mut ok = true;
+            while ok && d.undo_entries()[base..].iter().any(|e| e.source == OpSource::Ui) {
+                ok = d.undo_own(|x| *x == OpSource::Ui).is_ok();
+            }
+            if ok {
+                assert!(d.project().timeline == alone.project().timeline);
+                done += 1;
+            } else {
+                refused += 1;
+            }
+        }
+        assert_eq!((done, refused), (300, 0));
+    }
+
+    /// Findings from two editing at once in the window
+    #[test]
+    fn both_at_the_same_clip() {
+        let s = Time::from_secs_f64;
+        let ui = |x: &OpSource| *x == OpSource::Ui;
+        let text = |at: f64| Clip::new(ClipContent::Text(TextStyle::default()), s(at), s(2.0));
+        let add = |d: &mut Document, at| match d.apply(EditOp::AddClip { track: None, clip: text(at) }, OpSource::Ui).unwrap() {
+            OpOutput::Clip(c) => c,
+            _ => panic!(),
+        };
+        let mv = |c, at| EditOp::MoveClip { clip: c, track: None, start: s(at) };
+        let start = |d: &Document, c| d.project().find_clip(c).map(|x| x.1.start.as_secs_f64());
+        let mut d = Document::new(Project::new("Two"));
+        let (a, b) = (add(&mut d, 2.0), add(&mut d, 40.0));
+        let fresh = d.clone();
+        // both moved it
+        d.apply(mv(a, 8.0), OpSource::Ui).unwrap();
+        d.apply(mv(a, 20.0), agent()).unwrap();
+        assert!(matches!(d.undo_own(ui), Err(CoreError::ChangedSince)));
+        assert_eq!(start(&d, a), Some(20.0));
+        // on the main track it is the order that counts
+        let (mut m, i) = four();
+        m.apply(mv(i[0], 25.0), OpSource::Ui).unwrap();
+        m.apply(mv(i[0], 100.0), agent()).unwrap();
+        assert!(matches!(m.undo_own(ui), Err(CoreError::ChangedSince)));
+        let (mut m, i) = four();
+        m.apply(mv(i[0], 100.0), OpSource::Ui).unwrap();
+        m.apply(EditOp::RemoveClip { clip: i[1] }, agent()).unwrap();
+        m.undo_own(ui).unwrap();
+        assert_eq!(m.project().timeline.tracks[0].clips.iter().map(|c| c.id).collect::<Vec<_>>(), [i[0], i[2], i[3]]);
+        // one cut it, the other deleted a half
+        let mut d = fresh.clone();
+        d.apply(EditOp::SplitClip { clip: a, at: s(3.0) }, OpSource::Ui).unwrap();
+        let half = d.project().timeline.tracks[0].clips[1].id;
+        d.apply(EditOp::RemoveClip { clip: half }, agent()).unwrap();
+        assert!(matches!(d.undo_own(ui), Err(CoreError::ChangedSince)));
+        // moved, then deleted by the other: nothing left of it, the step before is next
+        let mut d = fresh.clone();
+        d.apply(EditOp::SetOpacity { clip: b, opacity: 0.5 }, OpSource::Ui).unwrap();
+        d.apply(mv(a, 8.0), OpSource::Ui).unwrap();
+        d.apply(EditOp::RemoveClip { clip: a }, agent()).unwrap();
+        d.undo_own(ui).unwrap();
+        assert_eq!(d.project().find_clip(b).unwrap().1.opacity, 1.0);
+        // the deleted clip comes back where it was before
+        d.undo().unwrap();
+        assert_eq!(start(&d, a), Some(2.0));
+    }
+
+    /// An undone step can be made again although the other one edited since.
+    #[test]
+    fn own_redo_survives_the_others_steps() {
+        let s = Time::from_secs_f64;
+        let ui = |x: &OpSource| *x == OpSource::Ui;
+        let (mut d, i) = four();
+        d.apply(EditOp::SetVolume { clip: i[0], volume_db: -6.0 }, OpSource::Ui).unwrap();
+        d.apply(EditOp::RemoveClip { clip: i[1] }, OpSource::Ui).unwrap();
+        d.undo_own(ui).unwrap();
+        d.undo_own(ui).unwrap();
+        d.apply(EditOp::SetOpacity { clip: i[2], opacity: 0.5 }, agent()).unwrap();
+        d.apply(EditOp::SplitClip { clip: i[3], at: s(35.0) }, agent()).unwrap();
+        d.undo_own(|x| *x == agent()).unwrap();
+        d.redo_own(ui).unwrap();
+        assert_eq!(d.project().find_clip(i[0]).unwrap().1.volume_db, -6.0);
+        d.redo_own(ui).unwrap();
+        assert!(d.project().find_clip(i[1]).is_none());
+        assert_eq!(d.project().find_clip(i[2]).unwrap().1.opacity, 0.5);
+        assert!(d.redo_own(ui).is_err());
+        // the agent's own undone step is still there for it
+        d.redo_own(|x| *x == agent()).unwrap();
+        assert_eq!(d.project().timeline.tracks[0].clips.len(), 4);
+        assert_eq!(d.project().duration(), s(30.0));
+        // a new step of one's own ends it, as ever
+        d.undo_own(ui).unwrap();
+        d.apply(EditOp::SetOpacity { clip: i[0], opacity: 0.5 }, OpSource::Ui).unwrap();
+        assert!(d.redo_own(ui).is_err());
     }
 }

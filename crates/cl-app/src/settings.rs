@@ -59,6 +59,13 @@ pub struct AppSettings {
     pub mcp_enabled: bool,
     pub mcp_port: u16,
     pub mcp_read_only: bool,
+    /// Access token of the MCP server; stays the same over restarts, otherwise every client would have
+    /// to be set up again each time. Empty = not made yet
+    pub mcp_token: String,
+    /// MCP clients may get pictures and transcript (they usually pass them on to an online service)
+    pub mcp_share: bool,
+    /// The user's playhead goes where an agent works, so the player shows it
+    pub mcp_follow: bool,
     /// Recently opened projects (also outside the project folder)
     pub recent: Vec<PathBuf>,
     /// Check GitHub for updates at startup
@@ -162,6 +169,9 @@ impl Default for AppSettings {
             mcp_enabled: false,
             mcp_port: 7316,
             mcp_read_only: false,
+            mcp_token: String::new(),
+            mcp_share: false,
+            mcp_follow: true,
             recent: Vec::new(),
             auto_update: true,
             update_popup: true,
@@ -233,6 +243,15 @@ fn merge_settings(mut mine: serde_json::Map<String, serde_json::Value>, base: Op
 impl AppSettings {
     fn path() -> PathBuf {
         paths::data_dir().join("settings.json")
+    }
+    /// May MCP clients get pictures and transcript? For the server without a window: only reads the
+    /// file, no migration and nothing quarantined
+    pub fn shares_with_agents() -> bool {
+        std::fs::read_to_string(Self::path())
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .and_then(|v| v["mcp_share"].as_bool())
+            .unwrap_or(false)
     }
     pub fn load() -> Self {
         let mut s: AppSettings = paths::read_json_or_quarantine(&Self::path());
@@ -377,6 +396,8 @@ pub struct McpRunning {
     pub read_only: bool,
     /// `true` while no project is open: the server refuses write tools then
     pub closed: Arc<AtomicBool>,
+    /// `AppSettings::mcp_share`, changes take effect at once
+    pub share: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -439,9 +460,19 @@ const SECTIONS: [(Section, &str, &str); 15] = [
 impl App {
     pub fn start_mcp(&mut self) {
         self.mcp = None;
-        let token = cl_mcp::new_token();
+        if self.settings.mcp_token.is_empty() {
+            self.settings.mcp_token = cl_mcp::new_token();
+        }
+        let token = self.settings.mcp_token.clone();
         let mut srv = cl_mcp::McpServer::new(self.doc.clone(), Some(self.fonts.clone()));
         srv.read_only = self.settings.mcp_read_only;
+        srv.models = Some(paths::models_dir());
+        srv.generated = Some(paths::generated_dir());
+        let share = srv.share.clone();
+        share.store(self.settings.mcp_share, Ordering::Relaxed);
+        let ctx = self.ui_ctx.clone();
+        srv.activity.on_change(move || ctx.request_repaint());
+        self.agent.follow(srv.activity.clone());
         let closed = srv.closed.clone();
         closed.store(self.screen != crate::app::Screen::Editor, Ordering::Relaxed);
         let stop = Arc::new(AtomicBool::new(false));
@@ -458,6 +489,7 @@ impl App {
                     token,
                     read_only: self.settings.mcp_read_only,
                     closed,
+                    share,
                     stop,
                     thread: Some(thread),
                 });
@@ -1101,6 +1133,22 @@ impl App {
                         &mut self.settings.mcp_read_only,
                     );
                 });
+                if widgets::toggle_row(ui, "Pictures and transcript for agents", &mut self.settings.mcp_share) {
+                    if let Some(m) = &self.mcp {
+                        m.share.store(self.settings.mcp_share, Ordering::Relaxed);
+                    }
+                }
+                ui.label(
+                    RichText::new(crate::tr("Lets the connected program see frames and read what is said. It usually sends them to its AI service on the internet. Without this it works with pauses, scenes, beats and loudness."))
+                        .small()
+                        .color(theme::TEXT_DIM()),
+                );
+                widgets::toggle_row(ui, "Playhead follows the agent", &mut self.settings.mcp_follow);
+                ui.label(
+                    RichText::new(crate::tr("The player shows each change right away, but your own position is lost. The timeline follows either way."))
+                        .small()
+                        .color(theme::TEXT_DIM()),
+                );
                 if let Some((port, token, ro)) = running {
                     theme::section(ui, "Connection");
                     theme::row(ui, "Status", |ui| {
@@ -1127,6 +1175,7 @@ impl App {
                         )
                         .clicked()
                         {
+                            self.settings.mcp_token.clear();
                             self.start_mcp();
                         }
                     });
@@ -1313,7 +1362,7 @@ mod tests {
             let doc = Arc::new(std::sync::Mutex::new(cl_core::Document::new(cl_core::Project::new("t"))));
             let stop = Arc::new(AtomicBool::new(false));
             let (addr, t) = cl_mcp::McpServer::new(doc, None).serve_http_until(port, "x".into(), stop.clone())?;
-            Ok::<_, std::io::Error>(McpRunning { port: addr.port(), token: "x".into(), read_only: false, closed: Default::default(), stop, thread: Some(t) })
+            Ok::<_, std::io::Error>(McpRunning { port: addr.port(), token: "x".into(), read_only: false, closed: Default::default(), share: Default::default(), stop, thread: Some(t) })
         };
         // Restarting on the port just freed must work every time. Seen in CI on Linux: the bind
         // failed five times in a row with AddrInUse while other tests were starting FFmpeg – a
@@ -1432,6 +1481,8 @@ mod tests {
             s.proxy_h = 1080;
             s.mcp_enabled = true;
             s.mcp_port = 9000;
+            s.mcp_share = true;
+            s.mcp_follow = false;
             s.shortcuts.insert("undo".into(), "Q".into());
             s.auto_update = false;
             s.update_popup = false;
@@ -1457,7 +1508,7 @@ mod tests {
         // everything changed can be reset via some section – except what stays on purpose
         let keep = [
             "lang", "recent", "projects_dir", "onboarding_done", "lib_downloads", "proxy_h", "mcp_enabled",
-            "mcp_port", "auto_update", "update_popup", "plugin_states", "import_capcut",
+            "mcp_port", "mcp_share", "mcp_follow", "auto_update", "update_popup", "plugin_states", "import_capcut",
         ];
         for (k, v) in base.as_object().unwrap() {
             if *v != def[k] {

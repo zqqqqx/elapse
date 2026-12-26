@@ -1,6 +1,6 @@
-//! MCP endpoint (Model Context Protocol) for Cutline.
+//! MCP endpoint (Model Context Protocol) for Elapse.
 //!
-//! - Transport `stdio`: `cutline --mcp <project.json>` (headless)
+//! - Transport `stdio`: `elapse --mcp <project.elapse>` (headless)
 //! - Transport HTTP: `127.0.0.1:<port>/mcp`, local only and only with a bearer token, for the running app
 //!
 //! Every writing tool call becomes [`EditOp`]s and goes through [`Document::apply`].
@@ -9,18 +9,26 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+
+pub mod activity;
+mod check;
+mod edit;
+mod guide;
+mod jobs;
+mod picture;
+mod sense;
+mod sound;
+mod tools;
+#[cfg(test)]
+mod flow_tests;
 
 use cl_core::*;
 use serde_json::{json, Value};
 use std::result::Result;
 
 pub const SUPPORTED_PROTOCOLS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
-
-/// An undo label as shown: without its translator context („Relink media~one“ → „Relink media“)
-fn shown(label: &str) -> &str {
-    label.split('~').next().unwrap_or(label)
-}
 
 #[derive(Clone)]
 pub struct McpServer {
@@ -30,125 +38,52 @@ pub struct McpServer {
     pub read_only: bool,
     /// Set by the app while no project is open (start screen): write tools refuse then, because
     /// the next project opened replaces what they would change.
-    pub closed: Arc<std::sync::atomic::AtomicBool>,
+    pub closed: Arc<AtomicBool>,
+    /// May pictures and transcript go to the client? Off until the user allows it in the settings:
+    /// a client usually passes on what it reads to a language model on the internet.
+    pub share: Arc<AtomicBool>,
+    /// Folder with the speech models
+    pub models: Option<PathBuf>,
+    /// Folder for sound the server makes (room tone); without it next to the recording
+    pub generated: Option<PathBuf>,
+    /// What the client is doing right now (live display in the app)
+    pub activity: Arc<activity::Activity>,
     client: Arc<Mutex<String>>,
+    jobs: Arc<jobs::Jobs>,
+    cache: Arc<sense::Cache>,
+    session: Arc<Mutex<Session>>,
 }
 
-struct ToolErr(String);
+/// What the client knows about the project, to notice what the user does in between
+#[derive(Default)]
+struct Session {
+    /// Places of all clips as the client last read or made them
+    layout: Option<u64>,
+    /// End of the last call
+    last: Option<std::time::SystemTime>,
+    /// Working in the background was suggested already
+    offered: bool,
+}
+
+pub(crate) struct ToolErr(String);
 impl<E: std::fmt::Display> From<E> for ToolErr {
     fn from(e: E) -> Self {
         ToolErr(e.to_string())
     }
 }
-type ToolResult = Result<Value, ToolErr>;
 
-fn secs(v: &Value, key: &str) -> Result<Time, ToolErr> {
-    v.get(key)
-        .and_then(Value::as_f64)
-        .map(Time::from_secs_f64)
-        .ok_or_else(|| ToolErr(format!("'{key}' (seconds) is missing")))
+/// Answer of a tool: JSON and, for the seeing ones, pictures (JPEG)
+#[derive(Clone, Default)]
+pub(crate) struct Out {
+    value: Value,
+    images: Vec<Arc<Vec<u8>>>,
 }
-fn opt_secs(v: &Value, key: &str) -> Option<Time> {
-    v.get(key).and_then(Value::as_f64).map(Time::from_secs_f64)
+impl From<Value> for Out {
+    fn from(value: Value) -> Self {
+        Out { value, images: Vec::new() }
+    }
 }
-fn id<T: std::str::FromStr>(v: &Value, key: &str) -> Result<T, ToolErr> {
-    v.get(key)
-        .and_then(Value::as_str)
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| ToolErr(format!("'{key}' is missing or not a valid ID")))
-}
-
-struct Tool {
-    name: &'static str,
-    description: &'static str,
-    write: bool,
-    schema: fn() -> Value,
-}
-
-fn obj(props: Value, required: &[&str]) -> Value {
-    json!({ "type": "object", "properties": props, "required": required })
-}
-fn none() -> Value {
-    obj(json!({}), &[])
-}
-
-const TOOLS: &[Tool] = &[
-    Tool { name: "project_info", description: "Project name, format (resolution, frame rate, aspect ratio), duration and number of tracks/clips.", write: false, schema: none },
-    Tool { name: "list_timeline", description: "All tracks with their clips (ID, type, start/duration in seconds, label).", write: false, schema: none },
-    Tool { name: "list_media", description: "Imported media with ID, path, type, duration, resolution and codecs.", write: false, schema: none },
-    Tool { name: "list_fonts", description: "Imported font families of the font library.", write: false, schema: none },
-    Tool { name: "history", description: "Edit history (oldest first) with source (interface, MCP, plugin).", write: false, schema: none },
-    Tool {
-        name: "import_media",
-        description: "Imports a video, audio or image file from a local path into the media pool.",
-        write: true,
-        schema: || obj(json!({ "path": { "type": "string", "description": "Absolute file path" } }), &["path"]),
-    },
-    Tool {
-        name: "add_media_clip",
-        description: "Puts an imported media file on the timeline. Videos go to the main track (the magnet appends at the end).",
-        write: true,
-        schema: || obj(json!({
-            "media_id": { "type": "string" },
-            "start": { "type": "number", "description": "Start time in seconds (optional)" },
-            "duration": { "type": "number", "description": "Duration in seconds (optional, default: the whole media file, or 5 s for images)" }
-        }), &["media_id"]),
-    },
-    Tool {
-        name: "add_text",
-        description: "Adds a text clip (on its own text track).",
-        write: true,
-        schema: || obj(json!({
-            "text": { "type": "string" },
-            "start": { "type": "number" },
-            "duration": { "type": "number" },
-            "font_family": { "type": "string", "description": "Family name of an imported or system font" },
-            "size": { "type": "number" },
-            "uppercase": { "type": "boolean" }
-        }), &["text", "start", "duration"]),
-    },
-    Tool {
-        name: "split_clip",
-        description: "Splits a clip at a timeline position (seconds). Returns the ID of the right part.",
-        write: true,
-        schema: || obj(json!({ "clip_id": { "type": "string" }, "at": { "type": "number" } }), &["clip_id", "at"]),
-    },
-    Tool {
-        name: "trim_clip",
-        description: "Moves the start (edge=start) or the end (edge=end) of a clip to a timeline position in seconds.",
-        write: true,
-        schema: || obj(json!({
-            "clip_id": { "type": "string" },
-            "edge": { "type": "string", "enum": ["start", "end"] },
-            "to": { "type": "number" }
-        }), &["clip_id", "edge", "to"]),
-    },
-    Tool {
-        name: "delete_clip",
-        description: "Deletes a clip. On the main track the following clips close up (magnet).",
-        write: true,
-        schema: || obj(json!({ "clip_id": { "type": "string" } }), &["clip_id"]),
-    },
-    Tool {
-        name: "set_format",
-        description: "Changes the project format: aspect ratio (e.g. '9:16', '16:9', '1:1') or width/height, optionally fps.",
-        write: true,
-        schema: || obj(json!({
-            "aspect": { "type": "string" },
-            "width": { "type": "integer" },
-            "height": { "type": "integer" },
-            "fps": { "type": "string", "description": "e.g. '30', '29.97', '60'" }
-        }), &[]),
-    },
-    Tool {
-        name: "apply_ops",
-        description: "Advanced: applies a list of raw EditOps (JSON, field 'op') one after another. Each op can be undone on its own.",
-        write: true,
-        schema: || obj(json!({ "ops": { "type": "array", "items": { "type": "object" } } }), &["ops"]),
-    },
-    Tool { name: "undo", description: "Undoes the last change.", write: true, schema: none },
-    Tool { name: "redo", description: "Redoes the change that was undone last.", write: true, schema: none },
-];
+type ToolResult = Result<Out, ToolErr>;
 
 impl McpServer {
     pub fn new(
@@ -160,6 +95,13 @@ impl McpServer {
             fonts,
             read_only: false,
             closed: Default::default(),
+            share: Default::default(),
+            models: None,
+            generated: None,
+            activity: Default::default(),
+            jobs: Default::default(),
+            cache: Default::default(),
+            session: Default::default(),
             client: Arc::new(Mutex::new("unknown".into())),
         }
     }
@@ -195,6 +137,8 @@ impl McpServer {
 
         let result = match method {
             "initialize" => {
+                *self.session.lock().unwrap_or_else(|e| e.into_inner()) = Session::default();
+                self.activity.set_background(false);
                 if let Some(name) = params.pointer("/clientInfo/name").and_then(Value::as_str) {
                     *self.client.lock().unwrap() = name.to_string();
                 }
@@ -209,42 +153,51 @@ impl McpServer {
                 };
                 Ok(json!({
                     "protocolVersion": version,
-                    "capabilities": { "tools": { "listChanged": false }, "resources": { "listChanged": false } },
+                    "capabilities": { "tools": { "listChanged": false }, "resources": { "listChanged": false }, "prompts": { "listChanged": false } },
                     "serverInfo": { "name": "elapse", "title": "Elapse Videoeditor", "version": env!("CARGO_PKG_VERSION") },
-                    "instructions": "Times are seconds (float). Read list_timeline/list_media first, then edit. Every change can be reverted with 'undo'."
+                    "instructions": guide::INSTRUCTIONS
                 }))
             }
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({
-                "tools": TOOLS.iter().filter(|t| !(self.read_only && t.write)).map(|t| json!({
-                    "name": t.name,
-                    "description": t.description,
-                    "inputSchema": (t.schema)(),
-                    "annotations": { "readOnlyHint": !t.write, "destructiveHint": t.name == "delete_clip" }
-                })).collect::<Vec<_>>()
-            })),
+            "tools/list" => Ok(json!({ "tools": tools::list(self.read_only) })),
             "tools/call" => {
                 let name = params.get("name").and_then(Value::as_str).unwrap_or("");
                 let args = params.get("arguments").cloned().unwrap_or(json!({}));
                 Ok(match self.call_tool(name, &args) {
-                    Ok(v) => {
-                        json!({ "content": [{ "type": "text", "text": v.to_string() }], "structuredContent": v, "isError": false })
+                    Ok(o) => {
+                        let mut content = vec![json!({ "type": "text", "text": o.value.to_string() })];
+                        content.extend(o.images.iter().map(|i| json!({ "type": "image", "data": base64(i), "mimeType": "image/jpeg" })));
+                        let mut r = json!({ "content": content, "isError": false });
+                        // an object by the protocol; with pictures some clients show only this part
+                        if o.images.is_empty() && o.value.is_object() {
+                            r["structuredContent"] = o.value;
+                        }
+                        r
                     }
                     Err(ToolErr(e)) => {
                         json!({ "content": [{ "type": "text", "text": e }], "isError": true })
                     }
                 })
             }
+            "prompts/list" => Ok(json!({ "prompts": [guide::prompt_info()] })),
+            "prompts/get" => match params.get("name").and_then(Value::as_str) {
+                Some("edit") => Ok(guide::prompt(params.pointer("/arguments/task").and_then(Value::as_str).unwrap_or(""))),
+                n => Err((-32602, format!("Unknown prompt: {}", n.unwrap_or("")))),
+            },
             "resources/list" => Ok(json!({ "resources": [
                 { "uri": "project://current", "name": "Current project", "mimeType": "application/json" },
-                { "uri": "project://timeline", "name": "Timeline", "mimeType": "application/json" }
+                { "uri": "project://timeline", "name": "Timeline", "mimeType": "application/json" },
+                { "uri": "elapse://guide", "name": "How to edit with Elapse", "mimeType": "text/markdown" }
             ]})),
             "resources/read" => {
                 let uri = params.get("uri").and_then(Value::as_str).unwrap_or("");
                 let doc = self.doc.lock().unwrap();
                 let text = match uri {
                     "project://current" => Some(doc.project().to_json()),
-                    "project://timeline" => Some(timeline_json(doc.project()).to_string()),
+                    "project://timeline" => Some(tools::timeline_json(doc.project(), None, None).to_string()),
+                    "elapse://guide" => {
+                        return Some(json!({ "jsonrpc": "2.0", "id": id, "result": { "contents": [{ "uri": uri, "mimeType": "text/markdown", "text": guide::all() }] } }));
+                    }
                     _ => None,
                 };
                 match text {
@@ -263,224 +216,6 @@ impl McpServer {
                 json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
             }
         })
-    }
-
-    fn apply(&self, op: EditOp) -> Result<OpOutput, ToolErr> {
-        let src = OpSource::Mcp(self.client_name());
-        Ok(self.doc.lock().unwrap().apply(op, src)?)
-    }
-
-    fn call_tool(&self, name: &str, a: &Value) -> ToolResult {
-        let tool = TOOLS
-            .iter()
-            .find(|t| t.name == name)
-            .ok_or_else(|| ToolErr(format!("Unknown tool: {name}")))?;
-        if tool.write && self.read_only {
-            return Err(ToolErr(
-                "MCP access is set to read only".into(),
-            ));
-        }
-        if tool.write && self.closed.load(std::sync::atomic::Ordering::Relaxed) {
-            return Err(ToolErr("No project open".into()));
-        }
-        match name {
-            "project_info" => {
-                let doc = self.doc.lock().unwrap();
-                let p = doc.project();
-                Ok(json!({
-                    "name": p.name,
-                    "width": p.settings.width, "height": p.settings.height,
-                    "fps": p.settings.fps.as_f64(),
-                    "aspect": format!("{:?}", p.settings.aspect),
-                    "duration": p.duration().as_secs_f64(),
-                    "tracks": p.timeline.tracks.len(),
-                    "clips": p.timeline.tracks.iter().map(|t| t.clips.len()).sum::<usize>(),
-                    "media": p.media.len(),
-                    "main_track_magnet": p.settings.main_track_magnet,
-                    // open compound clips, outermost first: the timeline tools work inside the last
-                    "open": p.open.iter().filter_map(|o| p.sequences.iter().find(|s| s.id == o.0).map(|s| s.name.clone())).collect::<Vec<_>>(),
-                }))
-            }
-            "list_timeline" => Ok(timeline_json(self.doc.lock().unwrap().project())),
-            "list_media" => {
-                let doc = self.doc.lock().unwrap();
-                Ok(json!(doc.project().media.iter().map(|m| json!({
-                    "id": m.id.to_string(), "path": m.path, "kind": format!("{:?}", m.kind),
-                    "duration": m.duration.as_secs_f64(), "width": m.width, "height": m.height,
-                    "fps": m.fps.map(|f| f.as_f64()), "video_codec": m.video_codec, "audio_codec": m.audio_codec,
-                })).collect::<Vec<_>>()))
-            }
-            "list_fonts" => {
-                let Some(f) = &self.fonts else {
-                    return Ok(json!([]));
-                };
-                let lib = f.lock().unwrap();
-                Ok(json!(lib
-                    .families()
-                    .iter()
-                    .map(|(fam, faces)| json!({
-                        "family": fam,
-                        "styles": faces.iter().map(|f| &f.info.style).collect::<Vec<_>>(),
-                        "variable": faces.iter().any(|f| f.info.is_variable()),
-                    }))
-                    .collect::<Vec<_>>()))
-            }
-            "history" => {
-                let doc = self.doc.lock().unwrap();
-                Ok(json!(doc
-                    .history()
-                    .map(|(l, s)| json!({ "label": shown(l), "source": s }))
-                    .collect::<Vec<_>>()))
-            }
-            "import_media" => {
-                let path = PathBuf::from(
-                    a.get("path")
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| ToolErr("'path' is missing".into()))?,
-                );
-                if !path.is_file() {
-                    return Err(ToolErr(format!("File not found: {}", path.display())));
-                }
-                let m = cl_media::probe(&path)?;
-                let out = json!({ "media_id": m.id.to_string(), "kind": format!("{:?}", m.kind), "duration": m.duration.as_secs_f64() });
-                self.apply(EditOp::ImportMedia { media: m })?;
-                Ok(out)
-            }
-            "add_media_clip" => {
-                let mid: MediaId = id(a, "media_id")?;
-                let m = self
-                    .doc
-                    .lock()
-                    .unwrap()
-                    .project()
-                    .media(mid)
-                    .cloned()
-                    .ok_or_else(|| ToolErr(format!("Media {mid} not found")))?;
-                let dur = opt_secs(a, "duration").unwrap_or(if m.kind == MediaKind::Image {
-                    Time::from_secs_f64(5.0)
-                } else {
-                    m.duration
-                });
-                let start = opt_secs(a, "start")
-                    .unwrap_or_else(|| self.doc.lock().unwrap().project().duration());
-                let clip = Clip::new(
-                    ClipContent::Media {
-                        media: mid,
-                        kind: m.kind,
-                    },
-                    start,
-                    dur,
-                );
-                match self.apply(EditOp::AddClip { track: None, clip })? {
-                    OpOutput::Clip(c) => Ok(json!({ "clip_id": c.to_string() })),
-                    o => Ok(json!(o)),
-                }
-            }
-            "add_text" => {
-                let mut style = TextStyle {
-                    text: a["text"].as_str().unwrap_or_default().to_string(),
-                    ..Default::default()
-                };
-                style.font_family = a
-                    .get("font_family")
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-                if let Some(s) = a.get("size").and_then(Value::as_f64) {
-                    // like inspector/import: 0, negative or huge sizes mess up rendering
-                    style.size = (s as f32).clamp(8.0, 600.0);
-                }
-                style.uppercase = a.get("uppercase").and_then(Value::as_bool).unwrap_or(false);
-                let clip = Clip::new(
-                    ClipContent::Text(style),
-                    secs(a, "start")?,
-                    secs(a, "duration")?,
-                );
-                match self.apply(EditOp::AddClip { track: None, clip })? {
-                    OpOutput::Clip(c) => Ok(json!({ "clip_id": c.to_string() })),
-                    o => Ok(json!(o)),
-                }
-            }
-            "split_clip" => match self.apply(EditOp::SplitClip {
-                clip: id(a, "clip_id")?,
-                at: secs(a, "at")?,
-            })? {
-                OpOutput::Clip(c) => Ok(json!({ "right_clip_id": c.to_string() })),
-                o => Ok(json!(o)),
-            },
-            "trim_clip" => {
-                let edge = match a.get("edge").and_then(Value::as_str) {
-                    Some("start") => Edge::Start,
-                    Some("end") => Edge::End,
-                    _ => return Err(ToolErr("'edge' must be 'start' or 'end'".into())),
-                };
-                self.apply(EditOp::TrimClip {
-                    clip: id(a, "clip_id")?,
-                    edge,
-                    to: secs(a, "to")?,
-                })?;
-                Ok(json!({ "ok": true }))
-            }
-            "delete_clip" => {
-                self.apply(EditOp::RemoveClip {
-                    clip: id(a, "clip_id")?,
-                })?;
-                Ok(json!({ "ok": true }))
-            }
-            "set_format" => {
-                let mut s = self.doc.lock().unwrap().project().settings.clone();
-                if let Some(asp) = a.get("aspect").and_then(Value::as_str) {
-                    let preset = AspectPreset::PRESETS
-                        .iter()
-                        .find(|(n, _)| *n == asp)
-                        .map(|(_, p)| *p)
-                        .ok_or_else(|| ToolErr(format!("Unknown aspect ratio '{asp}'")))?;
-                    s.apply_aspect(preset);
-                }
-                if let (Some(w), Some(h)) = (
-                    a.get("width").and_then(Value::as_u64),
-                    a.get("height").and_then(Value::as_u64),
-                ) {
-                    if !(16..=16384).contains(&w) || !(16..=16384).contains(&h) {
-                        return Err(ToolErr(
-                            "Resolution must be between 16 and 16384".into(),
-                        ));
-                    }
-                    s.width = w as u32 & !1;
-                    s.height = h as u32 & !1;
-                    s.aspect = AspectPreset::Custom;
-                }
-                if let Some(f) = a.get("fps").and_then(Value::as_str) {
-                    s.fps = Rational::parse(f)
-                        .filter(|r| r.as_f64() > 0.0 && r.as_f64() <= 240.0)
-                        .ok_or_else(|| ToolErr(format!("Invalid frame rate '{f}'")))?;
-                }
-                let out = json!({ "width": s.width, "height": s.height, "fps": s.fps.as_f64() });
-                self.apply(EditOp::SetSettings { settings: s })?;
-                Ok(out)
-            }
-            "apply_ops" => {
-                let ops = a
-                    .get("ops")
-                    .and_then(Value::as_array)
-                    .ok_or_else(|| ToolErr("'ops' is missing".into()))?;
-                let mut results = Vec::new();
-                for (i, raw) in ops.iter().enumerate() {
-                    let op: EditOp = serde_json::from_value(raw.clone())
-                        .map_err(|e| ToolErr(format!("Op {i}: {e}")))?;
-                    // any file as "font" would leave the machine with the next archive; no tool needs it
-                    if matches!(op, EditOp::AddProjectFont { .. }) {
-                        return Err(ToolErr(format!("Op {i}: add_project_font is not allowed")));
-                    }
-                    results.push(json!(self
-                        .apply(op)
-                        .map_err(|ToolErr(e)| ToolErr(format!("Op {i}: {e}")))?));
-                }
-                Ok(json!({ "results": results }))
-            }
-            "undo" => Ok(json!({ "undone": shown(&self.doc.lock().unwrap().undo()?) })),
-            "redo" => Ok(json!({ "redone": shown(&self.doc.lock().unwrap().redo()?) })),
-            _ => unreachable!("tool list and match agree"),
-        }
     }
 
     /// Line-based JSON-RPC over stdin/stdout (MCP transport `stdio`).
@@ -520,7 +255,7 @@ impl McpServer {
         self.serve_http_until(
             port,
             token,
-            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
         )
     }
 
@@ -530,7 +265,7 @@ impl McpServer {
         self,
         port: u16,
         token: String,
-        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        stop: Arc<AtomicBool>,
     ) -> std::io::Result<(SocketAddr, std::thread::JoinHandle<()>)> {
         // a port just freed by our own server can stay taken for a moment: a child process being
         // started elsewhere (fork before exec) still holds a copy of the old socket. Wait briefly.
@@ -549,7 +284,7 @@ impl McpServer {
         let handle = std::thread::Builder::new()
             .name("cl-mcp-http".into())
             .spawn(move || {
-                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                while !stop.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((stream, _)) => {
                             let _ = stream.set_nonblocking(false);
@@ -573,6 +308,7 @@ impl McpServer {
                         Err(_) => std::thread::sleep(std::time::Duration::from_millis(40)),
                     }
                 }
+                self.jobs.cancel_all();
             })?;
         Ok((addr, handle))
     }
@@ -677,27 +413,17 @@ fn local_authority(a: &str) -> bool {
         && port.is_none_or(|p| (1..=5).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
-fn timeline_json(p: &Project) -> Value {
-    json!(p
-        .timeline
-        .tracks
-        .iter()
-        .enumerate()
-        .map(|(i, t)| json!({
-            "index": i,
-            "track_id": t.id.to_string(),
-            "kind": format!("{:?}", t.kind),
-            "main": t.main, "locked": t.locked, "hidden": t.hidden, "muted": t.muted, "volume_db": t.volume_db,
-            "clips": t.clips.iter().map(|c| json!({
-                "clip_id": c.id.to_string(),
-                "label": c.label(p),
-                "start": c.start.as_secs_f64(),
-                "duration": c.duration.as_secs_f64(),
-                "end": c.end().as_secs_f64(),
-                "source_in": c.source_in.as_secs_f64(),
-            })).collect::<Vec<_>>()
-        }))
-        .collect::<Vec<_>>())
+/// Standard Base64 with padding
+fn base64(data: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for c in data.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            out.push(if i <= c.len() { ABC[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
 }
 
 /// Random token for the HTTP transport.
@@ -708,6 +434,7 @@ pub fn new_token() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tools::{shown, TOOLS};
 
     fn server() -> McpServer {
         McpServer::new(
@@ -782,14 +509,14 @@ mod tests {
         assert_eq!(r["isError"], false, "{r}");
         let tl = call(&s, "list_timeline", json!({}));
         assert_eq!(
-            tl["structuredContent"][0]["clips"]
+            tl["structuredContent"]["tracks"][0]["clips"]
                 .as_array()
                 .unwrap()
                 .len(),
             2
         );
         let h = call(&s, "history", json!({}));
-        assert_eq!(h["structuredContent"][1]["source"]["name"], "test-client");
+        assert_eq!(h["structuredContent"]["steps"][1]["source"]["name"], "test-client");
         assert_eq!(
             call(&s, "undo", json!({}))["structuredContent"]["undone"],
             "Split"
@@ -833,11 +560,11 @@ mod tests {
     #[test]
     fn writes_are_refused_while_no_project_is_open() {
         let s = server();
-        s.closed.store(true, std::sync::atomic::Ordering::Relaxed);
+        s.closed.store(true, Ordering::Relaxed);
         let r = call(&s, "add_text", json!({"text":"x","start":0,"duration":1}));
         assert!(r["isError"] == true && r["content"][0]["text"] == "No project open", "{r}");
         assert_eq!(call(&s, "project_info", json!({}))["isError"], false);
-        s.closed.store(false, std::sync::atomic::Ordering::Relaxed);
+        s.closed.store(false, Ordering::Relaxed);
         assert_eq!(call(&s, "add_text", json!({"text":"x","start":0,"duration":1}))["isError"], false);
     }
 
@@ -889,13 +616,13 @@ mod tests {
     /// HTTP endpoint for one test; stopped (port freed, thread joined) when dropped, also on panic.
     struct Http {
         addr: SocketAddr,
-        stop: Arc<std::sync::atomic::AtomicBool>,
+        stop: Arc<AtomicBool>,
         thread: Option<std::thread::JoinHandle<()>>,
     }
 
     impl Http {
         fn start(s: McpServer) -> Self {
-            let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let stop = Arc::new(AtomicBool::new(false));
             let (addr, t) = s.serve_http_until(0, "secret".into(), stop.clone()).unwrap();
             Self { addr, stop, thread: Some(t) }
         }
@@ -903,7 +630,7 @@ mod tests {
 
     impl Drop for Http {
         fn drop(&mut self) {
-            self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.stop.store(true, Ordering::Relaxed);
             if let Some(t) = self.thread.take() {
                 let _ = t.join();
             }
@@ -997,7 +724,8 @@ mod tests {
                 assert_eq!(r["isError"], true, "{}", t.name);
                 assert!(r["content"][0]["text"].as_str().unwrap().contains("read only"), "{}", t.name);
             } else {
-                assert_eq!(r["isError"], false, "{}: {r}", t.name);
+                // reading may fail for want of a clip or permission, never because of read only
+                assert!(!r.to_string().contains("read only"), "{}: {r}", t.name);
             }
         }
         assert_eq!(s.doc.lock().unwrap().project(), &before);
@@ -1015,9 +743,9 @@ mod tests {
         })).unwrap());
         let s = McpServer::new(Arc::new(Mutex::new(Document::new(p))), None);
         s.doc.lock().unwrap().apply(EditOp::RelinkMedia { media: id, path: "b.mp4".into() }, cl_core::OpSource::Ui).unwrap();
-        assert_eq!(call(&s, "history", json!({}))["structuredContent"][0]["label"], "Relink media");
-        assert_eq!(call(&s, "undo", json!({}))["structuredContent"]["undone"], "Relink media");
-        assert_eq!(call(&s, "redo", json!({}))["structuredContent"]["redone"], "Relink media");
+        assert_eq!(call(&s, "history", json!({}))["structuredContent"]["steps"][0]["label"], "Relink media");
+        assert_eq!(call(&s, "undo", json!({"include_user":true}))["structuredContent"]["undone"], "Relink media");
+        assert_eq!(call(&s, "redo", json!({"include_user":true}))["structuredContent"]["redone"], "Relink media");
         assert_eq!(shown("Track~verb"), "Track");
     }
 
@@ -1102,13 +830,21 @@ mod tests {
         assert_eq!(r["isError"], true, "{r}");
         let json = s.doc.lock().unwrap().project().to_json();
         assert!(Project::from_json(&json).is_ok());
-        // a broken op in the middle of the list: what was applied before stays, the error names the number
-        let r = call(&s, "apply_ops", json!({"ops":[{"op":"rename","name":"A"},{"op":"zaubern"}]}));
-        assert!(r["content"][0]["text"].as_str().unwrap().starts_with("Op 1"));
+        // a broken op in the middle of the list: nothing stays (all or nothing), the error names the number
+        let none = "00000000-0000-4000-8000-000000000001";
+        for bad in [json!({"op":"zaubern"}), json!({"op":"remove_clip","clip":none})] {
+            let before = s.doc.lock().unwrap().project().clone();
+            let r = call(&s, "apply_ops", json!({"ops":[{"op":"rename","name":"A"}, bad]}));
+            assert!(r["content"][0]["text"].as_str().unwrap().starts_with("Op 1"), "{r}");
+            assert_eq!(s.doc.lock().unwrap().project(), &before);
+        }
         assert_eq!(call(&s, "apply_ops", json!({"ops":"x"}))["isError"], true);
         // bug: any file could be added as project font and was then copied into the archive
-        let r = call(&s, "apply_ops", json!({"ops":[{"op":"add_project_font","path":"C:/Users/x/.ssh/id_ed25519"}]}));
-        assert_eq!(r["isError"], true, "{r}");
+        let font = json!({"op":"add_project_font","path":"C:/Users/x/.ssh/id_ed25519"});
+        for ops in [json!([font]), json!([{"op":"batch","label":"x","ops":[font]}])] {
+            let r = call(&s, "apply_ops", json!({"ops":ops}));
+            assert_eq!(r["isError"], true, "{r}");
+        }
         assert!(s.doc.lock().unwrap().project().project_fonts.is_empty());
     }
 
@@ -1142,17 +878,18 @@ mod tests {
         let r = call(&s, "apply_ops", json!({"ops":[{"op":"dissolve_compound","clip":clip.to_string()}]}));
         assert_eq!(r["isError"], false, "{r}");
         assert!(s.doc.lock().unwrap().project().sequences.is_empty());
-        assert_eq!(s.doc.lock().unwrap().undo_entries().len(), 4);
+        // two texts in one call are one step now
+        assert_eq!(s.doc.lock().unwrap().undo_entries().len(), 3);
     }
 
     #[test]
     fn every_tool_once() {
         let s = server();
         assert_eq!(call(&s, "project_info", json!({}))["structuredContent"]["clips"], 0);
-        assert_eq!(call(&s, "list_media", json!({}))["structuredContent"], json!([]));
-        assert_eq!(call(&s, "list_fonts", json!({}))["structuredContent"], json!([]));
-        assert_eq!(call(&s, "list_timeline", json!({}))["structuredContent"], json!([]));
-        assert_eq!(call(&s, "history", json!({}))["structuredContent"], json!([]));
+        assert_eq!(call(&s, "list_media", json!({}))["structuredContent"], json!({"media":[]}));
+        assert_eq!(call(&s, "list_fonts", json!({}))["structuredContent"], json!({"fonts":[]}));
+        assert_eq!(call(&s, "list_timeline", json!({}))["structuredContent"]["tracks"], json!([]));
+        assert_eq!(call(&s, "history", json!({}))["structuredContent"], json!({"steps":[]}));
         assert_eq!(call(&s, "undo", json!({}))["isError"], true);
         assert_eq!(call(&s, "redo", json!({}))["isError"], true);
         assert_eq!(call(&s, "import_media", json!({"path":"C:/does/not/exist.mp4"}))["isError"], true);
@@ -1181,6 +918,6 @@ mod tests {
         assert_eq!(r["isError"], false, "{r}");
         let info = call(&s, "project_info", json!({}));
         assert!((info["structuredContent"]["duration"].as_f64().unwrap() - 1.0).abs() < 0.1, "{info}");
-        assert_eq!(call(&s, "list_media", json!({}))["structuredContent"][0]["kind"], "Video");
+        assert_eq!(call(&s, "list_media", json!({}))["structuredContent"]["media"][0]["kind"], "Video");
     }
 }

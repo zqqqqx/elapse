@@ -1,0 +1,2282 @@
+//! The tools: their list with schemas and what each one does.
+
+use crate::activity::Kind;
+use crate::edit::{self, Snap};
+use crate::jobs::{Job, MAX_WAIT};
+use crate::{sense, sound};
+use crate::{check, guide, picture, McpServer, Out, ToolErr, ToolResult};
+use cl_core::*;
+use serde_json::{json, Map, Value};
+use std::path::{Path, PathBuf};
+use std::result::Result;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+
+/// An undo label as shown: without its translator context („Relink media~one“ → „Relink media“)
+pub(crate) fn shown(label: &str) -> &str {
+    label.split('~').next().unwrap_or(label)
+}
+
+/// An answer much longer than this no longer fits into the context of the usual clients
+const MAX_TEXT: usize = 45_000;
+
+fn num(v: &Value, key: &str) -> Option<f64> {
+    v.get(key).and_then(Value::as_f64)
+}
+fn secs(v: &Value, key: &str) -> Result<Time, ToolErr> {
+    opt_secs(v, key).ok_or_else(|| ToolErr(format!("'{key}' (seconds) is missing")))
+}
+fn opt_secs(v: &Value, key: &str) -> Option<Time> {
+    num(v, key).map(Time::from_secs_f64)
+}
+fn flag(v: &Value, key: &str, default: bool) -> bool {
+    v.get(key).and_then(Value::as_bool).unwrap_or(default)
+}
+fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    v.get(key).and_then(Value::as_str)
+}
+fn id<T: std::str::FromStr>(v: &Value, key: &str) -> Result<T, ToolErr> {
+    text(v, key)
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| ToolErr(format!("'{key}' is missing or not a valid ID")))
+}
+fn opt_id<T: std::str::FromStr>(v: &Value, key: &str) -> Result<Option<T>, ToolErr> {
+    match v.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(_) => id(v, key).map(Some),
+    }
+}
+fn err<T>(s: impl Into<String>) -> Result<T, ToolErr> {
+    Err(ToolErr(s.into()))
+}
+/// Seconds with milliseconds, for measured values (places of clips stay exact)
+fn ms(t: Time) -> f64 {
+    (t.as_secs_f64() * 1000.0).round() / 1000.0
+}
+fn round1(v: f32) -> f64 {
+    (v as f64 * 10.0).round() / 10.0
+}
+
+pub(crate) struct Tool {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub write: bool,
+    pub kind: Kind,
+    schema: fn() -> Value,
+}
+
+fn obj(props: Value, required: &[&str]) -> Value {
+    json!({ "type": "object", "properties": props, "required": required })
+}
+fn none() -> Value {
+    obj(json!({}), &[])
+}
+fn with(mut a: Value, b: Value) -> Value {
+    if let (Value::Object(a), Value::Object(b)) = (&mut a, b) {
+        a.extend(b);
+    }
+    a
+}
+/// Part of the timeline and track, for the listening and looking tools
+fn range(more: Value) -> Value {
+    with(
+        json!({
+            "from": { "type": "number", "description": "Start on the timeline in seconds (default 0)" },
+            "to": { "type": "number", "description": "End on the timeline in seconds (default: the end)" },
+            "track_id": { "type": "string", "description": "Only this track. Default: the main track if it has sound, else the first track with sound" }
+        }),
+        more,
+    )
+}
+fn wait() -> Value {
+    json!({ "wait": { "type": "number", "description": "Seconds to wait for the result, 0–25 (default 20). After that you get a job_id for job_status" } })
+}
+
+pub(crate) const TOOLS: &[Tool] = &[
+    Tool {
+        name: "guide",
+        description: "How Elapse works and how to cut cleanly with it. Read 'start' before the first edit; other topics when you need them.",
+        write: false,
+        kind: Kind::Read,
+        schema: || obj(json!({ "topic": { "type": "string", "enum": guide::TOPICS.iter().map(|t| t.0).collect::<Vec<_>>(), "description": "Default: start" } }), &[]),
+    },
+    Tool { name: "project_info", description: "Project name, format (resolution, frame rate, aspect ratio), duration, revision, number of tracks/clips, and what you are allowed to do.", write: false, kind: Kind::Read, schema: none },
+    Tool {
+        name: "list_timeline",
+        description: "Tracks with their clips: ID, label, start/end/duration, source range, and everything that differs from the default (speed, volume, fades, transition, disabled …). Long timelines: use from/to.",
+        write: false,
+        kind: Kind::Read,
+        schema: || obj(json!({
+            "from": { "type": "number", "description": "Only clips after this time (seconds)" },
+            "to": { "type": "number", "description": "Only clips before this time (seconds)" }
+        }), &[]),
+    },
+    Tool {
+        name: "work_in_background",
+        description: "Work without moving the user's view: timeline, playhead and player in Elapse stay where they are. Switch it on when the user asks for it or goes on editing themselves, off when they want to watch again. Editing works the same.",
+        write: false,
+        kind: Kind::Read,
+        schema: || obj(json!({ "on": { "type": "boolean", "description": "Default true" } }), &[]),
+    },
+    Tool { name: "get_clip", description: "Everything about one clip as raw JSON (effects, keyframes, text style …), in the form apply_ops takes back.", write: false, kind: Kind::Read, schema: || obj(json!({ "clip_id": { "type": "string" } }), &["clip_id"]) },
+    Tool { name: "list_media", description: "Imported media with ID, path, type, duration, resolution and codecs.", write: false, kind: Kind::Read, schema: none },
+    Tool { name: "list_fonts", description: "Imported font families of the font library.", write: false, kind: Kind::Read, schema: none },
+    Tool {
+        name: "list_catalog",
+        description: "IDs of the available transitions, effects or filters.",
+        write: false,
+        kind: Kind::Read,
+        schema: || obj(json!({ "kind": { "type": "string", "enum": ["transition", "effect", "filter"] } }), &["kind"]),
+    },
+    Tool { name: "history", description: "Edit history (oldest first) with source (interface, MCP, plugin).", write: false, kind: Kind::Read, schema: none },
+    Tool {
+        name: "get_transcript",
+        description: "What is said, with times on the timeline. Recognized on this computer; the first run takes a while. Lines by default, words:true gives every word with start and end. Follow 'next_from' for the rest.",
+        write: false,
+        kind: Kind::Listen,
+        schema: || obj(range(with(json!({
+            "words": { "type": "boolean", "description": "Every word as [start, end, text]" },
+            "speakers": { "type": "boolean", "description": "Also who says it (S1, S2 …)" }
+        }), wait())), &[]),
+    },
+    Tool {
+        name: "find_speakers",
+        description: "Who speaks when (S1, S2 …, up to 8 per recording): turns, talk time and loudness of each, and where they talk over each other. For cutting conversations.",
+        write: false,
+        kind: Kind::Listen,
+        schema: || obj(range(wait()), &[]),
+    },
+    Tool {
+        name: "find_pauses",
+        description: "Quiet ranges, ready for cut_ranges: a little silence is already left on both sides.",
+        write: false,
+        kind: Kind::Listen,
+        schema: || obj(range(with(json!({
+            "min": { "type": "number", "description": "Shortest pause in seconds (default 0.55)" },
+            "threshold_db": { "type": "number", "description": "Quiet = this far below the loudest spot (default -32; with background noise e.g. -24)" },
+            "keep_ms": { "type": "number", "description": "Silence left on each side (default 120)" }
+        }), wait())), &[]),
+    },
+    Tool {
+        name: "find_scenes",
+        description: "Scene changes in the picture (cuts already in the footage), from the main track.",
+        write: false,
+        kind: Kind::Look,
+        schema: || obj(range(with(json!({ "sensitivity": { "type": "number", "description": "0–1, higher finds more (default 0.5)" } }), wait())), &[]),
+    },
+    Tool {
+        name: "find_beats",
+        description: "Beats and tempo of the music in a clip, for cutting on the beat.",
+        write: false,
+        kind: Kind::Listen,
+        schema: || obj(with(json!({ "clip_id": { "type": "string", "description": "Music clip (see list_timeline)" } }), wait()), &["clip_id"]),
+    },
+    Tool {
+        name: "get_loudness",
+        description: "Loudness curve (dB, peak per step) and outstandingly loud moments. Default: all tracks together.",
+        write: false,
+        kind: Kind::Listen,
+        schema: || obj(range(with(json!({ "step": { "type": "number", "description": "Seconds per value, from 0.01 (default: about 200 values)" } }), wait())), &[]),
+    },
+    Tool {
+        name: "overview",
+        description: "One picture of a range: film strip, loudness curve (dark red = pauses), cuts (coral lines) and, once recognized, the words, all on one time axis. The best first look; then go closer with from/to.",
+        write: false,
+        kind: Kind::Look,
+        schema: || obj(range(wait()), &[]),
+    },
+    Tool {
+        name: "look_at",
+        description: "Frames of the finished edit (with texts, effects, transitions) at the given times, or of a source file with media_id. Several come as one labelled sheet.",
+        write: false,
+        kind: Kind::Look,
+        schema: || obj(with(json!({
+            "times": { "type": "array", "items": { "type": "number" }, "description": "1–12 times in seconds" },
+            "media_id": { "type": "string", "description": "Look into this file instead (times = source time)" }
+        }), wait()), &["times"]),
+    },
+    Tool {
+        name: "level_speakers",
+        description: "Makes all speakers equally loud, by the volume of the clips (keyframes where several talk in one clip), and softens cuts where that changes the background noise. One undo step. Do it after cutting; twice does no harm.",
+        write: true,
+        kind: Kind::Edit,
+        schema: || obj(range(with(json!({
+            "target_lufs": { "type": "number", "description": "Loudness for everyone (default: the average of the speakers, so the whole stays as loud as it is)" },
+            "max_db": { "type": "number", "description": "Largest change per speaker (default 12): a very quiet voice brings its noise up with it" },
+            "dry_run": { "type": "boolean", "description": "Only measure" }
+        }), wait())), &[]),
+    },
+    Tool {
+        name: "fill_room_tone",
+        description: "Lays the room sound of the same recording under holes, so that no dead silence is heard. With 'ranges' it replaces the sound there, e.g. a cough or a click between two sentences (the picture stays). One undo step.",
+        write: true,
+        kind: Kind::Add,
+        schema: || obj(range(with(json!({
+            "ranges": { "type": "array", "items": { "type": "object", "properties": { "from": { "type": "number" }, "to": { "type": "number" } }, "required": ["from", "to"] }, "description": "Replace the sound here. Without it: every hole between two sounds of the track" }
+        }), wait())), &[]),
+    },
+    Tool {
+        name: "import_media",
+        description: "Imports a video, audio or image file from a local path into the media pool.",
+        write: true,
+        kind: Kind::Add,
+        schema: || obj(json!({ "path": { "type": "string", "description": "Absolute file path" } }), &["path"]),
+    },
+    Tool {
+        name: "add_media_clip",
+        description: "Puts an imported media file, or a part of it, on the timeline. Videos go to the main track (the magnet appends at the end).",
+        write: true,
+        kind: Kind::Add,
+        schema: || obj(json!({
+            "media_id": { "type": "string" },
+            "start": { "type": "number", "description": "Start time in seconds (optional)" },
+            "source_in": { "type": "number", "description": "Where in the file it starts, in seconds (default 0)" },
+            "duration": { "type": "number", "description": "Duration in seconds (optional, default: the rest of the file, or 5 s for images)" },
+            "track_id": { "type": "string", "description": "Track (default: chosen to fit)" }
+        }), &["media_id"]),
+    },
+    Tool {
+        name: "add_text",
+        description: "Adds a text clip (on its own text track).",
+        write: true,
+        kind: Kind::Add,
+        schema: || obj(json!({
+            "text": { "type": "string" },
+            "start": { "type": "number" },
+            "duration": { "type": "number" },
+            "position": { "type": "string", "enum": ["top", "center", "bottom"], "description": "Default center" },
+            "x": { "type": "number", "description": "Or exactly: pixels from the center, right positive" },
+            "y": { "type": "number", "description": "Pixels from the center, down positive" },
+            "animate_in": { "type": "string", "description": "How it appears: fade, slide-left (comes from the left), slide-right, slide-up (from below), slide-down, pop, zoom-in, rise …" },
+            "animate_out": { "type": "string", "description": "How it leaves, same names" },
+            "font_family": { "type": "string", "description": "Family name of an imported or system font" },
+            "size": { "type": "number", "description": "Height of the letters in pixels of the project (default 64)" },
+            "color": { "type": "string", "description": "#rrggbb" },
+            "uppercase": { "type": "boolean" }
+        }), &["text", "start", "duration"]),
+    },
+    Tool {
+        name: "cut_ranges",
+        description: "Removes ranges (or keeps only them) and closes the gaps, all as one undo step or not at all. All times refer to the timeline BEFORE the call, so pass every range at once. Boundaries are moved out of words and onto frames; short audio fades prevent clicks.",
+        write: true,
+        kind: Kind::Cut,
+        schema: || obj(with(json!({
+            "ranges": { "type": "array", "items": { "type": "object", "properties": { "from": { "type": "number" }, "to": { "type": "number" } }, "required": ["from", "to"] }, "description": "Seconds on the timeline" },
+            "mode": { "type": "string", "enum": ["remove", "keep"], "description": "keep = remove everything else (default remove)" },
+            "snap": { "type": "string", "enum": ["auto", "word", "pause", "frame"], "description": "auto (default): out of words where the transcript is known, else to the quietest spot within 0.25 s. frame: exactly your times, on whole frames" },
+            "pad_ms": { "type": "number", "description": "Distance kept to words (default 60)" },
+            "fade_ms": { "type": "number", "description": "Audio fade on both sides of each cut (default 15, 0 = none)" },
+            "track_id": { "type": "string", "description": "Track to listen to for words and pauses (default: the main track if it has sound)" },
+            "keep_tracks": { "type": "array", "items": { "type": "string" }, "description": "Track IDs that must not be cut, e.g. background music" },
+            "dry_run": { "type": "boolean", "description": "Only return where the cuts would fall" }
+        }), wait()), &["ranges"]),
+    },
+    Tool {
+        name: "split_clip",
+        description: "Splits a clip at one or more timeline positions (seconds). Returns all parts from left to right; the first one keeps the ID.",
+        write: true,
+        kind: Kind::Cut,
+        schema: || obj(json!({ "clip_id": { "type": "string" }, "at": { "type": "number" }, "times": { "type": "array", "items": { "type": "number" }, "description": "Several positions instead of 'at'" } }), &["clip_id"]),
+    },
+    Tool {
+        name: "trim_clip",
+        description: "Moves the start (edge=start) or the end (edge=end) of a clip to a timeline position in seconds.",
+        write: true,
+        kind: Kind::Cut,
+        schema: || obj(json!({
+            "clip_id": { "type": "string" },
+            "edge": { "type": "string", "enum": ["start", "end"] },
+            "to": { "type": "number" }
+        }), &["clip_id", "edge", "to"]),
+    },
+    Tool {
+        name: "delete_clip",
+        description: "Deletes a clip. On the main track the following clips close up (magnet).",
+        write: true,
+        kind: Kind::Cut,
+        schema: || obj(json!({ "clip_id": { "type": "string" } }), &["clip_id"]),
+    },
+    Tool {
+        name: "move_clip",
+        description: "Moves one or more clips: to a time, by some seconds, or before/after another clip (that also changes the order on the main track), and to another or a new track. One undo step. If the place is taken, the clip goes to a new track above; the answer says where each one is.",
+        write: true,
+        kind: Kind::Move,
+        schema: || obj(json!({
+            "clip_id": { "type": "string" },
+            "clip_ids": { "type": "array", "items": { "type": "string" }, "description": "Several instead of clip_id: they keep their distances; before/after puts them in this order" },
+            "start": { "type": "number", "description": "New start of the (first) clip" },
+            "by": { "type": "number", "description": "Or: seconds later, negative = earlier" },
+            "before_clip": { "type": "string", "description": "Or: directly before this clip, on its track" },
+            "after_clip": { "type": "string", "description": "Or: directly after this clip, on its track" },
+            "track_id": { "type": "string", "description": "Target track (default: stays on its own)" },
+            "new_track": { "type": "boolean", "description": "Onto a new track on top of all others, e.g. as picture in picture" }
+        }), &[]),
+    },
+    Tool {
+        name: "move_range",
+        description: "Takes everything from 'from' to 'to' out of the main track and puts it in front of 'before', in one step: for changing the order of sentences or scenes without splitting by hand. All times are from before the call. Boundaries are moved out of words, like in cut_ranges. Returns the moved clips.",
+        write: true,
+        kind: Kind::Move,
+        schema: || obj(json!({
+            "from": { "type": "number" },
+            "to": { "type": "number" },
+            "before": { "type": "number", "description": "Timeline position it goes to: 0 = to the very beginning, the end of the project = to the end" },
+            "snap": { "type": "string", "enum": ["auto", "frame"], "description": "frame: exactly your times, on whole frames" }
+        }), &["from", "to", "before"]),
+    },
+    Tool {
+        name: "copy_clip",
+        description: "Puts a copy of a clip or, with from/to, of a part of it, with all its settings, at another time. On the main track with magnet it is inserted there and everything behind moves on; elsewhere, if the place is taken, it goes to a new track above.",
+        write: true,
+        kind: Kind::Add,
+        schema: || obj(json!({ "clip_id": { "type": "string" }, "start": { "type": "number", "description": "Where the copy goes" }, "from": { "type": "number", "description": "Only from this time on (seconds on the timeline, inside the clip)" }, "to": { "type": "number", "description": "Only up to this time" }, "track_id": { "type": "string", "description": "Default: the track of the clip" }, "new_track": { "type": "boolean", "description": "Onto a new track on top of all others, e.g. as picture in picture" } }), &["clip_id", "start"]),
+    },
+    Tool {
+        name: "animate_clip",
+        description: "Moves a clip within the picture over time (keyframes): slide in, slow zoom, follow something, fade. The value glides from point to point. Replaces earlier motion of the properties you pass; an empty list removes all motion.",
+        write: true,
+        kind: Kind::Move,
+        schema: || obj(json!({
+            "clip_id": { "type": "string" },
+            "points": { "type": "array", "items": { "type": "object", "properties": {
+                "at": { "type": "number", "description": "Seconds on the timeline, inside the clip" },
+                "x": { "type": "number", "description": "Pixels from the center, right positive" },
+                "y": { "type": "number", "description": "Pixels from the center, down positive" },
+                "scale": { "type": "number", "description": "1 = fitted into the picture" },
+                "rotation": { "type": "number", "description": "Degrees" },
+                "opacity": { "type": "number", "description": "0 … 1" },
+                "ease": { "type": "string", "enum": ["smooth", "linear", "in", "out", "hold"], "description": "How it goes on from here (default smooth)" }
+            }, "required": ["at"] } }
+        }), &["clip_id", "points"]),
+    },
+    Tool {
+        name: "set_clip",
+        description: "Changes properties of one clip or of several alike: sound, speed, place and size in the picture, crop, mirror, text. Only what you pass changes, all as one undo step. A property set here loses its keyframes.",
+        write: true,
+        kind: Kind::Edit,
+        schema: || obj(json!({
+            "clip_id": { "type": "string" },
+            "clip_ids": { "type": "array", "items": { "type": "string" }, "description": "Several instead of clip_id: all get the same values" },
+            "muted": { "type": "boolean", "description": "No sound (true), or back to normal volume (false)" },
+            "volume_db": { "type": "number", "description": "-60 … 20, 0 = unchanged" },
+            "fade_in": { "type": "number", "description": "Audio fade in seconds" },
+            "fade_out": { "type": "number", "description": "Audio fade out seconds" },
+            "speed": { "type": "number", "description": "1 = normal; the duration follows" },
+            "opacity": { "type": "number", "description": "0 … 1" },
+            "x": { "type": "number", "description": "Pixels from the center, right positive" },
+            "y": { "type": "number", "description": "Pixels from the center, down positive" },
+            "scale": { "type": "number", "description": "1 = fitted into the picture" },
+            "rotation": { "type": "number", "description": "Degrees" },
+            "fill": { "type": "boolean", "description": "Fill the whole picture, centered; what sticks out is cut off" },
+            "corner": { "type": "string", "enum": ["top_left", "top_right", "bottom_left", "bottom_right"], "description": "Small in this corner (picture in picture), with a margin; size by scale (default 0.3), crop is taken into account" },
+            "crop": { "type": "object", "description": "Cut off at each side, 0 … 1 of the picture", "properties": { "left": { "type": "number" }, "right": { "type": "number" }, "top": { "type": "number" }, "bottom": { "type": "number" } } },
+            "flip_h": { "type": "boolean", "description": "Mirrored left to right" },
+            "flip_v": { "type": "boolean", "description": "Upside down" },
+            "disabled": { "type": "boolean", "description": "Stays on the timeline, is not shown or heard" },
+            "text": { "type": "string", "description": "Text clips only" },
+            "font_family": { "type": "string", "description": "Text clips only" },
+            "size": { "type": "number", "description": "Text clips only" },
+            "color": { "type": "string", "description": "Text clips only, #rrggbb" }
+        }), &[]),
+    },
+    Tool {
+        name: "set_transition",
+        description: "Transition from a clip to the next one on the same track (IDs: list_catalog), or none.",
+        write: true,
+        kind: Kind::Edit,
+        schema: || obj(json!({
+            "clip_id": { "type": "string", "description": "The clip before the cut" },
+            "transition": { "type": ["string", "null"], "description": "ID, or null to remove it" },
+            "duration": { "type": "number", "description": "Seconds, 0.1 … 5 (default 0.5)" }
+        }), &["clip_id", "transition"]),
+    },
+    Tool {
+        name: "set_format",
+        description: "Changes the project format: aspect ratio (e.g. '9:16', '16:9', '1:1') or width/height, optionally fps.",
+        write: true,
+        kind: Kind::Edit,
+        schema: || obj(json!({
+            "aspect": { "type": "string" },
+            "width": { "type": "integer" },
+            "height": { "type": "integer" },
+            "fps": { "type": "string", "description": "e.g. '30', '29.97', '60'" },
+            "fill": { "type": "boolean", "description": "Also make every video and picture that is not a small overlay fill the new format (no black bars)" }
+        }), &[]),
+    },
+    Tool {
+        name: "apply_ops",
+        description: "Advanced: applies a list of raw EditOps (JSON, field 'op', times in MICROseconds) as one undo step; if one fails, none is applied. Read guide topic 'ops' first.",
+        write: true,
+        kind: Kind::Edit,
+        schema: || obj(json!({ "ops": { "type": "array", "items": { "type": "object" } } }), &["ops"]),
+    },
+    Tool {
+        name: "undo",
+        description: "Undoes your last change; what the user did after it stays. If the user changed the same place since, nothing happens. include_user:true undoes the last step whoever made it: ask before.",
+        write: true,
+        kind: Kind::Undo,
+        schema: || obj(json!({ "include_user": { "type": "boolean" } }), &[]),
+    },
+    Tool { name: "redo", description: "Redoes your change that was undone last. A step of the user only with include_user:true: ask before.", write: true, kind: Kind::Undo, schema: || obj(json!({ "include_user": { "type": "boolean" } }), &[]) },
+    Tool {
+        name: "check_cuts",
+        description: "Looks over the cuts and listens to the finished sound at each: words cut in half, clicks, jumps in loudness or background noise, holes in the room sound, gaps, flash frames. frames:true adds a sheet with the picture before and after each cut (at most 8 cuts). Do this after cutting.",
+        write: false,
+        kind: Kind::Check,
+        schema: || obj(range(with(json!({ "frames": { "type": "boolean" } }), wait())), &[]),
+    },
+    Tool {
+        name: "render_preview",
+        description: "Renders a range small and fast into a temporary file and returns its path, a sheet of 12 frames and the loudness.",
+        write: false,
+        kind: Kind::Render,
+        schema: || obj(with(json!({ "from": { "type": "number" }, "to": { "type": "number" } }), wait()), &[]),
+    },
+    Tool {
+        name: "export",
+        description: "Exports the finished video into a new file. The ending decides the format: mp4, mov, mkv, webm, gif, wav, mp3, m4a, flac. Only when the user asked for the file.",
+        write: true,
+        kind: Kind::Export,
+        schema: || obj(with(json!({
+            "path": { "type": "string", "description": "Absolute path of the new file" },
+            "from": { "type": "number" },
+            "to": { "type": "number" },
+            "codec": { "type": "string", "enum": ["h264", "hevc", "av1", "vp9", "prores"], "description": "Default: H.264, VP9 for webm" },
+            "quality": { "type": "string", "enum": ["lower", "recommended", "higher"] },
+            "height": { "type": "integer", "description": "Scale to this height (default: project)" },
+            "loudness": { "type": "number", "description": "Normalize to this many LUFS, e.g. -14" },
+            "overwrite": { "type": "boolean", "description": "Replace an existing file; only if the user said so" }
+        }), wait()), &["path"]),
+    },
+    Tool {
+        name: "job_status",
+        description: "Waits for a running job (transcript, preview, export …) and returns its result, or its progress.",
+        write: false,
+        kind: Kind::Read,
+        schema: || obj(with(json!({ "job_id": { "type": "integer" } }), wait()), &["job_id"]),
+    },
+    Tool { name: "cancel_job", description: "Cancels a running job.", write: false, kind: Kind::Read, schema: || obj(json!({ "job_id": { "type": "integer" } }), &["job_id"]) },
+];
+
+pub(crate) fn list(read_only: bool) -> Vec<Value> {
+    TOOLS
+        .iter()
+        .filter(|t| !(read_only && t.write))
+        .map(|t| {
+            let mut schema = (t.schema)();
+            if t.write {
+                schema["properties"]["expected_revision"] = json!({ "type": "integer", "description": "Refuse if the project changed since this revision (e.g. by the user)" });
+            }
+            json!({
+                "name": t.name,
+                "description": t.description,
+                "inputSchema": schema,
+                "annotations": { "readOnlyHint": !t.write, "destructiveHint": matches!(t.name, "delete_clip" | "cut_ranges" | "export") }
+            })
+        })
+        .collect()
+}
+
+/// Tracks and clips; only what differs from the default is listed beyond place and source.
+pub(crate) fn timeline_json(p: &Project, from: Option<Time>, to: Option<Time>) -> Value {
+    let clip = |c: &Clip| {
+        let mut v = json!({
+            "clip_id": c.id.to_string(),
+            "label": c.label(p),
+            "start": c.start.as_secs_f64(),
+            "duration": c.duration.as_secs_f64(),
+            "end": c.end().as_secs_f64(),
+            "source_in": c.source_in.as_secs_f64(),
+        });
+        let mut set = |k: &str, on: bool, x: Value| {
+            if on {
+                v[k] = x;
+            }
+        };
+        match &c.content {
+            ClipContent::Media { media, .. } => {
+                set("media_id", true, json!(media.to_string()));
+                set("source_out", true, json!((c.source_in + c.source_span()).as_secs_f64()));
+            }
+            ClipContent::Text(t) => set("text", true, json!(t.text)),
+            ClipContent::Effect(f) | ClipContent::Filter(f) => set("effect", true, json!(f.id)),
+        }
+        set("speed", c.speed != 1.0, json!(c.speed));
+        set("volume_db", c.volume_db != 0.0, json!(round1(c.volume_db)));
+        set("opacity", c.opacity != 1.0, json!(c.opacity));
+        set("disabled", c.disabled, json!(true));
+        let t = c.transform;
+        set("place", t != Transform::default(), json!({ "x": t.x, "y": t.y, "scale": t.scale, "rotation": t.rotation_deg }));
+        set("crop", c.crop != Crop::default(), json!({ "left": c.crop.left, "right": c.crop.right, "top": c.crop.top, "bottom": c.crop.bottom }));
+        set("keyframes", !c.keyframes.is_empty(), json!(c.keyframes.0.iter().filter(|k| !k.1.is_empty()).map(|k| format!("{:?}", k.0)).collect::<Vec<_>>()));
+        set("reverse", c.fx.reverse, json!(true));
+        set("fade_in", c.fade_in > Time::ZERO, json!(c.fade_in.as_secs_f64()));
+        set("fade_out", c.fade_out > Time::ZERO, json!(c.fade_out.as_secs_f64()));
+        set("effects", !c.fx.effects.is_empty(), json!(c.fx.effects.iter().map(|f| &f.id).collect::<Vec<_>>()));
+        set("filter", c.fx.filter.is_some(), json!(c.fx.filter.as_ref().map(|f| &f.id)));
+        if let Some(t) = &c.transition_out {
+            set("transition_out", true, json!({ "id": t.id, "duration": t.duration.as_secs_f64() }));
+        }
+        v
+    };
+    json!({ "tracks": p
+        .timeline
+        .tracks
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let mut v = json!({
+                "index": i,
+                "track_id": t.id.to_string(),
+                "kind": format!("{:?}", t.kind),
+                "main": t.main, "locked": t.locked, "hidden": t.hidden, "muted": t.muted, "volume_db": t.volume_db,
+                "clips": t.clips.iter().filter(|c| from.is_none_or(|f| c.end() > f) && to.is_none_or(|e| c.start < e)).map(clip).collect::<Vec<_>>()
+            });
+            if let Some(n) = &t.name {
+                v["name"] = json!(n);
+            }
+            v
+        })
+        .collect::<Vec<_>>() })
+}
+
+/// Place on the timeline a call is about, for the live display
+fn place(p: &Project, a: &Value) -> Option<(Time, Time)> {
+    let list = |k: &str, f: &str, l: &str| -> Option<(Time, Time)> {
+        let v = a.get(k)?.as_array()?;
+        let t = |x: &Value, key: &str| x.as_f64().or_else(|| num(x, key)).map(Time::from_secs_f64);
+        Some((v.iter().filter_map(|x| t(x, f)).min()?, v.iter().filter_map(|x| t(x, l)).max()?))
+    };
+    if a.get("media_id").is_some() && a.get("times").is_some() {
+        return None; // source time
+    }
+    let point = |t: Time| (t, t);
+    list("ranges", "from", "to")
+        .or_else(|| list("times", "", ""))
+        .or_else(|| opt_secs(a, "at").map(point))
+        .or_else(|| {
+            let c = p.find_clip(*clip_list(a).ok()?.first()?)?.1;
+            Some((c.start, c.end()))
+        })
+        .or_else(|| match (opt_secs(a, "from"), opt_secs(a, "to")) {
+            (None, None) => None,
+            (f, t) => Some((f.unwrap_or(Time::ZERO), t.unwrap_or(p.duration()))),
+        })
+        .or_else(|| opt_secs(a, "start").map(|s| (s, s + opt_secs(a, "duration").unwrap_or(Time::ZERO))))
+        .map(|(x, y)| (x.max(Time::ZERO).min(p.duration()), y.max(Time::ZERO).min(p.duration())))
+}
+
+/// Volume at which a clip is silent
+const MUTED_DB: f32 = -60.0;
+
+/// Size of a video or picture in the frame at scale 1 (fitted)
+fn fitted(p: &Project, c: &Clip, (w, h): (u32, u32)) -> Option<(f32, f32)> {
+    let ClipContent::Media { media, .. } = c.content else { return None };
+    let m = p.media(media).filter(|m| m.kind != MediaKind::Audio && m.width > 0 && m.height > 0)?;
+    let k = (w as f32 / m.width as f32).min(h as f32 / m.height as f32);
+    Some((m.width as f32 * k, m.height as f32 * k))
+}
+
+/// Scale at which it covers the whole frame
+fn fill_scale(p: &Project, c: &Clip, (w, h): (u32, u32)) -> Option<f32> {
+    fitted(p, c, (w, h)).map(|(x, y)| (w as f32 / x).max(h as f32 / y))
+}
+
+/// Fixed place instead of a moving one
+fn place_at(c: &Clip, transform: Transform) -> Vec<EditOp> {
+    let mut keys = c.keyframes.clone();
+    for k in [Prop::X, Prop::Y, Prop::Scale] {
+        keys.0.remove(&k);
+    }
+    let mut ops = Vec::new();
+    if keys != c.keyframes {
+        ops.push(EditOp::SetKeyframes { clip: c.id, keyframes: keys });
+    }
+    ops.push(EditOp::SetTransform { clip: c.id, transform });
+    ops
+}
+
+/// x and y that put what the crop leaves of `c` into a corner
+fn corner_at(p: &Project, c: &Clip, crop: Crop, scale: f32, corner: &str) -> Option<(f32, f32)> {
+    let (right, down) = match corner {
+        "top_left" => (-1.0, -1.0),
+        "top_right" => (1.0, -1.0),
+        "bottom_left" => (-1.0, 1.0),
+        "bottom_right" => (1.0, 1.0),
+        _ => return None,
+    };
+    let (w, h) = (p.settings.width as f32, p.settings.height as f32);
+    let (cw, ch) = fitted(p, c, (p.settings.width, p.settings.height)).map(|s| (s.0 * scale, s.1 * scale))?;
+    let margin = w.min(h) * 0.04;
+    // the crop leaves the picture in place: its middle lies beside the middle of the clip
+    let (mx, my) = ((crop.left - crop.right) / 2.0 * cw, (crop.top - crop.bottom) / 2.0 * ch);
+    let (vw, vh) = (cw * (1.0 - crop.left - crop.right), ch * (1.0 - crop.top - crop.bottom));
+    Some(((right * (w / 2.0 - margin - vw / 2.0) - mx).round(), (down * (h / 2.0 - margin - vh / 2.0) - my).round()))
+}
+
+/// Put clips, in this order, directly before or after `n` on its track
+fn put_beside(d: &mut Document, src: &OpSource, list: &[ClipId], n: ClipId, before: bool) -> cl_core::Result<()> {
+    let far = d.project().duration() + Time::from_secs_f64(3600.0);
+    let track = d.project().find_clip(n).ok_or(CoreError::ClipNotFound(n))?.0.id;
+    // out of the way first: the places are only right once the gaps are closed
+    for (i, c) in list.iter().enumerate() {
+        d.apply(EditOp::MoveClip { clip: *c, track: Some(track), start: far + Time::from_secs_f64(36_000.0 * i as f64) }, src.clone())?;
+    }
+    let len = |d: &Document, c: ClipId| d.project().find_clip(c).map(|x| x.1.duration).ok_or(CoreError::ClipNotFound(c));
+    let edge = |d: &Document, c: ClipId| d.project().find_clip(c).map(|x| (x.0.main && d.project().settings.main_track_magnet, x.1.start, x.1.end())).ok_or(CoreError::ClipNotFound(c));
+    let (magnet, s, e) = edge(d, n)?;
+    let mut at = match (before, magnet) {
+        (true, true) => s,
+        (true, false) => {
+            let total = list.iter().try_fold(Time::ZERO, |a, c| Ok::<_, CoreError>(a + len(d, *c)?))?;
+            (s - total).max(Time::ZERO)
+        }
+        _ => e,
+    };
+    for c in list {
+        d.apply(EditOp::MoveClip { clip: *c, track: Some(track), start: at }, src.clone())?;
+        at = edge(d, *c)?.2;
+    }
+    Ok(())
+}
+
+/// `clip_id` or `clip_ids`
+fn clip_list(a: &Value) -> Result<Vec<ClipId>, ToolErr> {
+    let Some(l) = a.get("clip_ids").and_then(Value::as_array).filter(|l| !l.is_empty()) else { return Ok(vec![id(a, "clip_id")?]) };
+    let mut out: Vec<ClipId> = Vec::new();
+    for v in l {
+        let c = v.as_str().and_then(|s| s.parse().ok()).ok_or_else(|| ToolErr("'clip_ids': not a valid ID".into()))?;
+        if !out.contains(&c) {
+            out.push(c);
+        }
+    }
+    Ok(out)
+}
+
+impl McpServer {
+    pub(crate) fn project(&self) -> Project {
+        self.lock().project().clone()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Document> {
+        self.doc.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn fonts(&self) -> picture::Fonts {
+        self.fonts.as_ref().map(|f| f.lock().unwrap_or_else(|e| e.into_inner()).files()).unwrap_or_default()
+    }
+
+    /// One history step, only if the project is still at the revision the client expects.
+    /// `label` names it, otherwise the last op.
+    fn change<T>(&self, expected: Option<u64>, label: Option<&str>, f: impl FnOnce(&mut Document, &OpSource) -> cl_core::Result<T>) -> Result<T, ToolErr> {
+        let d = self.lock();
+        if let Some(r) = expected.filter(|r| *r != d.revision()) {
+            return err(format!("The project changed since revision {r} (now {}). Nothing was done; read list_timeline again.", d.revision()));
+        }
+        self.write(d, label, f)
+    }
+
+    /// The same for places worked out on `seen`: other changes do not matter as long as every clip
+    /// still lies where it was.
+    fn change_on<T>(&self, seen: &Project, label: &str, f: impl FnOnce(&mut Document, &OpSource) -> cl_core::Result<T>) -> Result<T, ToolErr> {
+        let d = self.lock();
+        if layout(d.project()) != layout(seen) {
+            return err(format!("The project changed while this was worked out (now revision {}). Nothing was done; read list_timeline again.", d.revision()));
+        }
+        self.write(d, Some(label), f)
+    }
+
+    fn write<T>(&self, mut d: std::sync::MutexGuard<'_, Document>, label: Option<&str>, f: impl FnOnce(&mut Document, &OpSource) -> cl_core::Result<T>) -> Result<T, ToolErr> {
+        let src = OpSource::Mcp(self.client_name());
+        let before = layout(d.project());
+        let r = match label {
+            Some(l) => d.transaction_as(l, |d| f(d, &src))?,
+            None => d.transaction(|d| f(d, &src))?,
+        };
+        self.know(before, &d);
+        Ok(r)
+    }
+
+    fn session(&self) -> std::sync::MutexGuard<'_, crate::Session> {
+        self.session.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// After a change of its own the client knows the new layout, if it knew the one before.
+    fn know(&self, before: u64, d: &Document) {
+        let mut s = self.session();
+        if s.layout == Some(before) {
+            s.layout = Some(layout(d.project()));
+        }
+    }
+
+    /// Times in `a` come from what the client read last: if the user has moved clips since, they
+    /// would hit the wrong place.
+    fn times_fit(&self, name: &str, a: &Value) -> Result<(), ToolErr> {
+        let timed = match name {
+            "cut_ranges" | "split_clip" | "trim_clip" | "move_range" | "copy_clip" | "animate_clip" | "add_text" => true,
+            "move_clip" | "add_media_clip" => a.get("start").is_some(),
+            "fill_room_tone" => a.get("ranges").is_some(),
+            _ => false,
+        };
+        let now = layout(self.lock().project());
+        if timed && self.session().layout.is_some_and(|l| l != now) {
+            return err("The user has moved, cut or added clips since you last read the timeline, so your times may be wrong. Nothing was done. Read again what your times come from: list_timeline, or get_transcript or find_pauses for the whole project.");
+        }
+        Ok(())
+    }
+
+    /// Tell the client what the user did in the window since its last call.
+    fn news(&self, o: &mut Out) {
+        let user: Vec<String> = {
+            let d = self.lock();
+            let mut s = self.session();
+            let last = s.last.replace(std::time::SystemTime::now());
+            let new = |e: &&cl_core::HistoryEntry| last.is_some_and(|l| e.at > l);
+            d.undo_entries().iter().rev().take_while(new).filter(|e| e.source == OpSource::Ui).take(8).map(|e| shown(&e.label).to_string()).collect()
+        };
+        let Some(v) = o.value.as_object_mut().filter(|_| !user.is_empty()) else { return };
+        v.insert("user_edited".into(), json!(user));
+        let mut s = self.session();
+        if !s.offered && !self.activity.background() {
+            s.offered = true;
+            v.insert("hint".into(), json!("The user is editing in the window at the same time. Go on, but tell them so and offer to work in the background (work_in_background), so that their view does not move."));
+        }
+    }
+
+    fn apply(&self, a: &Value, op: EditOp) -> Result<OpOutput, ToolErr> {
+        self.change(expected(a), None, |d, src| d.apply(op, src.clone()))
+    }
+
+    fn allowed(&self, what: &str) -> Result<(), ToolErr> {
+        if self.share.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        err(format!(
+            "The user has not allowed {what} to be passed on. Ask them to switch on \"Pictures and transcript for agents\" in Elapse under Settings → MCP interface. Pauses, scenes, beats, loudness and cutting work without it."
+        ))
+    }
+
+    pub(crate) fn call_tool(&self, name: &str, a: &Value) -> ToolResult {
+        let mut r = self.call_quietly(name, a);
+        if let Ok(o) = &mut r {
+            self.news(o);
+        }
+        r
+    }
+
+    fn call_quietly(&self, name: &str, a: &Value) -> ToolResult {
+        let tool = TOOLS
+            .iter()
+            .find(|t| t.name == name)
+            .ok_or_else(|| ToolErr(format!("Unknown tool: {name}")))?;
+        if tool.write && self.read_only {
+            return err("MCP access is set to read only");
+        }
+        if tool.write && self.closed.load(Ordering::Relaxed) {
+            return err("No project open");
+        }
+        // asking for a job is not an action of its own: the display follows the job itself
+        if matches!(name, "job_status" | "cancel_job" | "work_in_background") {
+            return self.run(name, a);
+        }
+        self.times_fit(name, a)?;
+        let (range, before) = {
+            let d = self.lock();
+            (place(d.project(), a), d.project().duration())
+        };
+        let seq = self.activity.begin(self.client_name(), tool.kind, range);
+        let mut moved = clip_list(a).unwrap_or_default();
+        if !moved.is_empty() {
+            self.activity.update(seq, |e| e.clips = moved.clone());
+        }
+        // also after a panic: the app would show the agent at work forever
+        struct End<'a>(&'a McpServer, u64);
+        impl Drop for End<'_> {
+            fn drop(&mut self) {
+                self.0.activity.end(self.1);
+            }
+        }
+        let end = End(self, seq);
+        let mut r = self.run(name, a);
+        if let Ok(o) = &mut r {
+            if let Some(job) = o.value.get("job_id").and_then(Value::as_u64) {
+                std::mem::forget(end);
+                let act = self.activity.clone();
+                self.jobs.at_end(job, move |o| {
+                    if let Some(i) = o.and_then(|o| o.images.first().cloned()) {
+                        act.update(seq, |e| e.image = Some(i));
+                    }
+                    act.end(seq);
+                });
+                return r;
+            }
+            if tool.write {
+                let d = self.lock();
+                let after = d.project().duration();
+                if let Some(v) = o.value.as_object_mut() {
+                    v.insert("revision".into(), json!(d.revision()));
+                    v.insert("project_duration".into(), json!(after.as_secs_f64()));
+                }
+                // the display follows the clip to its new place; a new clip is only known now
+                if let Some(l) = o.value.get("moved").and_then(Value::as_array) {
+                    moved = l.iter().filter_map(|c| c["clip_id"].as_str()?.parse().ok()).collect();
+                    self.activity.update(seq, |e| e.clips = moved.clone());
+                }
+                if let Some(c) = o.value.get("clip_id").and_then(Value::as_str).and_then(|c| c.parse().ok()) {
+                    moved = vec![c];
+                    self.activity.update(seq, |e| e.clips = moved.clone());
+                }
+                let to = moved.first().and_then(|c| d.project().find_clip(*c)).map(|(_, c)| (c.start, c.end()));
+                drop(d);
+                if to.is_some() {
+                    self.activity.update(seq, |e| e.range = to);
+                }
+                if tool.kind == Kind::Cut && after < before {
+                    self.activity.update(seq, |e| e.removed = Some(before - after));
+                }
+            }
+            if let Some(i) = o.images.first().cloned() {
+                self.activity.update(seq, |e| e.image = Some(i));
+            }
+        }
+        r
+    }
+
+    fn run(&self, name: &str, a: &Value) -> ToolResult {
+        let ok = || -> ToolResult { Ok(json!({ "ok": true }).into()) };
+        match name {
+            "guide" => {
+                let t = text(a, "topic").unwrap_or("start");
+                let Some(t) = guide::topic(t) else { return err(format!("Unknown topic '{t}'")) };
+                Ok(json!({ "guide": t }).into())
+            }
+            "project_info" => {
+                let doc = self.lock();
+                let p = doc.project();
+                Ok(json!({
+                    "name": p.name,
+                    "revision": doc.revision(),
+                    "width": p.settings.width, "height": p.settings.height,
+                    "fps": p.settings.fps.as_f64(),
+                    "aspect": format!("{:?}", p.settings.aspect),
+                    "duration": p.duration().as_secs_f64(),
+                    "tracks": p.timeline.tracks.len(),
+                    "clips": p.timeline.tracks.iter().map(|t| t.clips.len()).sum::<usize>(),
+                    "media": p.media.len(),
+                    "main_track_magnet": p.settings.main_track_magnet,
+                    // open compound clips, outermost first: the timeline tools work inside the last
+                    "open": p.open.iter().filter_map(|o| p.sequences.iter().find(|s| s.id == o.0).map(|s| s.name.clone())).collect::<Vec<_>>(),
+                    "allowed": {
+                        "edit": !self.read_only && !self.closed.load(Ordering::Relaxed),
+                        "pictures_and_transcript": self.share.load(Ordering::Relaxed),
+                    },
+                }).into())
+            }
+            "work_in_background" => {
+                let on = flag(a, "on", true);
+                self.activity.set_background(on);
+                Ok(json!({ "background": on }).into())
+            }
+            "list_timeline" => {
+                let d = self.lock();
+                let mut v = timeline_json(d.project(), opt_secs(a, "from"), opt_secs(a, "to"));
+                self.session().layout = Some(layout(d.project()));
+                v["revision"] = json!(d.revision());
+                Ok(v.into())
+            }
+            "get_clip" => {
+                let c: ClipId = id(a, "clip_id")?;
+                let d = self.lock();
+                let (t, c) = d.project().find_clip(c).ok_or_else(|| ToolErr(format!("Clip {c} not found")))?;
+                Ok(json!({ "track_id": t.id.to_string(), "clip": c }).into())
+            }
+            "list_media" => {
+                let doc = self.lock();
+                Ok(json!({ "media": doc.project().media.iter().map(|m| json!({
+                    "id": m.id.to_string(), "path": m.path, "kind": format!("{:?}", m.kind),
+                    "duration": m.duration.as_secs_f64(), "width": m.width, "height": m.height,
+                    "fps": m.fps.map(|f| f.as_f64()), "has_audio": m.has_audio, "video_codec": m.video_codec, "audio_codec": m.audio_codec,
+                })).collect::<Vec<_>>() }).into())
+            }
+            "list_fonts" => {
+                let Some(f) = &self.fonts else {
+                    return Ok(json!({ "fonts": [] }).into());
+                };
+                let lib = f.lock().unwrap();
+                Ok(json!({ "fonts": lib
+                    .families()
+                    .iter()
+                    .map(|(fam, faces)| json!({
+                        "family": fam,
+                        "styles": faces.iter().map(|f| &f.info.style).collect::<Vec<_>>(),
+                        "variable": faces.iter().any(|f| f.info.is_variable()),
+                    }))
+                    .collect::<Vec<_>>() }).into())
+            }
+            "list_catalog" => {
+                use cl_fx::catalog::Kind as K;
+                let kind = match text(a, "kind") {
+                    Some("transition") => K::Transition,
+                    Some("effect") => K::Effect,
+                    Some("filter") => K::Filter,
+                    _ => return err("'kind' must be 'transition', 'effect' or 'filter'"),
+                };
+                Ok(json!({ "entries": cl_fx::catalog::list(kind).iter().map(|e| json!({ "id": e.id, "name": e.name, "category": e.category() })).collect::<Vec<_>>() }).into())
+            }
+            "history" => {
+                let doc = self.lock();
+                Ok(json!({ "steps": doc
+                    .history()
+                    .map(|(l, s)| json!({ "label": shown(l), "source": s }))
+                    .collect::<Vec<_>>() }).into())
+            }
+            "import_media" => {
+                let path = PathBuf::from(text(a, "path").ok_or_else(|| ToolErr("'path' is missing".into()))?);
+                if !path.is_file() {
+                    return err(format!("File not found: {}", path.display()));
+                }
+                // the same file again: the one that is there, not a second entry
+                if let Some(m) = self.lock().project().media.iter().find(|m| m.path == path) {
+                    return Ok(json!({ "media_id": m.id.to_string(), "kind": format!("{:?}", m.kind), "duration": m.duration.as_secs_f64(), "already_imported": true }).into());
+                }
+                let m = cl_media::probe(&path)?;
+                let out = json!({ "media_id": m.id.to_string(), "kind": format!("{:?}", m.kind), "duration": m.duration.as_secs_f64(), "width": m.width, "height": m.height, "has_audio": m.has_audio });
+                self.apply(a, EditOp::ImportMedia { media: m })?;
+                Ok(out.into())
+            }
+            "add_media_clip" => {
+                let mid: MediaId = id(a, "media_id")?;
+                let (m, end) = {
+                    let d = self.lock();
+                    (d.project().media(mid).cloned().ok_or_else(|| ToolErr(format!("Media {mid} not found")))?, d.project().duration())
+                };
+                let source_in = opt_secs(a, "source_in").unwrap_or(Time::ZERO).max(Time::ZERO);
+                let still = m.kind == MediaKind::Image;
+                if !still && m.duration > Time::ZERO && source_in >= m.duration {
+                    return err(format!("'source_in' is behind the end of the file ({} s)", m.duration.as_secs_f64()));
+                }
+                let dur = opt_secs(a, "duration").unwrap_or(if still { Time::from_secs_f64(5.0) } else { m.duration - source_in });
+                let mut clip = Clip::new(ClipContent::Media { media: mid, kind: m.kind }, opt_secs(a, "start").unwrap_or(end), dur);
+                if !still {
+                    clip.source_in = source_in;
+                }
+                self.added(a, EditOp::AddClip { track: opt_id(a, "track_id")?, clip })
+            }
+            "add_text" => {
+                let mut style = TextStyle {
+                    text: text(a, "text").unwrap_or_default().to_string(),
+                    ..Default::default()
+                };
+                text_style(&mut style, a)?;
+                style.uppercase = flag(a, "uppercase", false);
+                let mut clip = Clip::new(ClipContent::Text(style), secs(a, "start")?, secs(a, "duration")?);
+                let h = self.lock().project().settings.height as f32;
+                clip.transform.y = match text(a, "position") {
+                    None | Some("center") => 0.0,
+                    // clear of the buttons and texts that players and apps put at the edge
+                    Some("top") => (h * -0.34).round(),
+                    Some("bottom") => (h * 0.32).round(),
+                    Some(o) => return err(format!("'position' must be top, center or bottom, not '{o}'")),
+                };
+                (clip.transform.x, clip.transform.y) = (num(a, "x").map_or(0.0, |v| v as f32), num(a, "y").map_or(clip.transform.y, |v| v as f32));
+                let half = Time(clip.duration.0 / 2);
+                let anim = |k: &str| -> Result<Option<AnimRef>, ToolErr> {
+                    let Some(n) = text(a, k).filter(|n| *n != "none") else { return Ok(None) };
+                    let n = n.replace('_', "-");
+                    if !ANIMATIONS.iter().any(|x| x.0 == n) {
+                        return err(format!("Unknown animation '{n}'. There are: {}", ANIMATIONS.iter().map(|x| x.0).collect::<Vec<_>>().join(", ")));
+                    }
+                    Ok(Some(AnimRef { id: n, duration: Time(500_000).min(half) }))
+                };
+                (clip.anim.intro, clip.anim.outro) = (anim("animate_in")?, anim("animate_out")?);
+                self.added(a, EditOp::AddClip { track: None, clip })
+            }
+            "split_clip" => self.split_clip(a),
+            "trim_clip" => {
+                let edge = match text(a, "edge") {
+                    Some("start") => Edge::Start,
+                    Some("end") => Edge::End,
+                    _ => return err("'edge' must be 'start' or 'end'"),
+                };
+                let clip = id(a, "clip_id")?;
+                self.apply(a, EditOp::TrimClip { clip, edge, to: secs(a, "to")? })?;
+                Ok(self.where_is(clip).into())
+            }
+            "delete_clip" => {
+                self.apply(a, EditOp::RemoveClip { clip: id(a, "clip_id")? })?;
+                ok()
+            }
+            "move_clip" => self.move_clip(a),
+            "move_range" => self.move_range(a),
+            "copy_clip" => {
+                let from: ClipId = id(a, "clip_id")?;
+                let (track, mut clip) = self.lock().project().find_clip(from).map(|(t, c)| (t.id, c.clone())).ok_or_else(|| ToolErr(format!("Clip {from} not found")))?;
+                (clip.id, clip.start) = (ClipId::new(), secs(a, "start")?);
+                if a.get("from").is_some() || a.get("to").is_some() {
+                    return self.copy_part(a, from, clip, track);
+                }
+                if flag(a, "new_track", false) {
+                    let (c, kind, id) = (clip.clone(), clip.kind(), clip.id);
+                    self.change(expected(a), Some("Paste clips"), |d, src| {
+                        let index = d.project().timeline.tracks.len();
+                        d.apply(EditOp::InsertTrack { index, kind }, src.clone())?;
+                        let t = d.project().timeline.tracks.last().ok_or(CoreError::InvalidValue)?.id;
+                        d.apply(EditOp::AddClip { track: Some(t), clip: c }, src.clone())
+                    })?;
+                    let mut v = self.where_is(id);
+                    v["clip_id"] = json!(id.to_string());
+                    return Ok(v.into());
+                }
+                self.added(a, EditOp::AddClip { track: Some(opt_id(a, "track_id")?.unwrap_or(track)), clip })
+            }
+            "animate_clip" => self.animate_clip(a),
+            "set_clip" => self.set_clip(a),
+            "set_transition" => {
+                let clip: ClipId = id(a, "clip_id")?;
+                let transition = match a.get("transition") {
+                    Some(Value::Null) => None,
+                    Some(Value::String(t)) => {
+                        if cl_fx::catalog::get(cl_fx::catalog::Kind::Transition, t).is_none() {
+                            return err(format!("Unknown transition '{t}', see list_catalog"));
+                        }
+                        Some(TransitionRef { id: t.clone(), duration: opt_secs(a, "duration").unwrap_or(Time::from_secs_f64(0.5)) })
+                    }
+                    _ => return err("'transition' is missing (an ID or null)"),
+                };
+                if transition.is_some() {
+                    let d = self.lock();
+                    let (t, c) = d.project().find_clip(clip).ok_or_else(|| ToolErr(format!("Clip {clip} not found")))?;
+                    if !t.clips.iter().any(|n| (n.start - c.end()).0.abs() <= 1) {
+                        return err("No clip follows directly after this one on its track");
+                    }
+                }
+                self.apply(a, EditOp::SetTransition { clip, transition })?;
+                ok()
+            }
+            "set_format" => {
+                let mut s = self.lock().project().settings.clone();
+                if let Some(asp) = text(a, "aspect") {
+                    let preset = AspectPreset::PRESETS
+                        .iter()
+                        .find(|(n, _)| *n == asp)
+                        .map(|(_, p)| *p)
+                        .ok_or_else(|| ToolErr(format!("Unknown aspect ratio '{asp}'")))?;
+                    s.apply_aspect(preset);
+                }
+                if let (Some(w), Some(h)) = (a.get("width").and_then(Value::as_u64), a.get("height").and_then(Value::as_u64)) {
+                    if !(16..=16384).contains(&w) || !(16..=16384).contains(&h) {
+                        return err("Resolution must be between 16 and 16384");
+                    }
+                    s.width = w as u32 & !1;
+                    s.height = h as u32 & !1;
+                    s.aspect = AspectPreset::Custom;
+                }
+                if let Some(f) = text(a, "fps") {
+                    s.fps = Rational::parse(f)
+                        .filter(|r| r.as_f64() > 0.0 && r.as_f64() <= 240.0)
+                        .ok_or_else(|| ToolErr(format!("Invalid frame rate '{f}'")))?;
+                }
+                let mut out = json!({ "width": s.width, "height": s.height, "fps": s.fps.as_f64() });
+                if !flag(a, "fill", false) {
+                    self.apply(a, EditOp::SetSettings { settings: s })?;
+                    return Ok(out.into());
+                }
+                let mut ops = Vec::new();
+                {
+                    let d = self.lock();
+                    let p = d.project();
+                    for c in p.timeline.tracks.iter().filter(|t| !t.locked).flat_map(|t| &t.clips) {
+                        // small overlays keep their place
+                        let small = c.transform.scale < 0.95 || c.keyframes.0.get(&Prop::Scale).is_some_and(|l| l.iter().any(|k| k.v < 0.95));
+                        if let Some(scale) = fill_scale(p, c, (s.width, s.height)).filter(|_| !small) {
+                            ops.extend(place_at(c, Transform { x: 0.0, y: 0.0, scale, ..c.transform }));
+                        }
+                    }
+                }
+                out["filled_clips"] = json!(ops.iter().filter(|o| matches!(o, EditOp::SetTransform { .. })).count());
+                self.change(expected(a), Some("Project settings"), |d, src| {
+                    d.apply(EditOp::SetSettings { settings: s }, src.clone())?;
+                    ops.into_iter().try_for_each(|o| d.apply(o, src.clone()).map(|_| ()))
+                })?;
+                Ok(out.into())
+            }
+            "apply_ops" => {
+                let raw = a.get("ops").and_then(Value::as_array).ok_or_else(|| ToolErr("'ops' is missing".into()))?;
+                let mut ops = Vec::with_capacity(raw.len());
+                for (i, r) in raw.iter().enumerate() {
+                    let op: EditOp = serde_json::from_value(r.clone()).map_err(|e| ToolErr(format!("Op {i}: {e}. Nothing was applied.")))?;
+                    // any file as "font" would leave the machine with the next archive; no tool needs it
+                    if contains_font(&op) {
+                        return err(format!("Op {i}: add_project_font is not allowed. Nothing was applied."));
+                    }
+                    ops.push(op);
+                }
+                let mut at = 0;
+                let label = if ops.len() == 1 { ops[0].label() } else { "Multiple changes".into() };
+                let r = self.change(expected(a), Some(&label), |d, src| {
+                    ops.into_iter()
+                        .enumerate()
+                        .map(|(i, op)| {
+                            at = i;
+                            d.apply(op, src.clone())
+                        })
+                        .collect::<cl_core::Result<Vec<_>>>()
+                });
+                match r {
+                    Ok(o) => Ok(json!({ "results": o }).into()),
+                    Err(ToolErr(e)) if e.starts_with("The project changed") => err(e),
+                    Err(ToolErr(e)) => err(format!("Op {at}: {e}. Nothing was applied.")),
+                }
+            }
+            "undo" => {
+                let mut d = self.lock();
+                if let Some(r) = expected(a).filter(|r| *r != d.revision()) {
+                    return err(format!("The project changed since revision {r} (now {})", d.revision()));
+                }
+                let before = layout(d.project());
+                let label = if flag(a, "include_user", false) {
+                    d.undo()?
+                } else {
+                    let own = |s: &OpSource| matches!(s, OpSource::Mcp(_));
+                    if !d.undo_entries().iter().any(|e| own(&e.source)) && !d.undo_entries().is_empty() {
+                        return err("The last steps were made by the user in the window, not by you. Ask first, then pass include_user:true.");
+                    }
+                    d.undo_own(own)?
+                };
+                self.know(before, &d);
+                Ok(json!({ "undone": shown(&label) }).into())
+            }
+            "redo" => {
+                let mut d = self.lock();
+                let before = layout(d.project());
+                let own = |s: &OpSource| matches!(s, OpSource::Mcp(_));
+                let label = if flag(a, "include_user", false) {
+                    d.redo()?
+                } else {
+                    let users = d.redo_entries().last().is_some_and(|e| !own(&e.source));
+                    match d.redo_own(own) {
+                        Err(CoreError::NothingToRedo) if users => return err("The step undone last was the user's, not your own. Ask first, then pass include_user:true."),
+                        r => r?,
+                    }
+                };
+                self.know(before, &d);
+                Ok(json!({ "redone": shown(&label) }).into())
+            }
+            "job_status" => self.jobs.status(job_id(a)?, wait_secs(a)),
+            "cancel_job" => Ok(json!({ "state": self.jobs.cancel(job_id(a)?)? }).into()),
+            "cut_ranges" => self.cut_ranges(a),
+            "export" => self.export(a),
+            "render_preview" => self.preview(a),
+            "look_at" => self.look_at(a),
+            _ => self.analyze(name, a),
+        }
+    }
+
+    fn added(&self, a: &Value, op: EditOp) -> ToolResult {
+        match self.apply(a, op)? {
+            OpOutput::Clip(c) => {
+                let mut v = self.where_is(c);
+                v["clip_id"] = json!(c.to_string());
+                Ok(v.into())
+            }
+            o => Ok(json!({ "output": o }).into()),
+        }
+    }
+
+    /// Where a clip ended up (magnet, source end and neighbours can change the wish)
+    fn where_is(&self, c: ClipId) -> Value {
+        match self.lock().project().find_clip(c) {
+            Some((t, c)) => json!({ "ok": true, "track_id": t.id.to_string(), "start": c.start.as_secs_f64(), "end": c.end().as_secs_f64(), "source_in": c.source_in.as_secs_f64() }),
+            None => json!({ "ok": true }),
+        }
+    }
+
+    fn move_clip(&self, a: &Value) -> ToolResult {
+        let mut list = clip_list(a)?;
+        let (before, after): (Option<ClipId>, Option<ClipId>) = (opt_id(a, "before_clip")?, opt_id(a, "after_clip")?);
+        let (start, by) = (opt_secs(a, "start"), num(a, "by"));
+        let new_track = flag(a, "new_track", false);
+        let track: Option<TrackId> = opt_id(a, "track_id")?;
+        let ways = [before.is_some(), after.is_some(), start.is_some(), by.is_some()].iter().filter(|x| **x).count();
+        if ways > 1 || (ways == 0 && track.is_none() && !new_track) {
+            return err("Say where to: one of 'start', 'by', 'before_clip' or 'after_clip', and/or a track. Nothing was moved.");
+        }
+        if new_track && (track.is_some() || before.or(after).is_some()) {
+            return err("'new_track' does not go together with a track or a neighbour. Nothing was moved.");
+        }
+        let next_to = before.or(after);
+        if next_to.is_some_and(|n| list.contains(&n)) {
+            return err("A clip can't be moved next to itself. Nothing was moved.");
+        }
+        let d = self.lock();
+        let p = d.project();
+        let fps = p.settings.fps;
+        let mut old = Vec::new();
+        for c in &list {
+            let (t, c) = p.find_clip(*c).ok_or_else(|| ToolErr(format!("Clip {c} not found. Nothing was moved.")))?;
+            old.push((c.id, t.id, c.start, c.kind()));
+        }
+        drop(d);
+        // pictures change on frames, sound may lie anywhere
+        let grid = |t: Time, k: TrackKind| if k == TrackKind::Audio { t } else { t.snap_to_frame(fps) }.max(Time::ZERO);
+        let label = if list.len() > 1 { "Move clips" } else { "Move clip" };
+        self.change(expected(a), Some(label), |d, src| {
+            if let Some(n) = next_to {
+                return put_beside(d, src, &list, n, before.is_some());
+            }
+            let first = old[0].2;
+            let delta = match (start, by) {
+                (Some(s), _) => grid(s, old[0].3) - first,
+                (_, Some(b)) => grid(first + Time::from_secs_f64(b), old[0].3) - first,
+                _ => Time::ZERO,
+            };
+            // the leading one first, so that none runs into another that still has to move
+            let mut order = old.clone();
+            order.sort_by_key(|o| if delta > Time::ZERO { -o.2 .0 } else { o.2 .0 });
+            let mut target = track;
+            for (c, _, at, _) in order {
+                let to = (at + delta).max(Time::ZERO);
+                if new_track && target.is_none() {
+                    let index = d.project().timeline.tracks.len();
+                    if let OpOutput::Track(t) = d.apply(EditOp::MoveClipToNewTrack { clip: c, index, start: to }, src.clone())? {
+                        target = Some(t);
+                    }
+                    continue;
+                }
+                d.apply(EditOp::MoveClip { clip: c, track: target, start: to }, src.clone())?;
+            }
+            Ok(())
+        })?;
+        // asked for a time, but the main track only knows an order
+        let d = self.lock();
+        let magnet = next_to.is_none() && d.project().settings.main_track_magnet && list.iter().any(|c| d.project().find_clip(*c).is_some_and(|(t, _)| t.main));
+        drop(d);
+        let note = |v: &mut Value| {
+            if magnet {
+                v["note"] = json!("The main track has no gaps: a time only decides the order. Use before_clip or after_clip for that, new_track for a free place.");
+            }
+        };
+        if list.len() == 1 {
+            let mut v = self.where_is(list.remove(0));
+            note(&mut v);
+            return Ok(v.into());
+        }
+        let mut v = json!({ "clips": self.places(&list) });
+        note(&mut v);
+        Ok(v.into())
+    }
+
+    fn animate_clip(&self, a: &Value) -> ToolResult {
+        let clip: ClipId = id(a, "clip_id")?;
+        let c = self.lock().project().find_clip(clip).map(|x| x.1.clone()).ok_or_else(|| ToolErr(format!("Clip {clip} not found")))?;
+        if c.kind() == TrackKind::Audio {
+            return err("A sound has no place in the picture");
+        }
+        let points = a.get("points").and_then(Value::as_array).ok_or_else(|| ToolErr("'points' is missing".into()))?;
+        const PROPS: [(&str, Prop, f64, f64); 5] = [("x", Prop::X, -1e5, 1e5), ("y", Prop::Y, -1e5, 1e5), ("scale", Prop::Scale, 0.01, 100.0), ("rotation", Prop::Rotation, -36_000.0, 36_000.0), ("opacity", Prop::Opacity, 0.0, 1.0)];
+        let mut keys = c.keyframes.clone();
+        for (name, prop, min, max) in PROPS {
+            if points.is_empty() {
+                keys.0.remove(&prop);
+            }
+            let mut list: Vec<Keyframe> = Vec::new();
+            for (i, x) in points.iter().enumerate() {
+                let Some(at) = num(x, "at").map(Time::from_secs_f64) else { return err(format!("Point {i}: 'at' is missing. Nothing was changed.")) };
+                // half a frame of slack: ends are often written rounded
+                if at.0 < c.start.0 - 20_000 || at.0 > c.end().0 + 20_000 {
+                    return err(format!("Point {i}: {} s is outside the clip ({} … {} s). Nothing was changed.", ms(at), ms(c.start), ms(c.end())));
+                }
+                let ease = match text(x, "ease").unwrap_or("smooth") {
+                    "smooth" => Ease::EaseInOut,
+                    "linear" => Ease::Linear,
+                    "in" => Ease::EaseIn,
+                    "out" => Ease::EaseOut,
+                    "hold" => Ease::Hold,
+                    e => return err(format!("Point {i}: unknown ease '{e}'. Nothing was changed.")),
+                };
+                if let Some(v) = num(x, name) {
+                    list.push(Keyframe { t: (at.max(c.start).min(c.end())) - c.start, v: v.clamp(min, max) as f32, ease });
+                }
+            }
+            if !list.is_empty() {
+                list.sort_by_key(|k| k.t);
+                list.dedup_by_key(|k| k.t);
+                keys.0.insert(prop, list);
+            }
+        }
+        if keys == c.keyframes {
+            return err("Nothing to change: each point needs at least one of x, y, scale, rotation, opacity");
+        }
+        self.apply(a, EditOp::SetKeyframes { clip, keyframes: keys })?;
+        Ok(self.where_is(clip).into())
+    }
+
+    fn set_clip(&self, a: &Value) -> ToolResult {
+        let list = clip_list(a)?;
+        let p = self.project();
+        let mut ops = Vec::new();
+        for clip in &list {
+            let c = p.find_clip(*clip).ok_or_else(|| ToolErr(format!("Clip {clip} not found. Nothing was changed.")))?.1;
+            ops.extend(self.clip_ops(&p, c, a)?);
+        }
+        if ops.is_empty() {
+            return err("Nothing to change: pass at least one property");
+        }
+        let op = if ops.len() == 1 { ops.remove(0) } else { EditOp::Batch { label: String::new(), ops } };
+        self.apply(a, op)?;
+        if let [clip] = list[..] {
+            return Ok(self.where_is(clip).into());
+        }
+        Ok(json!({ "clips": self.places(&list) }).into())
+    }
+
+    /// The ops that give `c` the properties in `a`
+    fn clip_ops(&self, p: &Project, c: &Clip, a: &Value) -> Result<Vec<EditOp>, ToolErr> {
+        let (clip, c) = (c.id, c.clone());
+        let mut ops = Vec::new();
+        let f = |k: &str| num(a, k).map(|v| v as f32);
+        // keyframes would win over the fixed value: the change would show nowhere
+        let mut keys = c.keyframes.clone();
+        for (k, prop) in [("volume_db", Prop::Volume), ("opacity", Prop::Opacity), ("x", Prop::X), ("y", Prop::Y), ("scale", Prop::Scale), ("rotation", Prop::Rotation)] {
+            let set = a.get(k).is_some() || (prop == Prop::Volume && a.get("muted").is_some()) || (matches!(prop, Prop::X | Prop::Y | Prop::Scale) && (a.get("corner").is_some() || flag(a, "fill", false)));
+            if set {
+                keys.0.remove(&prop);
+            }
+        }
+        if keys != c.keyframes {
+            ops.push(EditOp::SetKeyframes { clip, keyframes: keys });
+        }
+        let muted = a.get("muted").and_then(Value::as_bool);
+        if let Some(volume_db) = muted.map(|m| if m { MUTED_DB } else { 0.0 }).filter(|v| *v == MUTED_DB || f("volume_db").is_none()).or(f("volume_db")) {
+            ops.push(EditOp::SetVolume { clip, volume_db });
+        }
+        if let Some(opacity) = f("opacity") {
+            ops.push(EditOp::SetOpacity { clip, opacity });
+        }
+        // before the fades: they are limited to the clip's length
+        if let Some(speed) = f("speed") {
+            ops.push(EditOp::SetSpeed { clip, speed });
+        }
+        if a.get("fade_in").is_some() || a.get("fade_out").is_some() {
+            ops.push(EditOp::SetFades { clip, fade_in: opt_secs(a, "fade_in").unwrap_or(c.fade_in).max(Time::ZERO), fade_out: opt_secs(a, "fade_out").unwrap_or(c.fade_out).max(Time::ZERO) });
+        }
+        let mut crop = c.crop;
+        if let Some(k) = a.get("crop").filter(|k| k.is_object()) {
+            let g = |n: &str, old: f32| num(k, n).map_or(old, |v| v as f32);
+            crop = Crop { left: g("left", crop.left), right: g("right", crop.right), top: g("top", crop.top), bottom: g("bottom", crop.bottom) };
+            ops.push(EditOp::SetCrop { clip, crop });
+        }
+        let (corner, fill) = (text(a, "corner"), flag(a, "fill", false));
+        if corner.is_some() || fill || ["x", "y", "scale", "rotation"].iter().any(|k| a.get(*k).is_some()) {
+            let mut t = c.transform;
+            if corner.is_some() || fill {
+                let size = (p.settings.width, p.settings.height);
+                let Some(cover) = fill_scale(p, &c, size) else { return err("'corner' and 'fill' are for videos and pictures; place other clips with x and y") };
+                t = Transform { x: 0.0, y: 0.0, scale: cover, ..t };
+                if let Some(k) = corner {
+                    t.scale = f("scale").unwrap_or(0.3).clamp(0.01, 100.0);
+                    (t.x, t.y) = corner_at(p, &c, crop, t.scale, k).ok_or_else(|| ToolErr(format!("'corner': '{k}' is not one of top_left, top_right, bottom_left, bottom_right")))?;
+                }
+            }
+            ops.push(EditOp::SetTransform { clip, transform: Transform { x: f("x").unwrap_or(t.x), y: f("y").unwrap_or(t.y), scale: f("scale").unwrap_or(t.scale).clamp(0.01, 100.0), rotation_deg: f("rotation").unwrap_or(t.rotation_deg) } });
+        }
+        if a.get("flip_h").is_some() || a.get("flip_v").is_some() {
+            let mut fx = c.fx.clone();
+            (fx.flip_h, fx.flip_v) = (flag(a, "flip_h", fx.flip_h), flag(a, "flip_v", fx.flip_v));
+            ops.push(EditOp::SetFx { clip, fx });
+        }
+        if let Some(disabled) = a.get("disabled").and_then(Value::as_bool) {
+            ops.push(EditOp::SetClipDisabled { clip, disabled });
+        }
+        if ["text", "font_family", "size", "color"].iter().any(|k| a.get(*k).is_some()) {
+            let ClipContent::Text(mut style) = c.content else { return err("Not a text clip") };
+            if let Some(t) = text(a, "text") {
+                style.set_text(t.to_string(), None);
+            }
+            text_style(&mut style, a)?;
+            ops.push(EditOp::SetText { clip, style });
+        }
+        Ok(ops)
+    }
+
+    fn split_clip(&self, a: &Value) -> ToolResult {
+        let clip: ClipId = id(a, "clip_id")?;
+        let mut times: Vec<Time> = a.get("times").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_f64).map(Time::from_secs_f64).collect();
+        if times.is_empty() {
+            times.push(secs(a, "at")?);
+        }
+        times.sort();
+        times.dedup();
+        let mut parts = vec![clip];
+        self.change(expected(a), Some("Split"), |d, src| {
+            for t in &times {
+                let last = parts[parts.len() - 1];
+                if let OpOutput::Clip(c) = d.apply(EditOp::SplitClip { clip: last, at: *t }, src.clone())? {
+                    parts.push(c);
+                }
+            }
+            Ok(())
+        })?;
+        Ok(json!({ "parts": self.places(&parts), "right_clip_id": parts[parts.len() - 1].to_string() }).into())
+    }
+
+    /// `where_is` for several, with their IDs
+    fn places(&self, list: &[ClipId]) -> Vec<Value> {
+        list.iter()
+            .map(|c| {
+                let mut v = self.where_is(*c);
+                v["clip_id"] = json!(c.to_string());
+                v
+            })
+            .collect()
+    }
+
+    /// Copy only `from` … `to` of `clip`: the whole goes behind everything, is trimmed there and
+    /// then moved to its place.
+    fn copy_part(&self, a: &Value, of: ClipId, mut clip: Clip, track: TrackId) -> ToolResult {
+        let (old, fps) = {
+            let d = self.lock();
+            let c = d.project().find_clip(of).ok_or_else(|| ToolErr(format!("Clip {of} not found")))?.1.clone();
+            (c, d.project().settings.fps)
+        };
+        let edge = |k: &str, or: Time| opt_secs(a, k).map_or(or, |t| if old.kind() == TrackKind::Audio { t } else { t.snap_to_frame(fps) }).max(old.start).min(old.end());
+        let (from, to) = (edge("from", old.start), edge("to", old.end()));
+        if to <= from {
+            return err(format!("'from' … 'to' must lie inside the clip ({} … {} s). Nothing was copied.", old.start.as_secs_f64(), old.end().as_secs_f64()));
+        }
+        let (id, start, kind) = (clip.id, clip.start, clip.kind());
+        let (fresh, wanted) = (flag(a, "new_track", false), opt_id(a, "track_id")?.unwrap_or(track));
+        self.change(expected(a), Some("Paste clips"), |d, src| {
+            let t = if fresh {
+                let index = d.project().timeline.tracks.len();
+                d.apply(EditOp::InsertTrack { index, kind }, src.clone())?;
+                d.project().timeline.tracks.last().ok_or(CoreError::InvalidValue)?.id
+            } else {
+                wanted
+            };
+            clip.start = d.project().duration() + Time::from_secs_f64(3600.0);
+            d.apply(EditOp::AddClip { track: Some(t), clip }, src.clone())?;
+            // the magnet may have put it elsewhere: always from where it lies
+            let at = |d: &Document| d.project().find_clip(id).map(|x| x.1.start).ok_or(CoreError::ClipNotFound(id));
+            let end = at(d)? + (to - old.start);
+            d.apply(EditOp::TrimClip { clip: id, edge: Edge::End, to: end }, src.clone())?;
+            let begin = at(d)? + (from - old.start);
+            d.apply(EditOp::TrimClip { clip: id, edge: Edge::Start, to: begin }, src.clone())?;
+            d.apply(EditOp::MoveClip { clip: id, track: Some(t), start }, src.clone())
+        })?;
+        let mut v = self.where_is(id);
+        v["clip_id"] = json!(id.to_string());
+        Ok(v.into())
+    }
+
+    fn move_range(&self, a: &Value) -> ToolResult {
+        let (from, to, before) = (secs(a, "from")?, secs(a, "to")?, secs(a, "before")?);
+        let snap = match text(a, "snap").unwrap_or("auto") {
+            "auto" => None,
+            "frame" => Some(Snap::Frame),
+            _ => return err("'snap' must be auto or frame"),
+        };
+        let (p, rev) = {
+            let d = self.lock();
+            (d.project().clone(), d.revision())
+        };
+        if let Some(r) = expected(a).filter(|r| *r != rev) {
+            return err(format!("The project changed since revision {r} (now {rev}). Nothing was moved; read list_timeline again."));
+        }
+        let Some(main) = p.timeline.tracks.iter().find(|t| t.main && !t.locked) else { return err("There is no unlocked main track") };
+        if !p.settings.main_track_magnet {
+            return err("The magnet of the main track is off: use split_clip and move_clip. Nothing was moved.");
+        }
+        let ears = sense::speech_track(&p);
+        let spot = |t: Time| self.spot(&p, ears, snap, Time(60_000), t.min(main.end())).map_err(ToolErr);
+        let (from, to, before) = (spot(from)?, spot(to)?, spot(before)?);
+        if to <= from {
+            return err("'to' must be after 'from'. Nothing was moved.");
+        }
+        if before >= from && before <= to {
+            return err("'before' lies inside the range or at its edge: it is there already. Nothing was moved.");
+        }
+        let track = main.id;
+        let moved = self.change_on(&p, "Move clips", |d, src| {
+            for t in [from, to, before] {
+                let hit = d.project().timeline.tracks.iter().find(|x| x.id == track).and_then(|x| x.clips.iter().find(|c| c.start < t && t < c.end())).map(|c| c.id);
+                if let Some(clip) = hit {
+                    d.apply(EditOp::SplitClip { clip, at: t }, src.clone())?;
+                }
+            }
+            let clips = &d.project().timeline.tracks.iter().find(|x| x.id == track).ok_or(CoreError::InvalidValue)?.clips;
+            // a µs of slack: the parts of a split can lie one apart
+            let within = |t: Time, a: Time, b: Time| t.0 >= a.0 - 1 && t.0 < b.0 - 1;
+            let list: Vec<ClipId> = clips.iter().filter(|c| within(c.start, from, to)).map(|c| c.id).collect();
+            let next = clips.iter().find(|c| c.start.0 >= before.0 - 1).map(|c| (c.id, true)).or(clips.last().map(|c| (c.id, false))).ok_or(CoreError::InvalidValue)?;
+            put_beside(d, src, &list, next.0, next.1)?;
+            Ok(list)
+        })?;
+        let mut v = json!({ "moved": self.places(&moved) });
+        if p.timeline.tracks.iter().any(|t| !t.main && t.clips.iter().any(|c| c.start < from.max(to).max(before) && c.end() > from.min(before))) {
+            v["note"] = json!("Texts, overlays and sounds on other tracks stayed where they were: move those that belong to it with move_clip.");
+        }
+        Ok(v.into())
+    }
+
+    /// Where a cut wished for at `t` really goes: out of words or to a quiet spot, on a frame
+    fn spot(&self, p: &Project, ears: Option<TrackId>, snap: Option<Snap>, pad: Time, t: Time) -> Result<Time, String> {
+        let (end, fps) = (p.duration(), p.settings.fps);
+        let frame = Time::from_secs_f64(1.0 / fps.as_f64());
+        if t <= Time::ZERO || t >= end {
+            return Ok(t);
+        }
+        let near = |s: f64| sense::sections(p, ears, (t - Time::from_secs_f64(s)).max(Time::ZERO), t + Time::from_secs_f64(s));
+        let known = snap.is_none_or(|s| s == Snap::Word) && ears.is_some() && {
+            let s = near(2.0);
+            !s.is_empty() && self.cache.words_known(&s)
+        };
+        let t = match snap {
+            Some(Snap::Frame) => t,
+            Some(Snap::Word) if !known && !near(2.0).is_empty() => return Err("The words are not known yet: call get_transcript for this range first. Nothing was cut.".into()),
+            Some(Snap::Word) | None if known => edit::snap_word(t, &self.cache.words(&near(2.0)), pad),
+            Some(Snap::Word) => t,
+            _ => {
+                let from = (t - Time::from_secs_f64(5.0)).max(Time::ZERO);
+                let to = t + Time::from_secs_f64(5.0);
+                let s = sense::sections(p, ears, from, to);
+                if ears.is_none() || s.is_empty() { t } else { from + edit::snap_pause(t - from, &self.cache.envelope(&s, from, to, None)?) }
+            }
+        };
+        let t = match snap {
+            Some(Snap::Frame) => t.snap_to_frame(fps),
+            // the picture allows a cut only every 20–40 ms: take the quieter of the two frames
+            _ => {
+                let side = Time::from_secs_f64(0.2);
+                let from = (t - side).max(Time::ZERO);
+                let s = sense::sections(p, ears, from, t + side);
+                if ears.is_none() || s.is_empty() { t.snap_to_frame(fps) } else { edit::quiet_frame(t, fps, from, &self.cache.envelope(&s, from, t + side, None)?) }
+            }
+        };
+        // less than a frame left at the end is nothing anyone wants to keep
+        Ok(if t + frame > end { end } else { t.max(Time::ZERO) })
+    }
+
+    fn cut_ranges(&self, a: &Value) -> ToolResult {
+        let raw = a.get("ranges").and_then(Value::as_array).filter(|r| !r.is_empty()).ok_or_else(|| ToolErr("'ranges' is missing".into()))?;
+        let mut ranges = Vec::new();
+        for (i, r) in raw.iter().enumerate() {
+            // [from, to] is what models write when they are in a hurry
+            let get = |k: &str, n: usize| num(r, k).or_else(|| r.get(n).and_then(Value::as_f64)).map(Time::from_secs_f64);
+            match (get("from", 0), get("to", 1)) {
+                (Some(x), Some(y)) if y > x => ranges.push((x, y)),
+                (Some(_), Some(_)) => return err(format!("Range {i}: 'to' must be after 'from'. Nothing was cut.")),
+                _ => return err(format!("Range {i}: 'from' and 'to' (seconds) are missing. Nothing was cut.")),
+            }
+        }
+        let keep = match text(a, "mode").unwrap_or("remove") {
+            "remove" => false,
+            "keep" => true,
+            _ => return err("'mode' must be 'remove' or 'keep'"),
+        };
+        let snap = match text(a, "snap").unwrap_or("auto") {
+            "auto" => None,
+            "word" => Some(Snap::Word),
+            "pause" => Some(Snap::Pause),
+            "frame" => Some(Snap::Frame),
+            _ => return err("'snap' must be auto, word, pause or frame"),
+        };
+        let pad = Time::from_secs_f64(num(a, "pad_ms").unwrap_or(60.0).clamp(0.0, 1000.0) / 1000.0);
+        let fade = Time::from_secs_f64(num(a, "fade_ms").unwrap_or(15.0).clamp(0.0, 1000.0) / 1000.0);
+        let mut spared = Vec::new();
+        for t in a.get("keep_tracks").and_then(Value::as_array).into_iter().flatten() {
+            spared.push(t.as_str().and_then(|s| s.parse::<TrackId>().ok()).ok_or_else(|| ToolErr("'keep_tracks': not a valid ID".into()))?);
+        }
+        let ears: Option<TrackId> = opt_id(a, "track_id")?;
+        let (p, rev) = {
+            let d = self.lock();
+            (d.project().clone(), d.revision())
+        };
+        if let Some(r) = expected(a).filter(|r| *r != rev) {
+            return err(format!("The project changed since revision {r} (now {rev}). Nothing was cut; read list_timeline again."));
+        }
+        if let Some(t) = spared.iter().chain(ears.iter()).find(|t| !p.timeline.tracks.iter().any(|x| x.id == **t)) {
+            return err(format!("Track {t} not found"));
+        }
+        let Some(anchor) = p.timeline.tracks.iter().filter(|t| !t.locked && !spared.contains(&t.id) && !t.clips.is_empty()).max_by_key(|t| (t.main, t.end())).map(|t| t.id) else {
+            return err("No track to cut: all are empty, locked or in 'keep_tracks'");
+        };
+        let ears = ears.or_else(|| sense::speech_track(&p));
+        let (me, dry) = (self.clone(), flag(a, "dry_run", false));
+        self.jobs.run("cut", wait_secs(a), move |job| {
+            let end = p.duration();
+            let wanted = edit::plan(ranges, keep, end);
+            let n = wanted.len().max(1) as f32;
+            let place = |t: Time| me.spot(&p, ears, snap, pad, t);
+            let mut cuts = Vec::new();
+            for (i, r) in wanted.iter().enumerate() {
+                if job.cancelled() {
+                    return Err("Canceled".into());
+                }
+                job.progress(i as f32 / n);
+                cuts.push((place(r.0)?, place(r.1)?));
+            }
+            let cuts = edit::plan(cuts, false, end);
+            let removed = cuts.iter().fold(Time::ZERO, |s, r| s + (r.1 - r.0));
+            let list: Vec<Value> = cuts.iter().map(|r| json!({ "from": ms(r.0), "to": ms(r.1) })).collect();
+            if cuts.is_empty() {
+                return Err("Nothing left to remove: the ranges lie inside one word, one frame or behind the end".into());
+            }
+            if removed >= end {
+                return Err("This would remove everything. Nothing was cut.".into());
+            }
+            if dry {
+                return Ok(json!({ "dry_run": true, "would_remove": list, "removed_seconds": ms(removed) }).into());
+            }
+            let at = me
+                .change_on(&p, "Remove range", |d, src| edit::ripple(d, src, anchor, &cuts, true, &spared, fade))
+                .map_err(|e| e.0)?;
+            Ok(json!({ "removed": list, "removed_seconds": ms(removed), "cuts_now_at": at.iter().map(|t| ms(*t)).collect::<Vec<_>>(), "next": "check_cuts" }).into())
+        })
+    }
+
+    /// The listening and looking tools over a range of the timeline
+    fn analyze(&self, name: &str, a: &Value) -> ToolResult {
+        let (p, rev) = {
+            let d = self.lock();
+            // whoever lists the places of the whole project anew knows where everything is; for a
+            // client that never read the timeline any listing counts
+            let whole = opt_secs(a, "from").is_none() && opt_secs(a, "to").is_none() && matches!(name, "get_transcript" | "find_pauses" | "find_scenes" | "find_beats" | "overview");
+            if name != "level_speakers" && name != "fill_room_tone" {
+                let mut s = self.session();
+                if whole || s.layout.is_none() {
+                    s.layout = Some(layout(d.project()));
+                }
+            }
+            (d.project().clone(), d.revision())
+        };
+        let end = p.duration();
+        let from = opt_secs(a, "from").unwrap_or(Time::ZERO).max(Time::ZERO);
+        let to = opt_secs(a, "to").unwrap_or(end).min(end);
+        let track: Option<TrackId> = opt_id(a, "track_id")?;
+        if let Some(t) = track.filter(|t| !p.timeline.tracks.iter().any(|x| x.id == *t)) {
+            return err(format!("Track {t} not found"));
+        }
+        if end == Time::ZERO {
+            return Ok(json!({ "note": "The timeline is empty" }).into());
+        }
+        if to <= from {
+            return err(format!("The range is empty: the project is {} s long", end.as_secs_f64()));
+        }
+        let me = self.clone();
+        let wait = wait_secs(a);
+        let ears = track.or_else(|| sense::speech_track(&p));
+        let hear = |t: Option<TrackId>| if t.is_some() { sense::sections(&p, t, from, to) } else { Vec::new() };
+        match name {
+            "get_transcript" => {
+                self.allowed("the transcript")?;
+                let parts = hear(ears);
+                if parts.is_empty() {
+                    return Ok(json!({ "lines": [], "note": "No sound in this range" }).into());
+                }
+                let models = cl_analyze::Models::new(self.models.clone().unwrap_or_default());
+                if models.parakeet().is_none() && models.whisper().is_none() {
+                    return err("No speech model is installed. Ask the user to download \"Parakeet\" in Elapse under Settings → Models. Until then find_pauses works.");
+                }
+                let words = flag(a, "words", false);
+                let all = flag(a, "speakers", false).then(|| sound::same_files(&p, &parts));
+                if all.is_some() {
+                    self.voice_model()?;
+                }
+                self.jobs.run("transcript", wait, move |job| {
+                    me.cache.listen(&models, &parts, job)?;
+                    let speech = match all {
+                        Some(all) => {
+                            me.cache.recognize(&models, &all, job)?;
+                            me.cache.speech(&parts)
+                        }
+                        None => Vec::new(),
+                    };
+                    let said = me.cache.words(&parts);
+                    let exact = me.cache.words_known(&parts);
+                    let mut v = transcript(&said, &speech, words, exact);
+                    let missed = if exact { sense::unheard(&me.cache.envelope(&parts, from, to, Some(job))?, from, &said) } else { Vec::new() };
+                    if !missed.is_empty() {
+                        v["sound_without_text"] = json!(missed.iter().take(30).map(|r| json!([ms(r.0), ms(r.1)])).collect::<Vec<_>>());
+                        v["sound_without_text_note"] = json!("Something is heard here that the recognition gave no words for: unclear speech, music, noise or laughter. Do not take it for a pause.");
+                    }
+                    Ok(v.into())
+                })
+            }
+            "find_speakers" | "level_speakers" => {
+                let models = self.voice_model()?;
+                let parts = hear(ears);
+                if parts.is_empty() {
+                    return Ok(json!({ "speakers": [], "note": "No sound in this range" }).into());
+                }
+                let (all, rev) = (sound::same_files(&p, &parts), expected(a).unwrap_or(rev));
+                let (level, a) = (name == "level_speakers", a.clone());
+                self.jobs.run("speakers", wait, move |job| {
+                    me.cache.recognize(&models, &all, job)?;
+                    let speech = me.cache.speech(&parts);
+                    let loud = sound::loudness(&me.cache, &p, &parts, &speech, job)?;
+                    if level { me.level(&a, rev, &parts, &speech, &loud) } else { Ok(speakers(&speech, &loud).into()) }
+                })
+            }
+            "fill_room_tone" => {
+                let parts = hear(ears);
+                let mut spots = Vec::new();
+                for r in a.get("ranges").and_then(Value::as_array).into_iter().flatten() {
+                    let get = |k: &str, n: usize| num(r, k).or_else(|| r.get(n).and_then(Value::as_f64)).map(Time::from_secs_f64);
+                    match (get("from", 0), get("to", 1)) {
+                        (Some(x), Some(y)) if y > x && x >= Time::ZERO && y <= end => spots.push((x, y)),
+                        _ => return err("'ranges': each needs 'from' < 'to' (seconds) inside the project. Nothing was changed."),
+                    }
+                }
+                let Some(ears) = ears.filter(|_| !parts.is_empty()) else { return err("No sound in this range") };
+                let mute = edit::plan(spots, false, end);
+                let rev = expected(a).unwrap_or(rev);
+                self.jobs.run("room tone", wait, move |job| me.room_tone(&p, rev, ears, &parts, mute, job))
+            }
+            "find_pauses" => {
+                let min = num(a, "min").unwrap_or(0.55).clamp(0.05, 60.0);
+                let thr = num(a, "threshold_db").unwrap_or(edit::QUIET_DB as f64).clamp(-80.0, -3.0) as f32;
+                let keep = Time::from_secs_f64(num(a, "keep_ms").unwrap_or(120.0).clamp(0.0, 5000.0) / 1000.0);
+                let parts = hear(ears);
+                if parts.is_empty() {
+                    return Ok(json!({ "pauses": [], "note": "No sound in this range" }).into());
+                }
+                self.jobs.run("pauses", wait, move |job| {
+                    let env = me.cache.envelope(&parts, from, to, Some(job))?;
+                    let v: Vec<(Time, Time)> = sense::pauses(&env, from, thr, min)
+                        .into_iter()
+                        // at the very start and end nothing has to stay
+                        .map(|(x, y)| (if x <= Time::ZERO { x } else { x + keep }, if y >= end { end } else { y - keep }))
+                        .filter(|(x, y)| y > x)
+                        .collect();
+                    let total = v.iter().fold(Time::ZERO, |s, r| s + (r.1 - r.0));
+                    Ok(json!({ "pauses": v.iter().map(|r| json!({ "from": ms(r.0), "to": ms(r.1) })).collect::<Vec<_>>(), "total_seconds": ms(total) }).into())
+                })
+            }
+            "get_loudness" => {
+                let parts = sense::sections(&p, track, from, to);
+                let step = num(a, "step").unwrap_or((to - from).as_secs_f64() / 200.0).clamp(0.01, 600.0).max((to - from).as_secs_f64() / 2000.0);
+                self.jobs.run("loudness", wait, move |job| {
+                    let env = me.cache.envelope(&parts, from, to, Some(job))?;
+                    let n = ((step * cl_analyze::audio::ENV_RATE as f64).round() as usize).max(1);
+                    let v: Vec<Value> = env.chunks(n).enumerate().map(|(i, c)| json!([ms(from + Time::from_secs_f64((i * n) as f64 / cl_analyze::audio::ENV_RATE as f64)), round1(cl_analyze::audio::db(c.iter().copied().fold(0.0, f32::max)).max(-90.0))])).collect();
+                    let loud: Vec<f64> = cl_analyze::audio::loud_moments(&env, 10, 2.0).into_iter().map(|t| ms(from + Time::from_secs_f64(t))).collect();
+                    Ok(json!({ "values": v, "columns": ["time", "db"], "loud_moments": loud }).into())
+                })
+            }
+            "find_beats" => {
+                let cid: ClipId = id(a, "clip_id")?;
+                let (t, c) = p.find_clip(cid).ok_or_else(|| ToolErr(format!("Clip {cid} not found")))?;
+                let Some(s) = sense::sections(&p, Some(t.id), c.start, c.end()).into_iter().find(|s| s.clip.id == cid) else {
+                    return err("This clip has no sound");
+                };
+                self.jobs.run("beats", wait, move |_| {
+                    let b = cl_analyze::beats::detect(&s.media.path, s.src.0, s.src.1 - s.src.0)?;
+                    let v: Vec<f64> = b.times.iter().map(|t| ms(sense::to_timeline(&s.clip, s.src.0 + t))).collect();
+                    Ok(json!({ "bpm": round1(b.bpm as f32 * s.clip.speed), "beats": v }).into())
+                })
+            }
+            "find_scenes" => {
+                let main = track.or_else(|| p.timeline.tracks.iter().find(|t| t.main).map(|t| t.id));
+                let parts = sense::pictures(&p, main, from, to);
+                let sens = num(a, "sensitivity").unwrap_or(0.5) as f32;
+                self.jobs.run("scenes", wait, move |job| {
+                    let v = sense::scenes(&parts, sens, job)?;
+                    Ok(json!({ "scenes": v.iter().map(|t| ms(*t)).collect::<Vec<_>>(), "note": "Times are ±1 frame" }).into())
+                })
+            }
+            "overview" => {
+                self.allowed("pictures")?;
+                let main = p.timeline.tracks.iter().find(|t| t.main).map(|t| t.id);
+                let video = sense::pictures(&p, main, from, to);
+                let parts = hear(ears);
+                let cuts: Vec<Time> = p.timeline.tracks.iter().filter(|t| Some(t.id) == main.or(ears)).flat_map(check::cut_points).filter(|c| *c > from && *c < to).collect();
+                self.jobs.run("overview", wait, move |job| {
+                    let env = me.cache.envelope(&parts, from, to, Some(job))?;
+                    let pauses = if parts.is_empty() { Vec::new() } else { sense::pauses(&env, from, edit::QUIET_DB, 0.55) };
+                    let words = me.cache.words(&parts);
+                    let img = picture::overview(&picture::Overview { from, to, video: &video, env: &env, pauses: &pauses, cuts: &cuts, words: &words }, &job.cancel)?;
+                    Ok(Out {
+                        value: json!({ "from": ms(from), "to": ms(to), "cuts": cuts.len(), "pauses": pauses.len(), "words_known": me.cache.words_known(&parts), "note": "Film strip: source pictures of the main track. look_at shows the finished edit." }),
+                        images: vec![Arc::new(picture::jpeg(&img)?)],
+                    })
+                })
+            }
+            "check_cuts" => {
+                let share = self.share.load(Ordering::Relaxed);
+                let frames = flag(a, "frames", false);
+                if frames {
+                    self.allowed("pictures")?;
+                }
+                let Some(t) = track.and_then(|x| p.timeline.tracks.iter().find(|t| t.id == x)).or_else(|| p.timeline.tracks.iter().find(|t| t.main && !t.clips.is_empty())).or_else(|| p.timeline.tracks.iter().find(|t| Some(t.id) == ears)) else {
+                    return Ok(json!({ "cuts": [] }).into());
+                };
+                let (tid, cuts) = (t.id, check::cut_points(t).into_iter().filter(|c| *c >= from && *c <= to).collect::<Vec<_>>());
+                let fonts = self.fonts();
+                self.jobs.run("check", wait, move |job| {
+                    let blank = sense::Cache::default();
+                    // the finished sound of this track, from a little before the first cut on
+                    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+                    let mut heard = None;
+                    if let (Some(first), Some(last)) = (cuts.first(), cuts.last()) {
+                        let side = Time::from_secs_f64(3.0);
+                        let (x, y) = ((*first - side).max(Time::ZERO), (*last + side).min(end));
+                        if !sense::sections(&p, Some(tid), x, y).is_empty() {
+                            let one = sound::solo(&p, tid);
+                            let mut s = cl_export::ExportSettings::from_project(&one);
+                            (s.format, s.loudness, s.range) = (cl_export::Format::Wav, None, Some((x, y)));
+                            let f = dir.path().join("sound.wav");
+                            render(&one, &s, &fonts, &f, job, if frames { 0.5 } else { 1.0 })?;
+                            heard = Some(sound::Rendered::open(&f, x)?);
+                        }
+                    }
+                    // without permission no word leaves the computer, not even as a finding
+                    let mut v = check::check(&p, tid, &cuts, heard.as_mut(), if share { &me.cache } else { &blank })?;
+                    let bad = v.iter().filter(|c| c["ok"] == false).count();
+                    let mut images = Vec::new();
+                    if frames {
+                        let shown = 8.min(cuts.len());
+                        let frame = Time::from_secs_f64(1.0 / p.settings.fps.as_f64());
+                        let times: Vec<Time> = cuts.iter().take(shown).flat_map(|c| [*c - frame, *c]).collect();
+                        images = stills(&p, &times, 380, 4, &fonts, job)?.into_iter().collect();
+                    }
+                    let known = me.cache.words_known(&sense::sections(&p, Some(tid), from, to));
+                    let total = v.len();
+                    // with many cuts only the findings, they are what counts
+                    if total > 60 {
+                        v.retain(|c| c["ok"] == false);
+                    }
+                    Ok(Out { value: json!({ "checked": total, "with_problems": bad, "words_checked": known && share, "cuts": v }), images })
+                })
+            }
+            _ => unreachable!("tool list and match agree"),
+        }
+    }
+
+    fn voice_model(&self) -> Result<cl_analyze::Models, ToolErr> {
+        let m = cl_analyze::Models::new(self.models.clone().unwrap_or_default());
+        if m.speakers().is_none() || m.ort_dll().is_none() {
+            return err("The model for this is not installed. Ask the user to download \"Speaker recognition\" in Elapse under Settings → Models. Everything else works without it.");
+        }
+        Ok(m)
+    }
+
+    pub(crate) fn level(&self, a: &Value, rev: u64, parts: &[sense::Section], speech: &[sound::Speech], loud: &[(usize, Option<f32>)]) -> Result<Out, String> {
+        let known: Vec<(usize, f32)> = loud.iter().filter_map(|l| Some((l.0, l.1?))).collect();
+        if known.is_empty() {
+            return Err("Nobody speaks alone long enough in this range to measure the loudness".into());
+        }
+        let max = num(a, "max_db").unwrap_or(12.0).clamp(0.0, 30.0) as f32;
+        let target = num(a, "target_lufs").map_or(known.iter().map(|k| k.1).sum::<f32>() / known.len() as f32, |t| t.clamp(-40.0, -5.0) as f32);
+        // less than half a dB is not heard
+        let change: Vec<(usize, f32)> = known.iter().map(|k| (k.0, (target - k.1).clamp(-max, max))).map(|c| if c.1.abs() < 0.5 { (c.0, 0.0) } else { c }).collect();
+        let list: Vec<Value> = known.iter().zip(&change).map(|(k, c)| json!({ "speaker": sound::name(k.0), "was_lufs": round1(k.1), "change_db": round1(c.1), "limited": (target - k.1).abs() > max })).collect();
+        let mut ops = if flag(a, "dry_run", false) { Vec::new() } else { sound::level(parts, speech, &change) };
+        let clips = ops.len();
+        if clips > 0 {
+            ops.extend(sound::soften(parts, speech, &change));
+        }
+        let softer = ops.len() - clips;
+        if !ops.is_empty() {
+            self.change(Some(rev), Some("Level speakers"), |d, src| d.apply(EditOp::Batch { label: String::new(), ops }, src.clone())).map_err(|e| e.0)?;
+        }
+        Ok(json!({ "target_lufs": round1(target), "speakers": list, "changed_clips": clips, "clips_with_longer_fades": softer }).into())
+    }
+
+    fn room_tone(&self, p: &Project, rev: u64, ears: TrackId, parts: &[sense::Section], mute: Vec<(Time, Time)>, job: &Job) -> Result<Out, String> {
+        const NAME: &str = "Room tone";
+        let fade = Time(30_000);
+        let have = p.timeline.tracks.iter().find(|t| t.kind == TrackKind::Audio && t.name.as_deref() == Some(NAME) && !t.locked);
+        let covered = |a: Time, b: Time| have.is_some_and(|t| t.clips.iter().any(|c| c.start < b && c.end() > a));
+        let replace = !mute.is_empty();
+        let spots: Vec<(Time, Time)> = if replace { mute } else { sound::holes(parts, Time(40_000)) }.into_iter().filter(|s| !covered(s.0, s.1)).collect();
+        if spots.is_empty() {
+            return Ok(json!({ "filled": [], "note": "No holes without room tone here" }).into());
+        }
+        // each spot gets the room of the recording next to it
+        let mut files: Vec<(MediaRef, Result<(PathBuf, f64), String>)> = Vec::new();
+        let mut plan: Vec<(Time, Time, usize, Clip)> = Vec::new();
+        for s in &spots {
+            let near = parts.iter().min_by_key(|x| (x.from.0 - s.1.0).max(s.0.0 - x.to.0).max(0)).ok_or("No sound in this range")?;
+            let i = files.iter().position(|f| f.0.id == near.media.id).unwrap_or_else(|| {
+                files.push((near.media.clone(), Err(String::new())));
+                files.len() - 1
+            });
+            plan.push((s.0, s.1, i, near.clip.clone()));
+        }
+        let count = files.len();
+        for (i, f) in files.iter_mut().enumerate() {
+            let used: Vec<&sense::Section> = parts.iter().filter(|s| s.media.id == f.0.id).collect();
+            let (a, b) = used.iter().fold((f64::MAX, 0f64), |r, s| (r.0.min(s.src.0), r.1.max(s.src.1)));
+            // also what was cut away: that is where the pauses are
+            let len = f.0.duration.as_secs_f64();
+            let (a, b) = ((a - 60.0).max(0.0), if len > 0.0 { (b + 60.0).min(len) } else { b });
+            let env = self.cache.source_envelope(&f.0.path, a, b, job, |x| (i as f32 + x) / count as f32)?;
+            let longest = plan.iter().filter(|x| x.2 == i).map(|x| (x.1 - x.0).as_secs_f64()).fold(0.0, f64::max);
+            // whole steps of 10 s, so that the next call finds the same file
+            let secs = ((longest + 3.0) / 10.0).ceil() * 10.0;
+            f.1 = sound::quiet_place(&env).map_err(String::from).and_then(|(x, y, _)| {
+                let dir = self.generated.clone().or_else(|| f.0.path.parent().map(Path::to_path_buf)).ok_or("No folder for the room tone")?;
+                Ok((sound::tone_file(&f.0.path, (a + x, a + y), secs, &dir)?, secs))
+            });
+        }
+        if let Some(e) = files.iter().find_map(|f| f.1.as_ref().err()) {
+            return Err(format!("Nothing was changed: {e}"));
+        }
+        let mut media = Vec::new();
+        for f in &files {
+            let path = &f.1.as_ref().map_err(String::clone)?.0;
+            media.push(match p.media.iter().find(|m| m.path == *path) {
+                Some(m) => (m.clone(), false),
+                None => (cl_media::probe(path).map_err(|e| e.to_string())?, true),
+            });
+        }
+        let filled: Vec<Value> = plan.iter().map(|s| json!({ "from": ms(s.0), "to": ms(s.1) })).collect();
+        self.change(Some(rev), Some("Room tone"), |d, src| {
+            for m in media.iter().filter(|m| m.1) {
+                d.apply(EditOp::ImportMedia { media: m.0.clone() }, src.clone())?;
+            }
+            let track = match have {
+                Some(t) => t.id,
+                None => {
+                    let old: Vec<TrackId> = d.project().timeline.tracks.iter().map(|t| t.id).collect();
+                    d.apply(EditOp::AddTrack { kind: TrackKind::Audio }, src.clone())?;
+                    let Some(t) = d.project().timeline.tracks.iter().map(|t| t.id).find(|t| !old.contains(t)) else { return Err(CoreError::InvalidValue) };
+                    d.apply(EditOp::RenameTrack { track: t, name: Some(NAME.into()) }, src.clone())?;
+                    t
+                }
+            };
+            let mut ops = Vec::new();
+            if replace {
+                for c in p.timeline.tracks.iter().filter(|t| t.id == ears).flat_map(|t| &t.clips) {
+                    let gains: Vec<(Time, Time, f32)> = plan.iter().filter(|s| s.0 < c.end() && s.1 > c.start).map(|s| (s.0.max(c.start) - c.start, s.1.min(c.end()) - c.start, -90.0)).collect();
+                    ops.extend(if gains.is_empty() { None } else { sound::change_volume(c, &gains, false, fade) });
+                }
+            }
+            let mut last = Time::ZERO;
+            for (n, (a, b, i, near)) in plan.iter().enumerate() {
+                let (m, secs) = (&media[*i].0, files[*i].1.as_ref().map_or(10.0, |f| f.1));
+                let start = (*a - fade).max(last);
+                let len = *b + fade - start;
+                last = start + len;
+                let mut c = Clip::new(ClipContent::Media { media: m.id, kind: MediaKind::Audio }, start, len);
+                // every spot takes another piece
+                c.source_in = Time::from_secs_f64((n as f64 * 1.7) % (secs - len.as_secs_f64()).max(0.01));
+                c.volume_db = near.volume_db;
+                // the same cleaning as the recording, but nothing that would pull the noise up
+                c.audio = AudioFx { normalize: false, compress: 0.0, voice: None, reverb: 0.0, ..near.audio.clone() };
+                (c.fade_in, c.fade_out) = (fade, fade);
+                ops.push(EditOp::AddClip { track: Some(track), clip: c });
+            }
+            d.apply(EditOp::Batch { label: String::new(), ops }, src.clone())
+        })
+        .map_err(|e| e.0)?;
+        Ok(json!({ "filled": filled, "track": NAME, "note": "Later cuts take the room tone along. check_cuts listens to the speech track alone, render_preview to everything." }).into())
+    }
+
+    fn look_at(&self, a: &Value) -> ToolResult {
+        self.allowed("pictures")?;
+        let times: Vec<Time> = a.get("times").and_then(Value::as_array).map(|v| v.iter().filter_map(Value::as_f64).map(Time::from_secs_f64).collect()).unwrap_or_default();
+        if times.is_empty() || times.len() > 12 {
+            return err("'times': 1 to 12 times in seconds");
+        }
+        let p = self.project();
+        let columns = match times.len() {
+            1 => 1,
+            2..=4 => 2,
+            5..=9 => 3,
+            _ => 4,
+        };
+        let w = if columns == 1 { 1024 } else { picture::MAX_W / columns - 4 };
+        if let Some(m) = opt_id::<MediaId>(a, "media_id")? {
+            let m = p.media(m).cloned().ok_or_else(|| ToolErr(format!("Media {m} not found")))?;
+            if m.kind == MediaKind::Audio {
+                return err("This file has no picture");
+            }
+            return self.jobs.run("frames", wait_secs(a), move |_| {
+                let mut cells = Vec::new();
+                for t in &times {
+                    let t = if m.kind == MediaKind::Image { 0.0 } else { t.as_secs_f64().clamp(0.0, (m.duration.as_secs_f64() - 0.05).max(0.0)) };
+                    cells.push((format!("source {t:.3} s"), picture::source(&m, t, w)?));
+                }
+                Ok(Out { value: json!({ "source_times": times.iter().map(|t| ms(*t)).collect::<Vec<_>>() }), images: vec![Arc::new(picture::jpeg(&picture::sheet(&cells, columns))?)] })
+            });
+        }
+        if p.duration() == Time::ZERO {
+            return err("The timeline is empty");
+        }
+        let fonts = self.fonts();
+        self.jobs.run("frames", wait_secs(a), move |job| {
+            let images = stills(&p, &times, w, columns, &fonts, job)?.into_iter().collect();
+            Ok(Out { value: json!({ "times": times.iter().map(|t| ms(*t)).collect::<Vec<_>>() }), images })
+        })
+    }
+
+    fn preview(&self, a: &Value) -> ToolResult {
+        self.allowed("pictures")?;
+        let p = self.project();
+        let end = p.duration();
+        let (from, to) = (opt_secs(a, "from").unwrap_or(Time::ZERO).max(Time::ZERO), opt_secs(a, "to").unwrap_or(end).min(end));
+        if to <= from {
+            return err("The range is empty");
+        }
+        let (fonts, me) = (self.fonts(), self.clone());
+        self.jobs.run("preview", wait_secs(a), move |job| {
+            let dir = std::env::temp_dir().join("elapse-agent-preview");
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            // the last few stay, older ones would fill the disk
+            let mut old: Vec<_> = std::fs::read_dir(&dir).map_err(|e| e.to_string())?.flatten().filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).collect();
+            old.sort();
+            for f in old.iter().take(old.len().saturating_sub(4)) {
+                let _ = std::fs::remove_file(&f.1);
+            }
+            let out = dir.join(format!("preview-{}.mp4", &crate::new_token()[..8]));
+            let mut s = cl_export::ExportSettings::from_project(&p);
+            (s.width, s.height) = picture::size(&p, 854);
+            s.quality = cl_export::Quality::Lower;
+            s.chapters = false;
+            s.range = Some((from, to));
+            render(&p, &s, &fonts, &out, job, 0.9)?;
+            let n = 12;
+            let len = (to - from).as_secs_f64();
+            let m = cl_media::probe(&out).map_err(|e| e.to_string())?;
+            let mut cells = Vec::new();
+            for i in 0..n {
+                let t = (i as f64 + 0.5) / n as f64 * len;
+                if let Ok(f) = picture::source(&m, t, picture::MAX_W / 4 - 4) {
+                    cells.push((format!("{:.2} s", from.as_secs_f64() + t), f));
+                }
+            }
+            let parts = sense::sections(&p, None, from, to);
+            let env = me.cache.envelope(&parts, from, to, None)?;
+            let peak = env.iter().copied().fold(0.0f32, f32::max);
+            Ok(Out {
+                value: json!({ "path": out, "from": ms(from), "to": ms(to), "loudest_db": round1(cl_analyze::audio::db(peak).max(-90.0)), "note": "Temporary file, for looking only; export makes the real one" }),
+                images: vec![Arc::new(picture::jpeg(&picture::sheet(&cells, 4))?)],
+            })
+        })
+    }
+
+    fn export(&self, a: &Value) -> ToolResult {
+        use cl_export::{Codec, Format, Quality};
+        let out = PathBuf::from(text(a, "path").ok_or_else(|| ToolErr("'path' is missing".into()))?);
+        let ext = out.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let Some(format) = Format::ALL.into_iter().find(|f| f.extension() == ext) else {
+            return err(format!("Unknown ending '.{ext}': use mp4, mov, mkv, webm, gif, wav, mp3, m4a or flac"));
+        };
+        if !out.is_absolute() || !out.parent().is_some_and(Path::is_dir) {
+            return err("'path' must be an absolute path in an existing folder");
+        }
+        // the project as a file has it: with an open compound clip still the whole video
+        let p = self.lock().project().closed().into_owned();
+        let same = |x: &Path| x == out || matches!((x.canonicalize(), out.canonicalize()), (Ok(a), Ok(b)) if a == b);
+        if p.media.iter().any(|m| same(&m.path)) {
+            return err("This file is part of the project and is never overwritten. Choose another name.");
+        }
+        if out.exists() && !flag(a, "overwrite", false) {
+            return err("The file exists. Choose another name, or pass overwrite:true if the user wants it replaced.");
+        }
+        let gone: Vec<String> = p.media.iter().filter(|m| p.compound_of(m.id).is_none() && !m.is_local() && p.timelines().flat_map(|t| &t.tracks).flat_map(|t| &t.clips).any(|c| matches!(c.content, ClipContent::Media { media, .. } if media == m.id))).map(|m| m.path.display().to_string()).collect();
+        if !gone.is_empty() {
+            return err(format!("Files are missing: {}", gone.join(", ")));
+        }
+        let end = p.duration();
+        let (from, to) = (opt_secs(a, "from").unwrap_or(Time::ZERO).max(Time::ZERO), opt_secs(a, "to").unwrap_or(end).min(end));
+        if to <= from {
+            return err("Nothing to export: the range is empty");
+        }
+        let mut s = cl_export::ExportSettings::from_project(&p);
+        s.format = format;
+        if let Some(c) = Codec::for_format(format).first() {
+            s.codec = *c;
+        }
+        if let Some(c) = text(a, "codec") {
+            let c2 = match c {
+                "h264" => Codec::H264,
+                "hevc" => Codec::Hevc,
+                "av1" => Codec::Av1,
+                "vp9" => Codec::Vp9,
+                "prores" => Codec::ProRes,
+                _ => return err(format!("Unknown codec '{c}'")),
+            };
+            if !Codec::for_format(format).contains(&c2) {
+                return err(format!("{} does not go into .{ext}", c2.label()));
+            }
+            s.codec = c2;
+        }
+        s.quality = match text(a, "quality") {
+            None | Some("recommended") => Quality::Recommended,
+            Some("lower") => Quality::Lower,
+            Some("higher") => Quality::Higher,
+            _ => return err("'quality' must be lower, recommended or higher"),
+        };
+        if let Some(h) = a.get("height").and_then(Value::as_u64) {
+            let h = h.clamp(64, 8192) as f64;
+            let k = h / s.height.max(1) as f64;
+            (s.width, s.height) = (((s.width as f64 * k / 2.0).round() as u32 * 2).max(16), (h / 2.0).round() as u32 * 2);
+        }
+        s.loudness = num(a, "loudness").map(|l| l.clamp(-40.0, -5.0) as f32);
+        s.range = (from > Time::ZERO || to < end).then_some((from, to));
+        let fonts = self.fonts();
+        self.jobs.run("export", wait_secs(a), move |job| {
+            render(&p, &s, &fonts, &out, job, 1.0)?;
+            let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+            let m = cl_media::probe(&out).map_err(|e| format!("The file was written but can't be read back: {e}"))?;
+            Ok(json!({ "path": out, "megabytes": round1(size as f32 / 1e6), "duration": m.duration.as_secs_f64(), "width": m.width, "height": m.height, "has_audio": m.has_audio }).into())
+        })
+    }
+}
+
+/// Where everything lies: two projects with the same layout share all times.
+fn layout(p: &Project) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    for t in &p.timeline.tracks {
+        t.id.hash(&mut h);
+        for c in &t.clips {
+            (c.id, c.start, c.duration, c.source_in).hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
+fn expected(a: &Value) -> Option<u64> {
+    a.get("expected_revision").and_then(Value::as_u64)
+}
+fn job_id(a: &Value) -> Result<u64, ToolErr> {
+    a.get("job_id").and_then(Value::as_u64).ok_or_else(|| ToolErr("'job_id' is missing".into()))
+}
+fn wait_secs(a: &Value) -> f64 {
+    num(a, "wait").unwrap_or(20.0).clamp(0.0, MAX_WAIT)
+}
+
+fn contains_font(op: &EditOp) -> bool {
+    match op {
+        EditOp::AddProjectFont { .. } => true,
+        EditOp::Batch { ops, .. } => ops.iter().any(contains_font),
+        _ => false,
+    }
+}
+
+fn text_style(style: &mut TextStyle, a: &Value) -> Result<(), ToolErr> {
+    if let Some(f) = text(a, "font_family") {
+        style.font_family = Some(f.to_string());
+    }
+    if let Some(s) = num(a, "size") {
+        // like inspector/import: 0, negative or huge sizes mess up rendering
+        style.size = (s as f32).clamp(8.0, 600.0);
+    }
+    if let Some(c) = text(a, "color") {
+        let hex = c.trim_start_matches('#');
+        let n = (hex.len() == 6).then(|| u32::from_str_radix(hex, 16).ok()).flatten().ok_or_else(|| ToolErr(format!("'color': '{c}' is not #rrggbb")))?;
+        style.color = [(n >> 16) as u8, (n >> 8) as u8, n as u8, 255];
+    }
+    Ok(())
+}
+
+/// Who speaks how long and how loud, and the turns as far as they fit into one answer
+fn speakers(speech: &[sound::Speech], loud: &[(usize, Option<f32>)]) -> Value {
+    let list: Vec<Value> = {
+        let mut ids: Vec<usize> = speech.iter().map(|s| s.who).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        ids.iter()
+            .map(|w| {
+                let mine = speech.iter().filter(|s| s.who == *w);
+                let talk = mine.clone().fold(Time::ZERO, |t, s| t + (s.to - s.from));
+                json!({ "speaker": sound::name(*w), "talk_seconds": ms(talk), "turns": mine.clone().count(), "first_at": mine.clone().next().map(|s| ms(s.from)), "lufs": loud.iter().find(|l| l.0 == *w).and_then(|l| l.1).map(round1) })
+            })
+            .collect()
+    };
+    let mut over: Vec<Value> = Vec::new();
+    for (i, a) in speech.iter().enumerate() {
+        for b in speech[i + 1..].iter().take_while(|b| b.from < a.to).filter(|b| b.who != a.who) {
+            let to = a.to.min(b.to);
+            if (to - b.from).0 >= 300_000 {
+                over.push(json!([ms(b.from), ms(to)]));
+            }
+        }
+    }
+    over.truncate(100);
+    const MOST: usize = 600;
+    let mut v = json!({
+        "speakers": list,
+        "turns": speech.iter().take(MOST).map(|s| json!([ms(s.from), ms(s.to), sound::name(s.who)])).collect::<Vec<_>>(),
+        "columns": ["from", "to", "speaker"],
+        "over_each_other": over,
+        "note": "The names count per recording: the same person in two files has two. Also within one recording a person can appear under two names, e.g. after a change of distance or room: compare what they say before you rely on it. level_speakers treats both the same."
+    });
+    if let Some(n) = speech.get(MOST) {
+        v["next_from"] = json!(ms(n.from));
+    }
+    v
+}
+
+/// Lines (or words) as far as they fit into one answer
+fn transcript(words: &[sense::Spoken], speech: &[sound::Speech], single: bool, exact: bool) -> Value {
+    let mut out = Vec::new();
+    let mut len = 0;
+    let mut next = None;
+    for (who, l) in sense::lines(words, speech) {
+        let (a, b) = (l[0].from, l[l.len() - 1].to);
+        let mut v = Map::new();
+        v.insert("from".into(), json!(ms(a)));
+        v.insert("to".into(), json!(ms(b)));
+        if let Some(w) = who {
+            v.insert("speaker".into(), json!(sound::name(w)));
+        }
+        if single {
+            v.insert("words".into(), json!(l.iter().map(|w| json!([ms(w.from), ms(w.to), w.text])).collect::<Vec<_>>()));
+        } else {
+            v.insert("text".into(), json!(l.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")));
+        }
+        if l.iter().any(|w| w.cut) {
+            v.insert("cut_word".into(), json!(true));
+        }
+        let v = Value::Object(v);
+        len += v.to_string().len();
+        if len > MAX_TEXT && !out.is_empty() {
+            next = Some(ms(a));
+            break;
+        }
+        out.push(v);
+    }
+    let mut v = json!({ "lines": out });
+    if !exact {
+        v["note"] = json!("Only the times of whole lines are known (Whisper). With the model \"Parakeet\" every word gets its time.");
+    }
+    if let Some(n) = next {
+        v["next_from"] = json!(n);
+    }
+    v
+}
+
+/// Frames of the finished edit as one sheet; three at a time, each one is its own small render
+fn stills(p: &Project, times: &[Time], w: u32, columns: u32, fonts: &picture::Fonts, job: &Job) -> Result<Option<Arc<Vec<u8>>>, String> {
+    if times.is_empty() {
+        return Ok(None);
+    }
+    let wh = picture::size(p, w);
+    let mut cells = Vec::new();
+    for (i, group) in times.chunks(3).enumerate() {
+        if job.cancelled() {
+            return Err("Canceled".into());
+        }
+        job.progress(i as f32 * 3.0 / times.len() as f32);
+        let r: Vec<Result<_, String>> = std::thread::scope(|s| {
+            let h: Vec<_> = group.iter().map(|t| s.spawn(move || picture::finished(p, *t, wh, fonts, &job.cancel))).collect();
+            h.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("Internal error".into()))).collect()
+        });
+        for (t, f) in group.iter().zip(r) {
+            cells.push((format!("{:.3} s", t.as_secs_f64()), f?));
+        }
+    }
+    Ok(Some(Arc::new(picture::jpeg(&picture::sheet(&cells, columns))?)))
+}
+
+fn render(p: &Project, s: &cl_export::ExportSettings, fonts: &picture::Fonts, out: &Path, job: &Job, share: f32) -> Result<(), String> {
+    let r = picture::resolver(fonts);
+    cl_export::render_missing_compounds(p, &r, &job.cancel, s.range).map_err(|e| e.to_string())?;
+    let j = cl_export::build(p, s, &r, out).map_err(|e| e.to_string())?;
+    cl_export::run(&j, job.cancel.clone(), |f| job.progress(f * share)).map_err(|e| e.to_string())
+}

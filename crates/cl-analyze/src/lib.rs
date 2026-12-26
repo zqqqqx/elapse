@@ -11,6 +11,7 @@
 //!
 //! Models are not bundled but downloaded on demand ([`CATALOG`]).
 
+pub mod align;
 pub mod asr;
 pub mod audio;
 pub mod beats;
@@ -18,6 +19,7 @@ pub mod matte;
 pub mod reframe;
 pub mod roto;
 pub mod scenes;
+pub mod speakers;
 pub mod track;
 pub mod translate;
 
@@ -52,11 +54,35 @@ pub static CATALOG: &[ModelInfo] = &[
         about: "Best speech recognition for 25 European languages, word-level timing (NVIDIA, CC-BY-4.0)",
         size_mb: 670,
         files: &[
-            ("parakeet-tdt-0.6b-v3/config.json", "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce/config.json#sha256=666903c76b9798caf2c210afd4f6cd60b08a8dbf9800ec8d7a3bc0d2148ac466"),
-            ("parakeet-tdt-0.6b-v3/vocab.txt", "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce/vocab.txt#sha256=d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"),
-            ("parakeet-tdt-0.6b-v3/nemo128.onnx", "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce/nemo128.onnx#sha256=a9fde1486ebfcc08f328d75ad4610c67835fea58c73ba57e3209a6f6cf019e9f"),
-            ("parakeet-tdt-0.6b-v3/decoder_joint-model.int8.onnx", "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce/decoder_joint-model.int8.onnx#sha256=eea7483ee3d1a30375daedc8ed83e3960c91b098812127a0d99d1c8977667a70"),
-            ("parakeet-tdt-0.6b-v3/encoder-model.int8.onnx", "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce/encoder-model.int8.onnx#sha256=6139d2fa7e1b086097b277c7149725edbab89cc7c7ae64b23c741be4055aff09"),
+            ("parakeet-tdt-0.6b-v3/config.json", "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/96a516af41686ac16739edcdf3f3292d8cab5789/config.json#sha256=666903c76b9798caf2c210afd4f6cd60b08a8dbf9800ec8d7a3bc0d2148ac466"),
+            ("parakeet-tdt-0.6b-v3/vocab.txt", "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/96a516af41686ac16739edcdf3f3292d8cab5789/vocab.txt#sha256=d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"),
+            ("parakeet-tdt-0.6b-v3/nemo128.onnx", "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/96a516af41686ac16739edcdf3f3292d8cab5789/nemo128.onnx#sha256=a9fde1486ebfcc08f328d75ad4610c67835fea58c73ba57e3209a6f6cf019e9f"),
+            ("parakeet-tdt-0.6b-v3/decoder_joint-model.int8.onnx", "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/96a516af41686ac16739edcdf3f3292d8cab5789/decoder_joint-model.int8.onnx#sha256=eea7483ee3d1a30375daedc8ed83e3960c91b098812127a0d99d1c8977667a70"),
+            ("parakeet-tdt-0.6b-v3/encoder-model.int8.onnx", "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/96a516af41686ac16739edcdf3f3292d8cab5789/encoder-model.int8.onnx#sha256=6139d2fa7e1b086097b277c7149725edbab89cc7c7ae64b23c741be4055aff09"),
+        ],
+    },
+    // int8 exports of oliverguhr/wav2vec2-base-german-cv9 (MIT) and facebook/wav2vec2-base-960h (Apache-2.0)
+    ModelInfo {
+        id: "word-timing",
+        name: "Exact word times",
+        about: "Places every word Parakeet recognizes to within about 20 ms, for clean cuts in German and English (wav2vec2; German by O. Guhr, MIT license; English by Meta, Apache-2.0)",
+        size_mb: 217,
+        files: &[
+            ("word-timing/de.onnx", "https://huggingface.co/Rafaelmstori/wav2vec2-base-german-cv9-onnx/resolve/23ac47b38595eaeb208415b66c0788bbaaa529c9/model_quantized.onnx#sha256=5bbb3ada9233b171c5fcc40b93a0a4aaf6d7a0cecdaa9c1c80be856371d91951"),
+            ("word-timing/en.onnx", "https://huggingface.co/Xenova/wav2vec2-base-960h/resolve/a19f851b3d42865797e410752b4c570c871e4825/onnx/model_quantized.onnx#sha256=cd5040c147381580ed73258143dd8e0c28e800a09e74ee42ee2b3e8cb4d760a3"),
+        ],
+    },
+    ModelInfo {
+        id: "speakers",
+        name: "Speaker recognition",
+        about: "Tells up to 8 voices apart, for cutting conversations (NVIDIA Nemotron 3 Diarization, OpenMDW-1.1 license)",
+        size_mb: 105,
+        files: &[
+            ("speakers/embed.onnx", "https://huggingface.co/NealCaren/Nemotron-3-Diarization-ONNX/resolve/46642c09b3bd014c5ceb19d20524fa2f1dc27dee/embed.onnx#sha256=2e8796e42286abe2e2d7d44a97fab7e5a7d06b2d4cbee82a3a0f730cfff84a33"),
+            ("speakers/step_int8.onnx", "https://huggingface.co/NealCaren/Nemotron-3-Diarization-ONNX/resolve/46642c09b3bd014c5ceb19d20524fa2f1dc27dee/step_int8.onnx#sha256=1f18a5aed4909677d3618c9e6ed6e3003720b6d6e766f0f8b337aa4fcb0a9d2a"),
+            ("speakers/mel_filters.bin", "https://huggingface.co/NealCaren/Nemotron-3-Diarization-ONNX/resolve/46642c09b3bd014c5ceb19d20524fa2f1dc27dee/mel_filters.bin#sha256=bce5ec5f194a5913f6508cee5a85512e7bad2352db8fc28f5c6ff75af8b09137"),
+            ("speakers/silence_embeds.bin", "https://huggingface.co/NealCaren/Nemotron-3-Diarization-ONNX/resolve/46642c09b3bd014c5ceb19d20524fa2f1dc27dee/silence_embeds.bin#sha256=d4417b3c0eabdf7c47032fac2b5b5a7ee83d819a6ddda8fd8eaf74e2b5cc4ac7"),
+            ("speakers/LICENSE.txt", "https://huggingface.co/NealCaren/Nemotron-3-Diarization-ONNX/resolve/46642c09b3bd014c5ceb19d20524fa2f1dc27dee/LICENSE#sha256=2ab44b68365473c112f5092211a38f231cb23e50de68b75a13369adbd76a74df"),
         ],
     },
     ModelInfo {
@@ -175,6 +201,16 @@ impl Models {
         .all(|f| d.join(f).is_file())
         .then_some(d)
     }
+    /// Folder with the models for exact word times
+    pub fn word_timing(&self) -> Option<PathBuf> {
+        let d = self.dir.join(align::MODEL_DIR);
+        [align::Lang::De, align::Lang::En].iter().all(|l| d.join(l.file()).is_file()).then_some(d)
+    }
+    /// Folder of the speaker recognition
+    pub fn speakers(&self) -> Option<PathBuf> {
+        let d = self.dir.join(speakers::MODEL_DIR);
+        speakers::FILES.iter().all(|f| d.join(f).is_file()).then_some(d)
+    }
     pub fn whisper(&self) -> Option<PathBuf> {
         [
             "ggml-large-v3-turbo.bin",
@@ -209,6 +245,8 @@ impl Models {
         match id {
             "onnxruntime" => self.ort_dll().is_some(),
             "parakeet" => self.parakeet().is_some(),
+            "word-timing" => self.word_timing().is_some(),
+            "speakers" => self.speakers().is_some(),
             "whisper" => self.whisper().is_some(),
             "rvm" => self.rvm().is_some(),
             "sam2" => self.sam2().is_some(),

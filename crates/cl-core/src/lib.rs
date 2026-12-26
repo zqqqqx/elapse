@@ -13,6 +13,7 @@ mod ops;
 mod paste;
 mod time;
 mod tracks;
+mod unpick;
 
 pub use document::{Document, HistoryEntry, OpSource};
 pub use fx::*;
@@ -47,6 +48,8 @@ pub enum CoreError {
     NothingToUndo,
     #[error("Nothing to redo")]
     NothingToRedo,
+    #[error("This was changed again since, so it cannot be undone on its own. The history can go back to before it")]
+    ChangedSince,
     #[error("Compound clips can be nested at most 8 levels deep")]
     CompoundTooDeep,
     #[error("A reversed compound clip or one with a speed curve cannot be dissolved")]

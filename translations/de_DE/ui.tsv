@@ -758,6 +758,7 @@ Split point is outside the clip	Schnittpunkt liegt nicht innerhalb des Clips
 Invalid duration	Ungültige Dauer
 Nothing to undo	Nichts zum Rückgängigmachen
 Nothing to redo	Nichts zum Wiederherstellen
+This was changed again since, so it cannot be undone on its own. The history can go back to before it	Das wurde danach noch einmal geändert und lässt sich nicht einzeln zurücknehmen. Der Verlauf kann bis davor zurückgehen
 Media missing	Medium fehlt
 Import media	Medium importieren
 Add track	Spur hinzufügen
@@ -1763,6 +1764,7 @@ Not imported: {}	Nicht übernommen: {}
 {} media files not found	{} Mediendateien nicht gefunden
 Current state saved to {}	Stand gesichert in {}
 Proxies {} / {}	Proxys {} / {}
+Proxies {} / {} (paused)	Proxys {} / {} (pausiert)
 Pause~verb	Pausieren
 Resume	Fortsetzen
 Compound clips	Zusammengesetzte Clips
@@ -2144,3 +2146,26 @@ Downloading update …	Update wird geladen …
 Cutline is now Elapse	Aus Cutline wird Elapse
 Your projects and settings came along. Install the new setup once, so Windows lists Elapse completely and a later uninstall removes everything.	Deine Projekte und Einstellungen sind mitgekommen. Installiere einmal das neue Setup, damit Windows Elapse vollständig anzeigt und eine spätere Deinstallation alles entfernt.
 Download setup	Setup herunterladen
+Agent is reading	Agent liest
+Agent is listening	Agent hört zu
+Agent is looking	Agent schaut
+Agent is cutting	Agent schneidet
+Agent is editing	Agent bearbeitet
+Agent is adding	Agent fügt ein
+Agent is checking cuts	Agent prüft Schnitte
+Agent is rendering a preview	Agent rendert Vorschau
+Agent is exporting	Agent exportiert
+Agent is undoing	Agent macht rückgängig
+Agent removed {} s	Agent hat {} s entfernt
+Agent sees	Agent sieht
+Pictures and transcript for agents	Bilder und Transkript für Agenten
+Lets the connected program see frames and read what is said. It usually sends them to its AI service on the internet. Without this it works with pauses, scenes, beats and loudness.	Das verbundene Programm darf Einzelbilder sehen und lesen, was gesagt wird. Meist schickt es beides an seinen KI-Dienst im Internet. Ohne diese Freigabe arbeitet es mit Pausen, Szenen, Beats und Lautstärke.
+Exact word times	Genaue Wortzeiten
+Places every word Parakeet recognizes to within about 20 ms, for clean cuts in German and English (wav2vec2; German by O. Guhr, MIT license; English by Meta, Apache-2.0)	Setzt jedes von Parakeet erkannte Wort auf etwa 20 ms genau, für saubere Schnitte auf Deutsch und Englisch (wav2vec2; Deutsch von O. Guhr, MIT-Lizenz; Englisch von Meta, Apache-2.0)
+Speaker recognition	Sprechererkennung
+Tells up to 8 voices apart, for cutting conversations (NVIDIA Nemotron 3 Diarization, OpenMDW-1.1 license)	Unterscheidet bis zu 8 Stimmen, zum Schneiden von Gesprächen (NVIDIA Nemotron 3 Diarization, Lizenz OpenMDW-1.1)
+Level speakers	Sprecher angleichen
+Room tone	Raumton
+Agent is moving a clip	Agent verschiebt einen Clip
+Playhead follows the agent	Abspielkopf folgt dem Agenten
+The player shows each change right away, but your own position is lost. The timeline follows either way.	Der Player zeigt jede Änderung sofort, aber deine eigene Position geht verloren. Die Zeitleiste folgt in jedem Fall.

@@ -9,6 +9,34 @@ Elapse can be controlled by other programs through the Model Context Protocol (M
 
 The interface listens only on your own computer (`127.0.0.1`) and requires a token, which you can replace at any time with **Create new token**. Set it to **read-only** if a program should look at your project but not change it.
 
+The token stays the same when you restart Elapse, so you set up your client once.
+
+For clients that are set up on the command line or with a file (replace `TOKEN`):
+
+```sh
+# Claude Code
+claude mcp add --transport http elapse http://127.0.0.1:7316/mcp --header "Authorization: Bearer TOKEN"
+```
+
+```toml
+# Codex, ~/.codex/config.toml
+[mcp_servers.elapse]
+url = "http://127.0.0.1:7316/mcp"
+http_headers = { Authorization = "Bearer TOKEN" }
+```
+
+Any other client that speaks MCP over HTTP works the same way.
+
+### Pictures and transcript
+
+An agent usually sends what it reads to an AI service on the internet. That is why **Pictures and transcript for agents** is off at first: the agent then works with pauses, scenes, beats and loudness, which are only numbers. Switch it on to let the agent look at frames and read what is said. Speech is always recognized on your own computer. Names of files, the texts on your timeline and the project itself are visible to a connected client either way.
+
+### You see what the agent does
+
+While a client is working, a violet playhead marked **Agent** shows where it is and what it is doing, changed clips light up, and a small picture in the player shows what it is looking at. The timeline and your own playhead go there too, so the player shows each change, unless you are scrolling, dragging or playing at that moment. To keep your playhead where it is, switch off **Playhead follows the agent** in Settings → MCP interface. A second after the last action all of it is gone. You steer the agent in its own program and can go on editing; a cut of the agent never lands on a timeline you have changed in the meantime.
+
+**In the background.** Tell the agent in its program to work in the background, and timeline, playhead and player stay where you are; only the marks in the timeline show what it does. The agent offers this by itself when it notices that you are editing too. While you do, your view stays put anyway, Ctrl+Z takes back your own steps and keeps the agent's, and the agent reads the timeline again before it cuts at places you have moved. If both of you changed the same clip, use the history to go back.
+
 Changes made over MCP are ordinary edit steps: they appear in the history and <kbd>Ctrl</kbd>+<kbd>Z</kbd> takes them back.
 
 ## Without a window
@@ -23,9 +51,19 @@ For scripts and batch work, Elapse can serve one project file directly:
 
 | Tool | Purpose |
 |---|---|
-| `project_info`, `list_timeline`, `list_media`, `list_fonts` | Read the project |
+| `guide` | How Elapse works and how to cut cleanly: the agent reads it by itself |
+| `project_info`, `list_timeline`, `get_clip`, `list_media`, `list_fonts`, `list_catalog` | Read the project |
+| `get_transcript`, `find_speakers`, `find_pauses`, `find_beats`, `get_loudness` | Hear: words with times, who speaks when, silence, music, volume |
+| `level_speakers`, `fill_room_tone` | Clean sound: everyone equally loud, room sound instead of dead silence or a cough |
+| `overview`, `look_at`, `find_scenes` | See: film strip with loudness and words, single frames, scene changes |
 | `import_media`, `add_media_clip`, `add_text` | Add material |
-| `split_clip`, `trim_clip`, `delete_clip` | Cut |
-| `set_format` | Resolution, frame rate, aspect ratio |
-| `apply_ops` | Any edit operation the editor itself uses, several at once |
-| `undo`, `redo`, `history` | Step through the edit history |
+| `cut_ranges` | Remove many ranges at once, or keep only them; never inside a word, all as one step |
+| `split_clip`, `trim_clip`, `delete_clip` | Cut and arrange by hand |
+| `move_range`, `move_clip`, `copy_clip`, `animate_clip` | Change the order, move in time and between tracks, copy, move within the picture |
+| `set_clip`, `set_transition`, `set_format` | Volume, fades, speed, position, text, transitions, format |
+| `check_cuts`, `render_preview` | Check the cuts and the result |
+| `export` | Write the finished video; existing files are not replaced without asking |
+| `apply_ops` | Any edit operation the editor itself uses, several at once, all or nothing |
+| `work_in_background` | Work without moving your timeline, playhead and player |
+| `undo`, `redo`, `history` | Step through the edit history; your own steps are safe from the agent |
+| `job_status`, `cancel_job` | Follow or cancel long work |

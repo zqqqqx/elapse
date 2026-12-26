@@ -94,6 +94,8 @@ impl App {
         let keys: Vec<&str> = self.tasks.list.iter().map(|t| t.key.as_str()).collect();
         let groups = crate::tasks::groups(&keys);
         let (pd, pt) = (self.proxies.done, self.proxies.total);
+        // the title bar has no pause button that would show it
+        let paused = crate::proxy::ProxyState::paused();
         let mut rows: Vec<TaskRow> = groups
             .into_iter()
             .map(|g| {
@@ -103,6 +105,9 @@ impl App {
                 if g.len() > 1 {
                     name = format!("{}  ×{}", name.trim_end_matches(" …"), g.len());
                 }
+                if t.key == "proxy" && paused && pt > 0 {
+                    name = crate::tr(format!("Proxies {} / {} (paused)", pd + 1, pt));
+                }
                 if t.key == "proxy" && pt > 0 {
                     p = ((pd as f32 + p) / pt as f32).max(1e-3);
                 }
@@ -110,7 +115,7 @@ impl App {
             })
             .collect();
         if pt > 0 && pd < pt && !self.proxies.stopped && self.settings.use_proxies && self.tasks.running("proxy").is_none() {
-            let name = crate::tr(format!("Proxies {} / {}", pd + 1, pt));
+            let name = crate::tr(if paused { format!("Proxies {} / {} (paused)", pd + 1, pt) } else { format!("Proxies {} / {}", pd + 1, pt) });
             rows.push(TaskRow { name, progress: (pd as f32 / pt as f32).max(1e-3), group: Vec::new(), kind: RowKind::ProxyRound });
         }
         if let crate::update::UpdateState::Downloading(_, done, total) = self.updater.get() {
@@ -120,15 +125,22 @@ impl App {
         rows
     }
 
-    /// Shared status display in the title bar: one capsule for all background work (proxies,
-    /// analysis, captions, import, update download): name, progress line, buttons; several =
-    /// counter with an expandable list.
+    /// Shared status display in the title bar for all background work (proxies, analysis, captions,
+    /// import, update download): name and progress line only, several = counter. A click opens the
+    /// list with the buttons.
     pub fn tasks_badge(&mut self, ui: &mut egui::Ui) {
         let id = egui::Id::new("tasks-badge");
         let rows = self.task_rows();
         let list: Vec<(&str, f32)> = rows.iter().map(|r| (r.name.as_str(), r.progress)).collect();
         let now = task_summary(&list);
+        let pop = id.with("list");
         if !theme::loading(ui.ctx(), id, now.is_some()) {
+            // the list goes with it: left open, it would come up by itself with the next work
+            ui.memory_mut(|m| {
+                if m.is_popup_open(pop) {
+                    m.close_popup();
+                }
+            });
             return;
         }
         // just finished: the last display stays briefly, with a full line
@@ -143,41 +155,28 @@ impl App {
             },
         };
         let single = s.count == 1;
-        let first = rows.first().map(|r| (r.kind, r.group.clone()));
+        let update = single && rows.first().is_some_and(|r| r.kind == RowKind::Update);
         let text = if single { s.label.clone() } else { format!("{}  {}", s.label, icon::CARET_DOWN) };
         let font = egui::FontId::proportional(theme::FS_UI);
-        let shown = theme::elide(&crate::tr(&text), 200.0, |t| theme::text_width(ui.ctx(), t, font.clone()));
-        // in the right-to-left title bar: the capsule itself reads left to right
-        let pill = egui::Frame::default()
-            .stroke(egui::Stroke::new(1.0_f32, theme::BORDER()))
-            .corner_radius(11.0)
-            .inner_margin(egui::Margin::symmetric(10, 2))
-            .show(ui, |ui| {
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    let r = ui.add(egui::Label::new(RichText::new(&shown).size(theme::FS_UI).color(theme::TEXT_DIM())).sense(Sense::click()));
-                    let (lr, _) = ui.allocate_exact_size(vec2(56.0, 3.0), Sense::hover());
-                    crate::widgets::task_line(ui.painter(), id, lr, s.progress.unwrap_or(0.0));
-                    if single {
-                        if let Some((kind, g)) = &first {
-                            self.task_buttons(ui, *kind, g);
-                        }
-                    }
-                    r
-                })
-                .inner
+        let shown = theme::elide(&crate::tr(&text), (ui.available_width() - 100.0).clamp(24.0, 200.0), |t| theme::text_width(ui.ctx(), t, font.clone()));
+        // in the right-to-left title bar: from its right end on
+        let pill = ui
+            .scope(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.add_space(4.0);
+                let (lr, _) = ui.allocate_exact_size(vec2(56.0, 3.0), Sense::hover());
+                crate::widgets::task_line(ui.painter(), id, lr, s.progress.unwrap_or(0.0));
+                ui.add(egui::Label::new(RichText::new(&shown).size(theme::FS_UI).color(theme::TEXT_DIM())).sense(Sense::click()))
             })
             .inner;
-        if single {
-            if first.as_ref().is_some_and(|(k, _)| *k == RowKind::Update) && pill.clicked() {
+        self.tour_rects.insert("title-tasks", pill.rect);
+        let pill = if shown != text { pill.on_hover_text(&s.label) } else { pill };
+        if update {
+            if pill.clicked() {
                 self.updater.open_update();
-            }
-            if shown != s.label {
-                pill.on_hover_text(&s.label);
             }
             return;
         }
-        let pop = id.with("list");
         if pill.clicked() {
             ui.memory_mut(|m| m.toggle_popup(pop));
         }
@@ -201,7 +200,7 @@ impl App {
     /// Cancel (all of the group) and for proxies pause/resume; cancelling the proxies
     /// ends proxy building for this project.
     fn task_buttons(&mut self, ui: &mut egui::Ui, kind: RowKind, group: &[usize]) {
-        // the update download has its own window (click on the capsule)
+        // the update download has its own window (click on its row in the title bar)
         if kind == RowKind::Update {
             return;
         }
@@ -347,6 +346,8 @@ impl App {
         // Content left/right (without the window buttons)
         let content = Rect::from_min_max(bar.min, pos2(ctrl_rect.left() - 8.0, bar.bottom()));
         let home = self.screen == crate::app::Screen::Home;
+        // room between what stands on the left and on the right
+        let mut free = (bar.left(), ctrl_rect.left());
         ui.allocate_new_ui(
             egui::UiBuilder::new()
                 .max_rect(content)
@@ -431,7 +432,8 @@ impl App {
                         .unwrap_or(status),
                 ));
 
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let from = ui.min_rect().right();
+                let right = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     let ex = ui.add(theme::signal_button(format!(
                         "{}  {}",
@@ -450,7 +452,7 @@ impl App {
                     }
                     self.update_badge(ui);
                     self.tasks_badge(ui);
-                    if self.mcp.is_some() {
+                    if !self.agent_note(ui) && self.mcp.is_some() {
                         ui.label(
                             // icon glyph as a subtle status indicator
                             RichText::new(icon::PLUGS_CONNECTED)
@@ -462,8 +464,10 @@ impl App {
                         ));
                     }
                 });
+                free = (from, right.response.rect.left());
             },
         );
+        self.tour_rects.insert("title-free", Rect::from_min_max(pos2(free.0, bar.top()), pos2(free.1, bar.bottom())));
         // Project is loading (UI is already there, the first frame is still coming): running line under the title
         let key = egui::Id::new("project-loading");
         let proj = egui::Id::new(&self.project_path).value();
@@ -483,7 +487,8 @@ impl App {
                 ui.painter()
                     .layout_no_wrap(name, egui::FontId::proportional(theme::FS_TEXT), theme::TEXT());
             let nr = Rect::from_center_size(bar.center(), galley.size());
-            if nr.left() > bar.left() + 330.0 && nr.right() < ctrl_rect.left() - 170.0 {
+            if nr.left() > free.0 + 12.0 && nr.right() < free.1 - 12.0 {
+                self.tour_rects.insert("title-name", nr);
                 ui.painter().galley(nr.min, galley, theme::TEXT());
             }
         }

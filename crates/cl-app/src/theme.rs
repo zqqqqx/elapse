@@ -371,6 +371,10 @@ pub fn signal_for(p: &Palette) -> Color32 {
     readable_on(p, c)
 }
 
+/// Is the chosen design a dark one?
+pub fn dark() -> bool {
+    pal().dark
+}
 #[allow(non_snake_case)]
 pub fn SIGNAL() -> Color32 { signal_for(pal()) }
 #[allow(non_snake_case)]

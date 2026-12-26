@@ -35,8 +35,10 @@ Untertitel und Hintergrund entfernen nutzen Modelle, die auf deinem Computer lau
 
 | Modell | Wofür es gut ist |
 |---|---|
-| ONNX Runtime | Wird von Parakeet und vom Entfernen des Hintergrunds gebraucht |
+| ONNX Runtime | Wird von Parakeet, den genauen Wortzeiten, der Sprechererkennung und vom Entfernen des Hintergrunds gebraucht |
 | Parakeet TDT 0.6B v3 | Untertitel in 25 europäischen Sprachen mit Wortzeiten |
+| Genaue Wortzeiten | Setzt die von Parakeet erkannten Wörter genauer, für saubere Schnitte und Untertitel auf Deutsch und Englisch |
+| Sprechererkennung | Unterscheidet bis zu 8 Stimmen, wird genutzt, wenn ein KI-Agent Gespräche schneidet |
 | Whisper Base | Untertitel in 99 Sprachen, wird genutzt, wenn Parakeet die Sprache nicht abdeckt |
 | RobustVideoMatting | Personen ohne Greenscreen freistellen |
 | SAM 2.1 Tiny | Jedes Objekt per Klick freistellen |

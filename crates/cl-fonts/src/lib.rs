@@ -466,6 +466,30 @@ impl FontLibrary {
             .min_by_key(|f| (f.info.italic, (f.info.weight as i32 - 400).abs()))
     }
 
+    /// Family → (file, face index) for rendering: the library and the common Windows fonts.
+    pub fn files(&self) -> std::collections::HashMap<String, (PathBuf, u32)> {
+        let mut m: std::collections::HashMap<String, (PathBuf, u32)> = self
+            .families()
+            .keys()
+            .filter_map(|k| self.regular_face(k).map(|f| (k.clone(), (f.path.clone(), f.info.index))))
+            .collect();
+        for (fam, file) in [
+            ("Georgia", "georgia.ttf"),
+            ("Impact", "impact.ttf"),
+            ("Arial", "arial.ttf"),
+            ("Segoe UI", "segoeui.ttf"),
+            ("Consolas", "consola.ttf"),
+            ("Comic Sans MS", "comic.ttf"),
+            ("Times New Roman", "times.ttf"),
+        ] {
+            let p = PathBuf::from("C:/Windows/Fonts").join(file);
+            if p.is_file() {
+                m.entry(fam.to_string()).or_insert((p, 0));
+            }
+        }
+        m
+    }
+
     /// Removes all files of a family from the library.
     pub fn remove_family(&mut self, family: &str) -> Result<usize> {
         let paths: HashSet<PathBuf> = self

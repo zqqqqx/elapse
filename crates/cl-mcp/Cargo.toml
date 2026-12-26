@@ -9,8 +9,12 @@ license.workspace = true
 cl-core.workspace = true
 cl-media.workspace = true
 cl-fonts.workspace = true
+cl-export.workspace = true
+cl-analyze.workspace = true
+cl-fx.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
-
-[dev-dependencies]
 tempfile.workspace = true
+# pictures for the client (`look_at`, `overview`); both are in the build through cl-app and egui
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+ab_glyph = "0.2"

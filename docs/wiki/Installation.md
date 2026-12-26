@@ -35,8 +35,10 @@ Captions and background removal use models that run on your computer. They are n
 
 | Model | What it is for |
 |---|---|
-| ONNX Runtime | Needed by Parakeet and background removal |
+| ONNX Runtime | Needed by Parakeet, exact word times, speaker recognition and background removal |
 | Parakeet TDT 0.6B v3 | Captions in 25 European languages with word timing |
+| Exact word times | Places the words Parakeet recognizes more exactly, for clean cuts and captions in German and English |
+| Speaker recognition | Tells up to 8 voices apart, used when an AI agent cuts conversations |
 | Whisper Base | Captions in 99 languages, used when Parakeet does not cover the language |
 | RobustVideoMatting | Cut out people without a green screen |
 | SAM 2.1 Tiny | Cut out any object by clicking on it |

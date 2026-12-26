@@ -9,6 +9,34 @@ Andere Programme können Elapse über das Model Context Protocol (MCP) steuern �
 
 Die Schnittstelle hört nur auf deinem eigenen Computer (`127.0.0.1`) und verlangt ein Token, das du jederzeit mit **Neues Token erzeugen** ersetzen kannst. Stelle sie auf **nur lesen**, wenn ein Programm dein Projekt nur ansehen, aber nicht ändern soll.
 
+Das Token bleibt beim Neustart von Elapse gleich, du richtest deinen Client also nur einmal ein.
+
+Für Clients, die über die Befehlszeile oder eine Datei eingerichtet werden (`TOKEN` ersetzen):
+
+```sh
+# Claude Code
+claude mcp add --transport http elapse http://127.0.0.1:7316/mcp --header "Authorization: Bearer TOKEN"
+```
+
+```toml
+# Codex, ~/.codex/config.toml
+[mcp_servers.elapse]
+url = "http://127.0.0.1:7316/mcp"
+http_headers = { Authorization = "Bearer TOKEN" }
+```
+
+Jeder andere Client, der MCP über HTTP spricht, funktioniert genauso.
+
+### Bilder und Transkript
+
+Ein Agent schickt das, was er liest, meist an einen KI-Dienst im Internet. Deshalb ist **Bilder und Transkript für Agenten** zuerst aus: Der Agent arbeitet dann mit Pausen, Szenen, Beats und Lautstärke, also nur mit Zahlen. Schalte es ein, damit er Einzelbilder ansehen und lesen kann, was gesagt wird. Sprache wird immer auf deinem eigenen Computer erkannt. Dateinamen, die Texte auf deiner Zeitleiste und das Projekt selbst sieht ein verbundener Client in jedem Fall.
+
+### Du siehst, was der Agent tut
+
+Solange ein Client arbeitet, zeigt ein violetter Abspielkopf mit der Aufschrift **Agent**, wo er ist und was er tut. Die Zeitleiste und dein eigener Abspielkopf springen mit, damit der Player jede Änderung zeigt, solange du nicht selbst gerade scrollst, ziehst oder abspielst. Soll dein Abspielkopf stehen bleiben, schalte unter Einstellungen → MCP-Schnittstelle **Abspielkopf folgt dem Agenten** aus. Geänderte Clips leuchten auf, und ein kleines Bild im Player zeigt, was er gerade ansieht. Eine Sekunde nach der letzten Aktion ist alles wieder weg. Gesteuert wird der Agent in seinem eigenen Programm, und du kannst weiter schneiden: Ein Schnitt des Agenten landet nie auf einer Zeitleiste, die du inzwischen geändert hast.
+
+**Im Hintergrund.** Sag dem Agenten in seinem Programm, dass er im Hintergrund arbeiten soll, dann bleiben Zeitleiste, Abspielkopf und Player bei dir; nur die Markierungen in der Zeitleiste zeigen, was er tut. Der Agent bietet das von sich aus an, wenn er merkt, dass du auch schneidest. Solange du das tust, bleibt deine Ansicht ohnehin stehen, Strg+Z nimmt deine eigenen Schritte zurück und lässt die des Agenten stehen, und der Agent liest die Zeitleiste neu, bevor er an Stellen schneidet, die du verschoben hast. Habt ihr beide denselben Clip geändert, geh über den Verlauf zurück.
+
 Änderungen über MCP sind ganz normale Bearbeitungsschritte: Sie erscheinen im Verlauf, und <kbd>Strg</kbd>+<kbd>Z</kbd> nimmt sie zurück.
 
 ## Ohne Fenster
@@ -23,9 +51,19 @@ Für Skripte und Stapelarbeit kann Elapse direkt eine Projektdatei bereitstellen
 
 | Werkzeug | Zweck |
 |---|---|
-| `project_info`, `list_timeline`, `list_media`, `list_fonts` | Das Projekt lesen |
+| `guide` | Wie Elapse funktioniert und wie man sauber schneidet: liest der Agent von selbst |
+| `project_info`, `list_timeline`, `get_clip`, `list_media`, `list_fonts`, `list_catalog` | Das Projekt lesen |
+| `get_transcript`, `find_speakers`, `find_pauses`, `find_beats`, `get_loudness` | Hören: Wörter mit Zeiten, wer wann spricht, Stille, Musik, Lautstärke |
+| `level_speakers`, `fill_room_tone` | Sauberer Ton: alle gleich laut, Raumton statt toter Stille oder Husten |
+| `overview`, `look_at`, `find_scenes` | Sehen: Filmstreifen mit Lautstärke und Wörtern, Einzelbilder, Szenenwechsel |
 | `import_media`, `add_media_clip`, `add_text` | Material hinzufügen |
-| `split_clip`, `trim_clip`, `delete_clip` | Schneiden |
-| `set_format` | Auflösung, Bildrate, Seitenverhältnis |
-| `apply_ops` | Jede Bearbeitungsoperation, die der Editor selbst nutzt, auch mehrere auf einmal |
-| `undo`, `redo`, `history` | Durch den Bearbeitungsverlauf gehen |
+| `cut_ranges` | Viele Bereiche auf einmal entfernen oder nur sie behalten; nie mitten im Wort, alles als ein Schritt |
+| `split_clip`, `trim_clip`, `delete_clip` | Einzeln schneiden und anordnen |
+| `move_range`, `move_clip`, `copy_clip`, `animate_clip` | Reihenfolge ändern, in der Zeit und zwischen Spuren verschieben, kopieren, im Bild bewegen |
+| `set_clip`, `set_transition`, `set_format` | Lautstärke, Blenden, Tempo, Position, Text, Übergänge, Format |
+| `check_cuts`, `render_preview` | Schnitte und Ergebnis prüfen |
+| `export` | Das fertige Video schreiben; vorhandene Dateien werden nicht ungefragt ersetzt |
+| `apply_ops` | Jede Bearbeitungsoperation, die der Editor selbst nutzt, auch mehrere auf einmal, alles oder nichts |
+| `work_in_background` | Arbeiten, ohne Zeitleiste, Abspielkopf und Player zu bewegen |
+| `undo`, `redo`, `history` | Durch den Bearbeitungsverlauf gehen; deine eigenen Schritte sind vor dem Agenten sicher |
+| `job_status`, `cancel_job` | Lange Arbeiten verfolgen oder abbrechen |

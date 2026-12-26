@@ -1004,7 +1004,7 @@ fn resolve_overlaps(p: &mut Project, ti: usize) {
     }
 }
 
-fn after_change(p: &mut Project, ti: usize) {
+pub(crate) fn after_change(p: &mut Project, ti: usize) {
     let magnet = p.settings.main_track_magnet;
     let t = &mut p.timeline.tracks[ti];
     if t.main && magnet {

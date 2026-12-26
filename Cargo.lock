@@ -863,9 +863,14 @@ dependencies = [
 name = "cl-mcp"
 version = "0.29.0"
 dependencies = [
+ "ab_glyph",
+ "cl-analyze",
  "cl-core",
+ "cl-export",
  "cl-fonts",
+ "cl-fx",
  "cl-media",
+ "image",
  "serde_json",
  "tempfile",
  "uuid",

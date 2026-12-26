@@ -3042,7 +3042,8 @@ impl App {
         let s = self.project.settings.clone();
         let (pw, ph) = (s.width.max(2) as f32, s.height.max(2) as f32);
         let controls_h = 34.0;
-        let avail = ui.available_size() - vec2(0.0, controls_h);
+        // a minimized window has no height at all
+        let avail = (ui.available_size() - vec2(0.0, controls_h)).max(egui::Vec2::ZERO);
         let fit_scale = ((avail.x - 16.0) / pw).min((avail.y - 16.0) / ph).max(0.01);
         let (area, area_resp) = ui.allocate_exact_size(avail, egui::Sense::click_and_drag());
         self.player_zoom_input(ui, &area_resp, area, fit_scale, pw, ph);
@@ -3077,6 +3078,10 @@ impl App {
             PERF_PLAYER_SUM_US.fetch_add(us, std::sync::atomic::Ordering::Relaxed);
             PERF_PLAYER_MAX_US.fetch_max(us, std::sync::atomic::Ordering::Relaxed);
         }
+        for r in &regions {
+            self.agent_outline(&content, [r.vis_corner(-1.0, -1.0), r.vis_corner(1.0, -1.0), r.vis_corner(1.0, 1.0), r.vis_corner(-1.0, 1.0)], r.clip, now);
+        }
+        self.agent_picture(&painter, canvas.intersect(area), now);
         // drop from the asset area directly in the player
         if let Some(payload) = area_resp.dnd_release_payload::<DragAsset>() {
             let on = area_resp
@@ -3179,6 +3184,12 @@ impl App {
                 blended = Some((crate::blend::mark(content), c.fx.blend));
             }
             let mut ev = c.eval_at(l.t_rel, pw, ph);
+            // moved by an agent: it glides there
+            let on_way = self.agent.transform(c.id, c.transform, content.ctx().input(|i| i.time));
+            ev.x += on_way.x - c.transform.x;
+            ev.y += on_way.y - c.transform.y;
+            ev.scale += on_way.scale - c.transform.scale;
+            ev.rotation_deg += on_way.rotation_deg - c.transform.rotation_deg;
             if let Some((id, lt)) = self.gizmo.live {
                 if id == c.id {
                     ev.x = lt.x;

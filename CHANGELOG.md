@@ -8,18 +8,46 @@
 ### English
 
 **New**
+- **AI agents can now really edit.** Connect any program that speaks MCP, such as Claude Code or Codex, and tell it what you want. It hears pauses, beats and every word with its time, looks at frames, cuts many places in one step without cutting into words, checks its cuts and exports. On connecting it gets a guide that explains how Elapse works.
+- **Agents move clips, too.** They change the order, shift clips in time and between tracks, copy them, and move, scale and rotate them in the picture, also over time. In the window you see every clip glide to its new place.
+- **See what the agent does.** While an agent works, its own playhead shows where it is and what it is doing, the timeline and the player go there, changed clips light up, and a small picture shows what it is looking at. A second after its last action all of it is gone.
+- **Edit side by side.** Tell the agent to work in the background, or accept when it offers to, and your timeline, playhead and player stay where you are. If you edit at the same time, your view stays put by itself, and Ctrl+Z takes back your own steps without touching the agent's.
+- **Conversations that sound clean.** An agent can tell who speaks when, make all speakers equally loud, put room sound in holes or over a cough, and listen to every cut for clicks, jumps and halved words. Speaker recognition is an optional download in Settings → Models.
+- **Exact word times.** An optional model places recognized words much more precisely in German and English, for captions, filler words and cuts.
+- **You decide what an agent gets.** Pictures and transcript only leave Elapse once you allow it in Settings → MCP interface.
 
 **Improved**
+- **Connect once.** The MCP access token stays the same after a restart.
+- **Calmer title bar.** Proxies and other background work show only as text with a progress line. Click it to pause or cancel.
+- **Safe undo.** An agent only undoes its own steps, not yours.
 
 **Fixed**
+- The speech recognition model Parakeet can be downloaded again; its old address no longer exists.
+- Parakeet no longer leaves out whole sentences after a pause, and the last word before a pause gets its right time. This also helps captions.
+- Changes over MCP show at once, even when the window is idle.
+- Several raw operations over MCP are now one undo step; if one fails, nothing is changed.
 
 ### Deutsch
 
 **Neu**
+- **KI-Agenten können jetzt richtig schneiden.** Verbinde ein Programm, das MCP spricht, etwa Claude Code oder Codex, und sag ihm, was du willst. Es hört Pausen, Beats und jedes Wort mit seiner Zeit, sieht sich Einzelbilder an, schneidet viele Stellen in einem Schritt, ohne Wörter zu zerteilen, prüft seine Schnitte und exportiert. Beim Verbinden bekommt es eine Anleitung, wie Elapse funktioniert.
+- **Agenten bewegen auch Clips.** Sie ändern die Reihenfolge, verschieben Clips in der Zeit und zwischen Spuren, kopieren sie und bewegen, skalieren und drehen sie im Bild, auch im Verlauf. Im Fenster siehst du jeden Clip an seinen neuen Platz gleiten.
+- **Sieh, was der Agent tut.** Solange ein Agent arbeitet, zeigt sein eigener Abspielkopf, wo er ist und was er tut, Timeline und Player springen dorthin, geänderte Clips leuchten auf, und ein kleines Bild zeigt, was er ansieht. Eine Sekunde nach seiner letzten Aktion ist alles wieder weg.
+- **Nebeneinander schneiden.** Sag dem Agenten, dass er im Hintergrund arbeiten soll, oder nimm sein Angebot an, und Timeline, Abspielkopf und Player bleiben bei dir. Schneidest du gleichzeitig, bleibt deine Ansicht von selbst stehen, und Strg+Z nimmt deine eigenen Schritte zurück, ohne die des Agenten anzurühren.
+- **Gespräche, die sauber klingen.** Ein Agent erkennt, wer wann spricht, macht alle Sprecher gleich laut, legt Raumton in Lücken oder über ein Husten und hört jeden Schnitt auf Knackser, Sprünge und halbe Wörter ab. Die Sprechererkennung ist ein freiwilliger Download unter Einstellungen → Modelle.
+- **Genaue Wortzeiten.** Ein optionales Modell setzt erkannte Wörter auf Deutsch und Englisch deutlich genauer, für Untertitel, Füllwörter und Schnitte.
+- **Du bestimmst, was ein Agent bekommt.** Bilder und Transkript verlassen Elapse erst, wenn du es unter Einstellungen → MCP-Schnittstelle erlaubst.
 
 **Verbessert**
+- **Einmal verbinden.** Das MCP-Zugangstoken bleibt nach einem Neustart gleich.
+- **Ruhigere Titelleiste.** Proxys und andere Hintergrundarbeiten erscheinen nur noch als Text mit Fortschrittslinie. Ein Klick darauf öffnet Pausieren und Abbrechen.
+- **Sicheres Rückgängig.** Ein Agent macht nur seine eigenen Schritte rückgängig, nicht deine.
 
 **Behoben**
+- Das Spracherkennungs-Modell Parakeet lässt sich wieder herunterladen; die alte Adresse gibt es nicht mehr.
+- Parakeet lässt nach einer Pause keine ganzen Sätze mehr aus, und das letzte Wort vor einer Pause bekommt seine richtige Zeit. Das hilft auch den Untertiteln.
+- Änderungen über MCP erscheinen sofort, auch wenn das Fenster ruht.
+- Mehrere rohe Operationen über MCP sind jetzt ein Schritt im Verlauf; schlägt eine fehl, ändert sich nichts.
 
 ## 0.29.0 – 2026-12-13
 

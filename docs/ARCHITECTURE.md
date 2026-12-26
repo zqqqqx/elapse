@@ -73,6 +73,8 @@ input with `alphamerge`.
 | Feature | Model | Runtime |
 |---|---|---|
 | Auto captions | NVIDIA Parakeet TDT 0.6B v3 (25 European languages, word timing) | ONNX Runtime |
+| Exact word times (optional) | wav2vec2 forced alignment (German, English) | ONNX Runtime |
+| Speaker recognition (optional) | NVIDIA Nemotron 3 Diarization (up to 8 voices) | ONNX Runtime |
 | Caption fallback | Whisper base (99 languages) | FFmpeg `whisper` filter |
 | Background removal | RobustVideoMatting (MobileNetV3) | ONNX Runtime → grayscale matte video |
 | Scenes, beats, tracking, reframe, stabilization | classic signal processing | FFmpeg + Rust |
@@ -88,9 +90,19 @@ The app can be controlled by MCP clients (scripts, tools):
 - **HTTP:** Settings → MCP interface. Binds to `127.0.0.1`, requires a bearer token, rejects
   browser origins and can be set to read-only.
 
-Tools: `project_info`, `list_timeline`, `list_media`, `list_fonts`, `history`, `import_media`,
-`add_media_clip`, `add_text`, `split_clip`, `trim_clip`, `delete_clip`, `set_format`, `apply_ops`,
-`undo`, `redo`. Resources: `project://current`, `project://timeline`.
+`cl-mcp` in parts: `tools.rs` (list, schemas, what each tool does), `sense.rs` (transcript, pauses,
+scenes, loudness; analyses run on the source files, are cached in source time and handed out in
+timeline time), `edit.rs` (where a cut falls, ripple with fades as one undo step), `check.rs`
+(findings at each cut), `picture.rs` (frames, overview), `jobs.rs` (long work in the background: a
+call answers after 25 s at the latest, with a job number if need be), `guide.rs` (what a client is
+told; its op examples are tested against `EditOp`), `activity.rs` (live feed for the app).
+
+Rules: the document lock is never held during an analysis or render; every write is one history step
+or nothing, and `expected_revision` refuses it if the project changed; `undo` leaves the user's own
+steps alone. Pictures and transcript need `McpServer::share` (setting `mcp_share`, off by default).
+`structuredContent` is always an object and left out when there are pictures, because clients drop one
+or the other. `cl-app/agent_live.rs` draws the feed: playhead, glow, picture and note, only while
+something happens. Resources: `project://current`, `project://timeline`, `elapse://guide`. Prompt: `edit`.
 
 ## Plugins
 

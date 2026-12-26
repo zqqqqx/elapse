@@ -152,9 +152,71 @@ pub fn is_filler(w: &str) -> bool {
     fillers().contains(&w.as_str())
 }
 
+/// Length of a [`power`] block (s)
+pub const BLOCK: f64 = 0.1;
+
+/// Power per [`BLOCK`] as the ear weighs it (K filter of ITU-R BS.1770), for comparing voices.
+pub fn power(x: &[f32], sr: u32) -> Vec<f32> {
+    let fs = sr as f64;
+    // high shelf (head) and high pass, from their analog values for any sample rate
+    let k = (std::f64::consts::PI * 1681.974450955533 / fs).tan();
+    let (vh, q) = (10f64.powf(3.999843853973347 / 20.0), 0.7071752369554196);
+    let vb = vh.powf(0.4996667741545416);
+    let a0 = 1.0 + k / q + k * k;
+    let shelf = [(vh + vb * k / q + k * k) / a0, 2.0 * (k * k - vh) / a0, (vh - vb * k / q + k * k) / a0, 2.0 * (k * k - 1.0) / a0, (1.0 - k / q + k * k) / a0];
+    let k = (std::f64::consts::PI * 38.13547087602444 / fs).tan();
+    let q = 0.5003270373238773;
+    let a0 = 1.0 + k / q + k * k;
+    let high = [1.0, -2.0, 1.0, 2.0 * (k * k - 1.0) / a0, (1.0 - k / q + k * k) / a0];
+    let mut z = [[0f64; 2]; 2];
+    let n = ((fs * BLOCK).round() as usize).max(1);
+    x.chunks(n)
+        .map(|c| {
+            let mut sum = 0.0;
+            for v in c {
+                let mut v = *v as f64;
+                for (f, z) in [&shelf, &high].into_iter().zip(&mut z) {
+                    let y = f[0] * v + z[0];
+                    z[0] = f[1] * v - f[3] * y + z[1];
+                    z[1] = f[2] * v - f[4] * y;
+                    v = y;
+                }
+                sum += v * v;
+            }
+            (sum / c.len() as f64) as f32
+        })
+        .collect()
+}
+
+/// Loudness (LUFS) of blocks from [`power`], played on both channels; pauses do not count.
+/// `None` for silence.
+pub fn lufs(blocks: &[f32]) -> Option<f32> {
+    let l = |p: f64| -0.691 + 10.0 * (2.0 * p).log10();
+    let mean = |min: f64| {
+        let v: Vec<f64> = blocks.iter().map(|b| *b as f64).filter(|b| *b > 0.0 && l(*b) > min).collect();
+        (!v.is_empty()).then(|| l(v.iter().sum::<f64>() / v.len() as f64))
+    };
+    mean(mean(-70.0)? - 10.0).map(|v| v as f32)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// BS.1770: a sine of 997 Hz at 0 dBFS on one channel is −3.01 LUFS, on both 0
+    #[test]
+    fn loudness_follows_the_standard() {
+        for sr in [16_000u32, 48_000] {
+            let x: Vec<f32> = (0..sr * 2).map(|i| 0.1 * (2.0 * std::f64::consts::PI * 997.0 * i as f64 / sr as f64).sin() as f32).collect();
+            let mut p = power(&x, sr);
+            let l = lufs(&p).unwrap();
+            assert!((l + 20.0).abs() < 0.15, "{sr}: {l}");
+            // a pause changes nothing
+            p.extend([1e-9; 50]);
+            assert!((lufs(&p).unwrap() - l).abs() < 0.05);
+        }
+        assert_eq!(lufs(&[0.0; 10]), None);
+    }
 
     fn burst_track(len: usize, at: &[usize]) -> Vec<f32> {
         let mut v = vec![0.01f32; len];

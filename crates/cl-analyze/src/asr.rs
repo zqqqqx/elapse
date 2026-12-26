@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use ort::value::Tensor;
 
-use crate::{decode_audio, session, Models};
+use crate::{align, decode_audio, session, Models};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Word {
@@ -221,6 +221,43 @@ impl Parakeet {
         Ok(out)
     }
 
+    /// Words of `wave` (times in s from its start). After a pause the model sometimes leaves out whole
+    /// sentences; heard on their own it knows them, so sound without words gets a second try.
+    fn listen(&mut self, wave: &[f32], cancel: &AtomicBool) -> Result<Vec<Word>, String> {
+        let mut words = self.hear(wave)?;
+        let Some(level) = align::Level::new(wave) else { return Ok(words) };
+        align::settle(&level, &mut words);
+        let total = wave.len() as f64 / SR as f64;
+        for (a, b) in align::holes(&level, &words, total) {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Canceled".into());
+            }
+            // the same sound again would give the same answer
+            if b - a > total * 0.9 {
+                continue;
+            }
+            let (from, to) = ((a - 0.2).max(0.0), (b + 0.2).min(total));
+            let part = &wave[(from * SR as f64) as usize..((to * SR as f64) as usize).min(wave.len())];
+            let mut new = self.hear(part)?;
+            new.iter_mut().for_each(|w| (w.start, w.end) = (w.start + from, w.end + from));
+            align::settle(&level, &mut new);
+            // the edges reach into the words beside the hole
+            new.retain(|w| (a..b).contains(&((w.start + w.end) / 2.0)));
+            // noise and laughter turn into a lone "Yeah."
+            if new.len() > 1 {
+                words.extend(new);
+            }
+        }
+        words.sort_by(|a, b| a.start.total_cmp(&b.start));
+        Ok(words)
+    }
+
+    fn hear(&mut self, wave: &[f32]) -> Result<Vec<Word>, String> {
+        let (frames, dim) = self.encode(wave)?;
+        let toks = self.decode(&frames, dim)?;
+        Ok(self.words(&toks, 0.0))
+    }
+
     fn words(&self, toks: &[(usize, usize)], offset: f64) -> Vec<Word> {
         let mut words: Vec<Word> = Vec::new();
         for (tok, t) in toks {
@@ -301,14 +338,26 @@ pub fn parakeet(
     }
     let mut m = Parakeet::load(models)?;
     let chunks = chunk_bounds(&wave);
-    let mut words = Vec::new();
+    let mut words: Vec<Word> = Vec::new();
+    // exact times, if that model is installed; the language shows once enough is heard
+    let mut aligner: Option<(align::Lang, Option<align::Aligner>)> = None;
     for (i, (a, b)) in chunks.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             return Err("Canceled".into());
         }
-        let (frames, dim) = m.encode(&wave[*a..*b])?;
-        let toks = m.decode(&frames, dim)?;
-        words.extend(m.words(&toks, *a as f64 / SR as f64));
+        let mut new = m.listen(&wave[*a..*b], cancel)?;
+        if let Some(l) = align::language(&new).or(aligner.as_ref().map(|a| a.0)).filter(|_| models.word_timing().is_some()) {
+            if aligner.as_ref().is_none_or(|a| a.0 != l) {
+                let a = align::Aligner::load(models, l).and_then(|r| r.map_err(|e| eprintln!("Word times: {e}")).ok());
+                aligner = Some((l, a));
+            }
+            // without it the times of the recognizer still work
+            if let Some(Err(e)) = aligner.as_mut().and_then(|a| a.1.as_mut()).map(|x| x.refine(&wave[*a..*b], &mut new)) {
+                eprintln!("Word times: {e}");
+            }
+        }
+        let at = *a as f64 / SR as f64;
+        words.extend(new.into_iter().map(|w| Word { start: w.start + at, end: w.end + at, ..w }));
         progress((i + 1) as f32 / chunks.len() as f32);
     }
     Ok(words)
@@ -557,6 +606,19 @@ pub fn parse_srt(text: &str) -> Vec<Segment> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Compare with a reference: ELAPSE_MODELS (model folder), ELAPSE_WAV_DIR; writes words as JSON lines
+    #[test]
+    #[ignore = "needs models and recordings"]
+    fn words_of_recordings() {
+        let m = Models::new(std::env::var("ELAPSE_MODELS").unwrap());
+        let mut files: Vec<_> = std::fs::read_dir(std::env::var("ELAPSE_WAV_DIR").unwrap()).unwrap().flatten().map(|e| e.path()).collect();
+        files.sort();
+        for f in files {
+            let w = parakeet(&m, &f, 0.0, 3600.0, &|_| {}, &AtomicBool::new(false)).unwrap();
+            println!("@{}", serde_json::json!([f.file_name().unwrap().to_string_lossy(), w.iter().map(|w| serde_json::json!([w.text, w.start, w.end])).collect::<Vec<_>>()]));
+        }
+    }
     use crate::testutil;
 
     #[test]
