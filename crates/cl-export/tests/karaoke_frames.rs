@@ -62,7 +62,7 @@ fn project(fps: Rational, start: f64, words: &[f64], fill: bool) -> Project {
     // whole frame numbers: exactly the frame's µs time (as `frame_time`)
     let abs = |x: f64| if x.fract() == 0.0 { frame_time(fps, x as i64) } else { at(fps, x) };
     let st = TextStyle {
-        text: vec!["HIH"; WORDS].join(" "),
+        text: ["HIH"; WORDS].join(" "),
         size: 40.0,
         shadow: false,
         karaoke: Some(Karaoke { color: [255, 221, 0, 255], fill, words: words.iter().map(|&w| abs(w) - c0).collect() }),

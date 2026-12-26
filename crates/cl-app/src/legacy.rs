@@ -26,12 +26,12 @@ pub fn library_key(s: &str) -> Option<String> {
         return english(cat).map(|en| format!("b:{en}"));
     }
     // special folders of the library
-    pairs("library_folder").into_iter().find(|(old, _)| *old == s).map(|(_, new)| new.to_string())
+    pairs("library_folder").iter().find(|(old, _)| *old == s).map(|(_, new)| new.to_string())
 }
 
 /// Name of a built-in window arrangement as older settings stored it
 pub fn layout_name(s: &str) -> Option<&'static str> {
-    pairs("layout").into_iter().find(|(old, _)| *old == s).map(|x| x.1)
+    pairs("layout").iter().find(|(old, _)| *old == s).map(|x| x.1)
 }
 
 /// Rename a folder of an older version unless the new one is there already

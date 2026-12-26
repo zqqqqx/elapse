@@ -551,7 +551,7 @@ mod tests {
         std::fs::write(src.join("draft_content.json"), j.to_string()).unwrap();
         let fonts = Mutex::new(cl_fonts::FontLibrary::default());
         let imp = run_import(&src, &app.dir().join("Projects"), &fonts, &Progress::default()).unwrap();
-        assert_eq!(imp.report.missing, [gone.clone()]);
+        assert_eq!(imp.report.missing, std::slice::from_ref(&gone));
         app.import.results.push(imp);
         app.open_imported(0);
         assert_eq!(app.project.timeline.tracks[0].clips.len(), 1);

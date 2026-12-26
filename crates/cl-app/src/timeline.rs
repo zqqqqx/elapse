@@ -2017,7 +2017,7 @@ impl App {
         if self.selected_key().is_none() {
             self.timeline.key = None;
         }
-        let key_clip = self.selected.filter(|_| self.sel_extra.is_empty()).and_then(|id| clip_body(id));
+        let key_clip = self.selected.filter(|_| self.sel_extra.is_empty()).and_then(&clip_body);
         let keys: Vec<(Time, Pos2)> = key_clip.as_ref().map_or(Vec::new(), |(body, c)| {
             let s = c.start.as_secs_f64();
             c.keyframes
@@ -2190,7 +2190,7 @@ impl App {
                 {
                     self.clip_tab = crate::app::ClipTab::Text;
                     self.focus_text = true;
-                } else if opens_compound(tool, edge.is_some(), at.and_then(|p| key_hit(p)).is_some()) {
+                } else if opens_compound(tool, edge.is_some(), at.and_then(&key_hit).is_some()) {
                     // a compound opens (other clips: nothing)
                     self.open_compound(c);
                 }
@@ -2357,7 +2357,7 @@ impl App {
                         self.stop_playback();
                     }
                     let t = xt(p.x);
-                    let s = snap_to(t, &snap_cands(&[])[2..].to_vec()).filter(|_| true);
+                    let s = snap_to(t, &snap_cands(&[])[2..]).filter(|_| true);
                     if let Some(s) = s {
                         snap_line = Some(s);
                     }
@@ -2536,7 +2536,7 @@ impl App {
                     painter.text(
                         pos2(cx + 4.0, ruler.bottom() + 2.0),
                         egui::Align2::LEFT_TOP,
-                        crate::tr(format!("Slip: source from {} s", theme::dec(v as f64, 2))),
+                        crate::tr(format!("Slip: source from {} s", theme::dec(v, 2))),
                         egui::FontId::proportional(theme::FS_HINT),
                         theme::ACCENT(),
                     );
@@ -5520,7 +5520,7 @@ mod tests {
         for (k, r) in rows_of(&app).iter().enumerate() {
             for &(s, on) in r {
                 let want = k >= 1 && (20.0..600.0).contains(&s);
-                if k == 0 || s < 20.0 || s > 700.0 || want {
+                if k == 0 || !(20.0..=700.0).contains(&s) || want {
                     assert_eq!(on, want, "pointer at the right: row {k}, clip at {s} s");
                 }
             }
@@ -5530,7 +5530,7 @@ mod tests {
         for (k, r) in rows_of(&app).iter().enumerate() {
             for &(s, on) in r {
                 let want = k >= 1 && (20.0..590.0).contains(&s);
-                if k == 0 || s < 20.0 || s > 620.0 || want {
+                if k == 0 || !(20.0..=620.0).contains(&s) || want {
                     assert_eq!(on, want, "pointer back left: row {k}, clip at {s} s");
                 }
             }
@@ -5941,7 +5941,7 @@ mod tests {
             for raw in [5.0, 7.31, 9.123_457, 3.2] {
                 let a = 4.012_345;
                 let (b, c) = (a + 0.711_113, a + 0.711_113 + 0.903_337);
-                let (p, ids) = lanes(fps, false, &[(TrackKind::Audio, false, &[(a, 0.711_113), (b, 0.903_337), (c, 5391.013_7)])]);
+                let (p, ids) = lanes(fps, false, &[(TrackKind::Audio, false, &[(a, 0.711_113), (b, 0.903_337), (c, 5_391.013_7)])]);
                 let d = drag_in_time(&p, &ids[0], raw);
                 let at = places(&d, &ids[0]);
                 let case = format!("{fps:?} {raw}");
@@ -6017,6 +6017,7 @@ mod tests {
     /// Clip of length `len` on track 1 at the gap's time, dropped onto track 0 that has a gap of
     /// `gap` s at `gs` between a clip from 0 and a very long one; `raw` = pointer start (None: the
     /// gap start directly as `MoveClip`). Returns the document, the clip and its drop time.
+    #[allow(clippy::too_many_arguments)] // test case description
     fn drop_into_gap(fps: Rational, kind: TrackKind, main: bool, magnet: bool, gs: f64, gap: Time, len: f64, raw: Option<f64>) -> (Document, Vec<ClipId>, Time) {
         let s = Time::from_secs_f64;
         let right = (s(gs) + gap).as_secs_f64();

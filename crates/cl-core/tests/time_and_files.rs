@@ -368,7 +368,7 @@ fn clips_with_impossible_times_are_dropped_on_load() {
 /// file without `blur` loads hard, a soft one survives saving; the softness is clamped.
 #[test]
 fn soft_shadow_round_trips_and_hard_shadows_stay_as_before() {
-    assert!(PROJECT_SCHEMA_VERSION >= 5);
+    const { assert!(PROJECT_SCHEMA_VERSION >= 5) };
     // as 0.17.0 wrote a set shadow
     let v4 = r#"{"color":[255,0,0,200],"dx":12.0,"dy":-8.0}"#;
     let hard: Shadow = serde_json::from_str(v4).unwrap();
@@ -387,7 +387,7 @@ fn soft_shadow_round_trips_and_hard_shadows_stay_as_before() {
 /// range survives saving, and `keep_bound` keeps it with the mask.
 #[test]
 fn mask_range_round_trips_and_old_clips_stay_as_before() {
-    assert!(PROJECT_SCHEMA_VERSION >= 6);
+    const { assert!(PROJECT_SCHEMA_VERSION >= 6) };
     let plain = ClipFx { cutout: Some("m.mkv".into()), ..Default::default() };
     let json = serde_json::to_string(&plain).unwrap();
     assert!(!json.contains("cutout_span"), "{json}");

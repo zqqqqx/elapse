@@ -1579,7 +1579,7 @@ mod tests {
 
     #[test]
     fn three_durations_and_off_means_instant() {
-        assert!(MOTION_FAST < MOTION && MOTION < MOTION_SLOW && MOTION_SLOW <= 0.24);
+        const { assert!(MOTION_FAST < MOTION && MOTION < MOTION_SLOW && MOTION_SLOW <= 0.24) };
         // without flipping the global switch (parallel tests read it)
         assert_eq!([MOTION_FAST, MOTION, MOTION_SLOW].map(|s| anim_if(false, s)), [0.0; 3]);
         assert_eq!(glide_at(0.0, 5.0, 0.0, anim_if(false, MOTION)), 5.0);

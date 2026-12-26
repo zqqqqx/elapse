@@ -201,7 +201,7 @@ fn archive_into(p: &Project, fonts: &[PathBuf], dir: &Path, safe: &str) -> Resul
             out.project_fonts.push(t);
         }
     }
-    paths::write_atomic(&cl_core::rename::project_file(dir, &safe), out.to_json())
+    paths::write_atomic(&cl_core::rename::project_file(dir, safe), out.to_json())
         .map_err(|e| e.to_string())?;
     Ok(dir.to_path_buf())
 }
@@ -634,7 +634,7 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(src.join("b.mp4"), std::fs::Permissions::from_mode(0)).unwrap();
+            std::fs::set_permissions(src.join("b.mp4"), std::fs::Permissions::from_mode(0o000)).unwrap();
         }
         let out = home.path().join("out");
         std::fs::create_dir_all(&out).unwrap();

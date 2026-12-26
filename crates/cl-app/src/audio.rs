@@ -122,7 +122,9 @@ impl Volume {
             return 0.0;
         }
         // max/min instead of clamp: NaN from a broken file becomes 0
-        (self.percent / 100.0).max(0.0).min(1.0).powi(3)
+        #[allow(clippy::manual_clamp)]
+        let v = (self.percent / 100.0).max(0.0).min(1.0);
+        v.powi(3)
     }
 
     /// One 5 % step (mouse wheel, actions) on the grid of 5; louder lifts „muted“

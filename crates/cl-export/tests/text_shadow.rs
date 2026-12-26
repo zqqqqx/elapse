@@ -157,9 +157,7 @@ fn soft_shadow_builds_its_own_layer() {
 fn shadow_compensation_changes_only_the_shadow_alpha() {
     let strip = |g: &str| {
         let mut out = String::new();
-        for (i, part) in g.replace("
-", "
-").split("shadowcolor=").enumerate() {
+        for (i, part) in g.replace("\r\n", "\n").split("shadowcolor=").enumerate() {
             if i > 0 {
                 out.push_str("shadowcolor=");
                 let (col, rest) = part.split_at(part.find('@').unwrap() + 1);
@@ -172,11 +170,7 @@ fn shadow_compensation_changes_only_the_shadow_alpha() {
         out
     };
     let (old, new) = (include_str!("snapshots/text_graphs_0171.txt"), include_str!("snapshots/text_graphs.txt"));
-    assert_ne!(old.replace("
-", "
-"), new.replace("
-", "
-"));
+    assert_ne!(old.replace("\r\n", "\n"), new.replace("\r\n", "\n"));
     assert_eq!(strip(old), strip(new));
     // no box or a translucent one: √0.6; the default look on an opaque box that holds the shadow: 0.6
     let base = TextStyle { text: "Hello".into(), size: 44.0, ..Default::default() };

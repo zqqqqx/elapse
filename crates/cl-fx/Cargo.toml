@@ -12,3 +12,6 @@ resvg = "0.45"
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[lints]
+workspace = true

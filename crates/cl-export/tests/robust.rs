@@ -96,7 +96,7 @@ fn secs(s: f64) -> Time {
 
 fn random_project(seed: u64, m: &Media) -> Project {
     let mut r = Rng(seed.wrapping_mul(0x9E3779B97F4A7C15) | 1);
-    let mut p = Project::new(&format!("Zufall {seed}"));
+    let mut p = Project::new(format!("Zufall {seed}"));
     p.settings.width = 320;
     p.settings.height = 180;
     for x in [&m.video, &m.image, &m.gif, &m.wav] {

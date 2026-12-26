@@ -230,6 +230,7 @@ fn out_fps(m: &MediaRef, spec: &ProxySpec) -> Rational {
 /// FFmpeg arguments for part `k` (input and output without target file). `st` = start time of the
 /// source's video stream: with `-copyts` each part sees the same timestamps as a build in
 /// one go and computes on the same frame grid (no duplicate/missing frame at the seam).
+#[allow(clippy::too_many_arguments)] // one FFmpeg call, every argument is one of its settings
 fn part_args(src: &Path, st: f64, pt: &Parting, k: u32, height: u32, gop: u32, enc: Encoder, hw: Option<&str>) -> Vec<String> {
     let s = pt.start(k);
     let mut a: Vec<String> = Vec::new();

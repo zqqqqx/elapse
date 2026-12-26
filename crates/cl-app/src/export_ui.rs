@@ -1455,11 +1455,10 @@ impl ExportDialog {
                 ui.separator();
                 ui.horizontal(|ui| {
                     if let Some(out) = &self.last_output {
-                        if self.running.is_none() && out.exists() && self.exported.as_ref().is_none_or(|(r, f, used)| *r != self.rev || f != out || *used != s) {
-                            if ui.add(theme::secondary(format!("{}  Show in Explorer", icon::FOLDER_OPEN))).clicked() {
+                        if self.running.is_none() && out.exists() && self.exported.as_ref().is_none_or(|(r, f, used)| *r != self.rev || f != out || *used != s)
+                            && ui.add(theme::secondary(format!("{}  Show in Explorer", icon::FOLDER_OPEN))).clicked() {
                                 crate::home::reveal(out);
                             }
-                        }
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         // „Person folgen“ still computing: export only afterwards
@@ -2964,7 +2963,7 @@ fn red_video(path: &Path, inside: &str, gray: &str) -> cl_core::MediaRef {
         .unwrap()
         .args(["-v", "error", "-y", "-threads", "2", "-f", "lavfi", "-i", "color=c=black:s=320x180:r=30:d=2", "-f", "lavfi", "-i", "sine=f=440:d=2"])
         .args(["-vf", &vf, "-c:v", "libx264", "-qp", "0", "-pix_fmt", "yuv444p", "-c:a", "aac", "-shortest"])
-        .arg(&path)
+        .arg(path)
         .status()
         .unwrap();
     assert!(st.success());

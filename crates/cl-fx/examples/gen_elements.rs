@@ -326,12 +326,12 @@ fn badge(t: f32, p: Pal, word: &str) -> String {
     let rot = (1.0 - spring(seg(t, 0.0, 0.9))) * -120.0;
     let tx = back(seg(t, 0.25, 0.6));
     format!(
-        r##"<g {}><polygon points="{}" fill="{}" stroke="{INK}" stroke-width="3" stroke-linejoin="round"/><g {}>{}</g></g>"##,
+        r##"<g {}><polygon points="{}" fill="{}" stroke="{INK}" stroke-width="3" stroke-linejoin="round"/><g {}><text x="50" y="60" font-family="Anton" font-size="27" text-anchor="middle" fill="{}">{word}</text></g></g>"##,
         tf(50.0, 50.0, sc, rot),
         star_points(50.0, 50.0, 14, 41.0, 34.0, 0.0),
         p.main,
         tf(50.0, 50.0, tx, -10.0),
-        format!(r##"<text x="50" y="60" font-family="Anton" font-size="27" text-anchor="middle" fill="{}">{word}</text>"##, p.on)
+        p.on
     )
 }
 
@@ -472,7 +472,7 @@ fn progress(t: f32, p: Pal, secs: f32) -> String {
     format!(
         r##"<rect x="16" y="34" width="768" height="32" rx="16" fill="#000000" fill-opacity="0.45" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="2"/>{}"##,
         if w > 0.5 {
-            format!(r##"<rect x="16" y="34" width="{:.2}" height="32" rx="16" fill="{}"/>"##, w.max(32.0).min(768.0), p.main)
+            format!(r##"<rect x="16" y="34" width="{:.2}" height="32" rx="16" fill="{}"/>"##, w.clamp(32.0, 768.0), p.main)
         } else {
             String::new()
         }
@@ -777,8 +777,8 @@ fn palette(frames: &[Vec<u8>]) -> (Vec<[u8; 4]>, std::collections::HashMap<u32, 
             let mut sum = vec![([0.0f64; 4], 0.0f64); n];
             for (i, (p, w)) in pts.iter().enumerate() {
                 let s = &mut sum[assign[i]];
-                for k in 0..4 {
-                    s.0[k] += p[k] as f64 * *w as f64;
+                for (sk, pk) in s.0.iter_mut().zip(p.iter()) {
+                    *sk += *pk as f64 * *w as f64;
                 }
                 s.1 += *w as f64;
             }

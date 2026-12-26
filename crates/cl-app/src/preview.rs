@@ -118,7 +118,7 @@ mod sound_bar_tests {
         let b = sound_bars(&peaks, 24);
         assert_eq!(b.len(), 24);
         assert!(b.iter().all(|v| (0.0..=1.0).contains(v)));
-        assert!(b.iter().any(|v| *v == 1.0), "loudest bar full");
+        assert!(b.contains(&1.0), "loudest bar full");
         // silence, empty and very short: fixed count, nothing outside 0…1
         assert!(sound_bars(&[0.0; 100], 24).iter().all(|v| *v == 0.0));
         assert_eq!(sound_bars(&[], 24), vec![0.0; 24]);

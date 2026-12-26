@@ -293,8 +293,8 @@ pub(crate) fn place_on_canvas(src: &cl_media::RgbaFrame, ev: &Evaluated, cw: u32
                 // like the overlay on the transparent area in the export: colour outside the mask
                 // (and at opacity < 1) turns to black instead of showing through when blending
                 let a = (src.data[i + 3] as f32 * alpha).round() as u32;
-                for k in 0..3 {
-                    o[k] = ((src.data[i + k] as u32 * a + 127) / 255) as u8;
+                for (k, ok) in o[..3].iter_mut().enumerate() {
+                    *ok = ((src.data[i + k] as u32 * a + 127) / 255) as u8;
                 }
                 o[3] = a as u8;
             }
@@ -412,7 +412,7 @@ fn layers_in(project: &Project, live: Option<&Clip>, t: Time) -> Vec<Layer> {
             if c.disabled {
                 continue;
             }
-            let (tr_in, tr_out) = transition_spans(&tr.clips, i, &c);
+            let (tr_in, tr_out) = transition_spans(&tr.clips, i, c);
             let prev = if i > 0 { tr.clips.get(i - 1) } else { None };
             let ts = t.as_secs_f64();
             let (s, e) = (c.start.as_secs_f64(), c.end().as_secs_f64());
@@ -1429,7 +1429,6 @@ mod transition_tests {
     use std::path::Path;
 
     /// Replaces the global pack catalog: keep the returned test lock while using it (`App::new` replaces it too)
-    #[must_use]
     fn load_shipped_packs() -> std::sync::MutexGuard<'static, ()> {
         let g = crate::paths::test_lock();
         let reg = cl_plugin::Registry::scan([Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins"))]);
@@ -2010,6 +2009,7 @@ mod transition_tests {
     /// - one sigma outside the hard shadow's edge the soft one is partly red, the hard one not; one
     ///   sigma inside the soft one is no longer full, the hard one is;
     /// - bold: the shadow layer carries the second print, so the soft shadow is wider.
+    ///
     /// The hard shadow is only compared with itself: drawtext's own shadow on the transparent text
     /// layer comes out fainter than its colour says (see `text_sprite`).
     #[test]

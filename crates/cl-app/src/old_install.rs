@@ -233,9 +233,12 @@ fn remove_rest_allowed(dir: &Path, exe: &Path) -> bool {
     let Ok(entries) = std::fs::read_dir(dir) else { return false };
     let known = |name: &str| {
         let n = name.to_lowercase();
-        // what the package brings (`release.yml`), the uninstaller's files and what an update left
-        [".exe", ".dll", ".json", ".txt", ".md", ".ico", ".dat", ".msg", ".old"].iter().any(|e| n.ends_with(e))
-            || ["license", "ffmpeg", "plugins"].contains(&n.as_str())
+        // what the package brings (`release.yml`), the uninstaller's files (`unins000.dat/.msg`)
+        // and what an update left (`*.old`, `cl-update`'s list and staging folder); nothing else,
+        // so a note or project of the user beside the program keeps the folder
+        [".exe", ".dll", ".old"].iter().any(|e| n.ends_with(e))
+            || (n.starts_with("unins") && (n.ends_with(".dat") || n.ends_with(".msg")))
+            || ["license", "readme.md", "third_party.md", "ffmpeg", "plugins", ".update-old.txt", ".update-staging"].contains(&n.as_str())
     };
     exe.parent() == Some(dir) && entries.flatten().all(|e| known(&e.file_name().to_string_lossy()))
 }
@@ -349,7 +352,14 @@ mod tests {
         let exe = dir.join("elapse.exe");
         assert!(remove_rest_allowed(&dir, &exe));
         assert!(!remove_rest_allowed(&dir, &d.path().join("elsewhere/elapse.exe")), "not our folder");
-        std::fs::write(dir.join("My film.mp4"), "x").unwrap();
-        assert!(!remove_rest_allowed(&dir, &exe), "a file of the user stays, so the folder stays");
+        for f in ["unins000.msg", "THIRD_PARTY.md", "elapse.exe.old", ".update-old.txt"] {
+            std::fs::write(dir.join(f), "x").unwrap();
+        }
+        assert!(remove_rest_allowed(&dir, &exe), "uninstaller and update leftovers are ours");
+        for f in ["notes.txt", "settings.json", "Ideas.md", "My film.mp4"] {
+            std::fs::write(dir.join(f), "x").unwrap();
+            assert!(!remove_rest_allowed(&dir, &exe), "{f} of the user stays, so the folder stays");
+            std::fs::remove_file(dir.join(f)).unwrap();
+        }
     }
 }

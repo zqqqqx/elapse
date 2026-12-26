@@ -165,7 +165,7 @@ fn check_outcome(r: Result<Option<Release>, String>) -> (UpdateState, String) {
     }
 }
 
-fn fraction(done: u64, total: u64) -> Option<f32> {
+pub fn fraction(done: u64, total: u64) -> Option<f32> {
     (total > 1).then(|| (done.min(total) as f64 / total as f64) as f32)
 }
 

@@ -994,8 +994,8 @@ impl App {
         for c in self.project.timeline.tracks.iter().flat_map(|t| t.clips.iter()) {
             let (ClipContent::Media { media, .. }, Some(n)) = (&c.content, c.audio_stream) else { continue };
             let Some(m) = self.project.media(*media).filter(|m| n > 0 && n < m.audio_streams && self.presence.get(&m.path)) else { continue };
-            if !self.waves.contains_key(&(m.id, n)) {
-                self.waves.insert((m.id, n), Vec::new());
+            if let std::collections::hash_map::Entry::Vacant(e) = self.waves.entry((m.id, n)) {
+                e.insert(Vec::new());
                 self.decoder.send(Job::Wave { media: m.id, path: m.path.clone(), stream: n });
             }
         }
@@ -1725,7 +1725,7 @@ impl App {
     /// Import `path` and replace the source of `clip` with it, one undo step together.
     pub fn replace_clip_file(&mut self, clip: ClipId, path: PathBuf) -> bool {
         let done = self.one_step(|s| {
-            let Some(&m) = s.import_media(vec![path]).first() else { return None };
+            let &m = s.import_media(vec![path]).first()?;
             Some(s.replace_clip_media(clip, m))
         });
         if done == Some(false) {
@@ -2737,21 +2737,21 @@ impl App {
             }
             for c in cmds {
                 match c {
-                    Cmd::StartAudio { at, anchor } => self.start_audio(at, anchor),
-                    Cmd::AnchorAudio => {
+                    Cmd::Start { at, anchor } => self.start_audio(at, anchor),
+                    Cmd::Anchor => {
                         if let Some(a) = &self.audio {
                             a.anchor(Instant::now());
                         }
                     }
-                    Cmd::StopAudio => self.audio = None,
-                    Cmd::RemixAudio => {
+                    Cmd::Stop => self.audio = None,
+                    Cmd::Remix => {
                         let p = self.audio_project().into_owned();
                         if let Some(a) = &mut self.audio {
                             a.remix(p);
                         }
                     }
                     // speed change: running sound plays on until the mix at the new speed takes over
-                    Cmd::RetempoAudio { at, anchor } => match &self.audio {
+                    Cmd::Retempo { at, anchor } => match &self.audio {
                         Some(a) if a.started() && !a.finished() => {
                             let (p, tempo) = (self.audio_project().into_owned(), self.core.rate());
                             if let Some(a) = &mut self.audio {
@@ -2760,12 +2760,12 @@ impl App {
                         }
                         _ => self.start_audio(at, anchor),
                     },
-                    Cmd::PauseAudio => {
+                    Cmd::Pause => {
                         if !self.audio.as_ref().is_some_and(|a| a.pause()) {
                             self.core.stop();
                         }
                     }
-                    Cmd::ResumeAudio => {
+                    Cmd::Resume => {
                         if !self.audio.as_ref().is_some_and(|a| a.resume()) {
                             // sound could not be resumed: buffer anew at the same place
                             let at = self.core.pos();
@@ -4554,7 +4554,7 @@ fn dev_screenshot(ctx: &egui::Context) {
     for img in shots {
         let [w, h] = img.size;
         let buf: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
-        let n = std::fs::read_dir(&dir).map(|d| d.count()).unwrap_or(0);
+        let n = std::fs::read_dir(dir).map(|d| d.count()).unwrap_or(0);
         if let Some(im) = image::RgbaImage::from_raw(w as u32, h as u32, buf) {
             let _ = im.save(dir.join(format!("shot-{n:02}.png")));
         }
@@ -4877,7 +4877,7 @@ fn paste_into_another_project_is_all_or_nothing() {
     let id = app.project.timeline.tracks[0].clips[0].id;
     app.select_only(Some(id));
     app.copy_selection();
-    assert_eq!(app.clipboard_media, [ma.clone()]);
+    assert_eq!(app.clipboard_media, std::slice::from_ref(&ma));
     app.set_doc(project(&mb, 6.0));
     let before = app.project.to_json();
     app.paste_track = Some(app.project.timeline.tracks[0].id);

@@ -217,7 +217,7 @@ fn collect_files(d: &Value, dir: &Path, depth: usize, media: &mut Vec<PathBuf>, 
             if *seen > MAX_SEGMENTS {
                 return Err("Draft too large".into());
             }
-            if *seen % 256 == 0 {
+            if (*seen).is_multiple_of(256) {
                 progress.check()?;
             }
             let mid = s.get("material_id").and_then(|v| v.as_str()).unwrap_or("");

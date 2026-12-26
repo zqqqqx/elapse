@@ -112,11 +112,11 @@ fn path(s: &str) -> Option<String> {
                 return Some(join(i + 1, new));
             }
             if let Some((_, new)) = folders().iter().find(|(old, _)| *old == parts[i + 1]) {
-                return Some(join(i + 1, &format!("{new}/{}", parts[i + 2..].join("/")).trim_end_matches('/').to_string()));
+                return Some(join(i + 1, format!("{new}/{}", parts[i + 2..].join("/")).trim_end_matches('/')));
             }
         }
         if parts[i] == "Epidemic Sound" && parts[i + 1] == old("tracks_dir") {
-            return Some(join(i + 1, &format!("{TRACKS_DIR}/{}", parts[i + 2..].join("/")).trim_end_matches('/').to_string()));
+            return Some(join(i + 1, format!("{TRACKS_DIR}/{}", parts[i + 2..].join("/")).trim_end_matches('/')));
         }
     }
     None

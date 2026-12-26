@@ -46,5 +46,11 @@ thiserror = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 tempfile = "3"
 
+# House style: tuples are written out instead of named in type aliases, and tests set the fields
+# of a default value one by one (reads like the case it builds)
+[workspace.lints.clippy]
+type_complexity = "allow"
+field_reassign_with_default = "allow"
+
 [profile.dev.package."*"]
 opt-level = 2

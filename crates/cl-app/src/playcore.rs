@@ -73,20 +73,20 @@ pub enum AudioIn {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Cmd {
     /// Prepare sound from `at`; `anchor`: come in at the running clock at once, otherwise only with
-    /// [`Cmd::AnchorAudio`]
-    StartAudio { at: Time, anchor: bool },
+    /// [`Cmd::Anchor`]
+    Start { at: Time, anchor: bool },
     /// Clock runs now: sound comes in at the clock's place
-    AnchorAudio,
-    StopAudio,
-    PauseAudio,
-    ResumeAudio,
+    Anchor,
+    Stop,
+    Pause,
+    Resume,
     /// Audible change while the sound runs: mix anew, the running sound keeps playing until the new
     /// one takes over at the place it has reached (no gap, the audio clock goes on)
-    RemixAudio,
+    Remix,
     /// Preview speed changed during playback (the driver reads the new speed from the core): running
     /// sound plays on at its speed until the mix at the new one takes over at the place reached (no gap,
-    /// the audio clock goes on); without running sound like [`Cmd::StartAudio`]
-    RetempoAudio { at: Time, anchor: bool },
+    /// the audio clock goes on); without running sound like [`Cmd::Start`]
+    Retempo { at: Time, anchor: bool },
 }
 
 /// A layer for which a stream should run during playback.
@@ -455,7 +455,7 @@ impl<S: Source> PlayCore<S> {
             self.clock = Some((now, self.pos));
         }
         if stream_rate(rate) {
-            self.cmds.push(Cmd::RetempoAudio { at: self.pos, anchor });
+            self.cmds.push(Cmd::Retempo { at: self.pos, anchor });
         } else {
             self.start_audio(self.pos, anchor);
         }
@@ -555,9 +555,9 @@ impl<S: Source> PlayCore<S> {
     }
 
     fn start_audio(&mut self, at: Time, anchor: bool) {
-        self.cmds.push(Cmd::StopAudio);
+        self.cmds.push(Cmd::Stop);
         if stream_rate(self.rate) {
-            self.cmds.push(Cmd::StartAudio { at, anchor });
+            self.cmds.push(Cmd::Start { at, anchor });
         }
     }
 
@@ -579,7 +579,7 @@ impl<S: Source> PlayCore<S> {
             self.mode = Mode::Playing;
             self.clock = Some((now, at));
             self.last_primary = None;
-            self.cmds.push(Cmd::ResumeAudio);
+            self.cmds.push(Cmd::Resume);
             return;
         }
         self.reset(at);
@@ -627,14 +627,14 @@ impl<S: Source> PlayCore<S> {
         self.reopen.clear();
         self.clock = None;
         self.audio_due = None;
-        self.cmds.push(Cmd::PauseAudio);
+        self.cmds.push(Cmd::Pause);
     }
 
     pub fn stop(&mut self) {
         let was = self.mode != Mode::Stopped || !self.cur.is_empty();
         self.reset(self.pos);
         if was {
-            self.cmds.push(Cmd::StopAudio);
+            self.cmds.push(Cmd::Stop);
         }
     }
 
@@ -669,7 +669,7 @@ impl<S: Source> PlayCore<S> {
     /// Edit during playback. Visible changes need nothing (new keys →
     /// replacement streams); audible ones renew the sound only [`AUDIO_DEBOUNCE`] after the last one (dragging
     /// a slider does not rebuild it at every step), the picture keeps running; running sound is
-    /// rebuilt without a gap ([`Cmd::RemixAudio`]).
+    /// rebuilt without a gap ([`Cmd::Remix`]).
     pub fn edit(&mut self, audible: bool, now: f64) {
         if audible && self.playing() {
             self.audio_due = Some(now + AUDIO_DEBOUNCE);
@@ -755,7 +755,7 @@ impl<S: Source> PlayCore<S> {
             if t.audio == AudioIn::None {
                 self.start_audio(pos, true);
             } else {
-                self.cmds.push(Cmd::AnchorAudio);
+                self.cmds.push(Cmd::Anchor);
             }
         }
     }
@@ -771,12 +771,12 @@ impl<S: Source> PlayCore<S> {
         } else {
             if due {
                 self.audio_due = None;
-                self.cmds.push(Cmd::RemixAudio);
+                self.cmds.push(Cmd::Remix);
             }
             match t.audio {
                 AudioIn::Failed | AudioIn::Finished => {
                     // without sound continue on system time
-                    self.cmds.push(Cmd::StopAudio);
+                    self.cmds.push(Cmd::Stop);
                     self.clock = Some((now, self.pos));
                 }
                 // audio clock; never back (handover from system time is without a jump)
@@ -792,7 +792,7 @@ impl<S: Source> PlayCore<S> {
             let s = p0.as_secs_f64() + (now - t0) * self.rate;
             if s <= 0.0 && self.rate < 0.0 {
                 self.reset(Time::ZERO);
-                self.cmds.push(Cmd::StopAudio);
+                self.cmds.push(Cmd::Stop);
                 return;
             }
             let next = Time::from_secs_f64(s.max(0.0));
@@ -814,7 +814,7 @@ impl<S: Source> PlayCore<S> {
         }
         if self.pos >= t.end && !t.recording {
             self.reset(last_frame(t.end, t.fps));
-            self.cmds.push(Cmd::StopAudio);
+            self.cmds.push(Cmd::Stop);
         }
     }
 

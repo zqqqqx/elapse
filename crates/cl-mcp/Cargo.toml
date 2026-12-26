@@ -18,3 +18,6 @@ tempfile.workspace = true
 # pictures for the client (`look_at`, `overview`); both are in the build through cl-app and egui
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 ab_glyph = "0.2"
+
+[lints]
+workspace = true

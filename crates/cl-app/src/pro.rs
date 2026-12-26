@@ -1119,8 +1119,8 @@ impl App {
                 ui.add_space(6.0);
                 ui.label(RichText::new(crate::tr("Style")).small().color(theme::TEXT_DIM()));
                 self.caption_preset_picker(ui);
-                if !task_bar(ui, self, "captions") {
-                    if ui
+                if !task_bar(ui, self, "captions")
+                    && ui
                         .add_sized(
                             [ui.available_width(), 28.0],
                             theme::primary(format!("{}  Generate captions", icon::SUBTITLES)),
@@ -1133,7 +1133,6 @@ impl App {
                             self.start_captions(&ctx, if src == 1 { sel_audio } else { None });
                         }
                     }
-                }
             });
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {

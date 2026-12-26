@@ -6,7 +6,7 @@
 //!
 //! - [`EFFECTS`]: video effects (retro, motion, light, distortion, style)
 //! - [`FILTERS`]: color looks; strength via cross-fade with the original
-//! - [`TRANSITIONS`]: transitions (FFmpeg `xfade`)
+//! - [`TRANSITIONS`]: transitions with FFmpeg `xfade`
 //! - [`fx_graph`]: complete clip chain from [`ClipFx`] (flip, adjust, HSL, filters,
 //!   effects, LUT, mask)
 //! - [`text`]: text templates and text effects, [`stickers`]: SVG stickers, [`sfx`]: sound effects

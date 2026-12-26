@@ -835,7 +835,9 @@ mod tests {
         let target = Target { at: Time::ZERO, video: Lane::Auto, audio: Lane::Auto, replace: None };
         app.drops.list.push(Pending { target: Some(target), entries, rx });
         tx.send((0, Ok(media(MediaKind::Image, 0.0, "b0.png")))).unwrap();
-        std::thread::spawn(move || tx.send((1, Ok(media(MediaKind::Image, 0.0, "b1.png")))));
+        std::thread::spawn(move || {
+            let _ = tx.send((1, Ok(media(MediaKind::Image, 0.0, "b1.png"))));
+        });
         app.go_home();
         let saved = std::fs::read_to_string(&file).unwrap();
         assert!(saved.contains("b0.png") && saved.contains("b1.png"), "{saved}");

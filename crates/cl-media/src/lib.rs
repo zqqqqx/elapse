@@ -250,7 +250,7 @@ pub fn probe(path: &Path) -> Result<MediaRef> {
         let single = v
             .nb_frames
             .as_deref()
-            .map_or(true, |n| n == "1" || n == "0");
+            .is_none_or(|n| n == "1" || n == "0");
         (fmt_name.contains("image2") || fmt_name.ends_with("_pipe") || fmt_name == "svg")
             || (IMAGE_CODECS.contains(&codec)
                 && single
@@ -1379,6 +1379,7 @@ impl FrameStream {
     }
 
     /// Next frame if already decoded. `Ok(None)` = not ready yet, `Err` = end.
+    #[allow(clippy::result_unit_err)] // the end of the stream carries nothing more to say
     pub fn try_next(&self) -> std::result::Result<Option<RgbaFrame>, ()> {
         match self.rx.try_recv() {
             Ok(f) => Ok(Some(f)),
@@ -1762,7 +1763,7 @@ mod tests {
             }
             for (how, fr) in frames {
                 for (i, w) in want.iter().enumerate() {
-                    let p = ((32 * 256 + i * 64 + 32) * 4) as usize;
+                    let p = (32 * 256 + i * 64 + 32) * 4;
                     let err = (0..3).map(|k| (fr.data[p + k] as i32 - w[k] as i32).abs()).max().unwrap();
                     // PQ: the roll-off lifts a dark channel of a saturated colour by up to 3
                     if err > 3 {

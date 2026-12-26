@@ -119,7 +119,7 @@ impl App {
             rows.push(TaskRow { name, progress: (pd as f32 / pt as f32).max(1e-3), group: Vec::new(), kind: RowKind::ProxyRound });
         }
         if let crate::update::UpdateState::Downloading(_, done, total) = self.updater.get() {
-            let p = if total > 1 { (done.min(total) as f64 / total as f64) as f32 } else { 0.0 };
+            let p = crate::update::fraction(done, total).unwrap_or(0.0);
             rows.push(TaskRow { name: crate::tr("Downloading update …"), progress: p.max(1e-3), group: Vec::new(), kind: RowKind::Update });
         }
         rows

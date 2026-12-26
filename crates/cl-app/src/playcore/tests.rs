@@ -115,25 +115,25 @@ impl Aud {
     }
     fn apply(&mut self, c: Cmd, now: f64) {
         match c {
-            Cmd::StartAudio { at, anchor } => {
+            Cmd::Start { at, anchor } => {
                 self.starts += 1;
                 self.st = if self.fail { AState::Failed } else { AState::Prep { at, ready: now + self.latency, anchor: anchor.then_some(now) } };
             }
-            Cmd::AnchorAudio => {
+            Cmd::Anchor => {
                 if let AState::Prep { anchor, .. } = &mut self.st {
                     *anchor = Some(now);
                 }
             }
-            Cmd::StopAudio => (self.st, self.retempo) = (AState::Off, None),
+            Cmd::Stop => (self.st, self.retempo) = (AState::Off, None),
             // the running sound keeps playing (and keeps the clock) while the new mix is made
-            Cmd::RemixAudio => self.remixes += 1,
-            Cmd::RetempoAudio { .. } => unreachable!("the driver decides (World::cmds)"),
-            Cmd::PauseAudio => {
+            Cmd::Remix => self.remixes += 1,
+            Cmd::Retempo { .. } => unreachable!("the driver decides (World::cmds)"),
+            Cmd::Pause => {
                 if let AState::Run { paused_at, .. } = &mut self.st {
                     *paused_at = Some(now);
                 }
             }
-            Cmd::ResumeAudio => {
+            Cmd::Resume => {
                 if let AState::Run { paused_at, paused, .. } = &mut self.st {
                     if let Some(p) = paused_at.take() {
                         *paused += now - p;
@@ -246,14 +246,14 @@ impl World {
         let now = self.now();
         for mut c in self.core.cmds() {
             // like the app: running sound takes the new speed over a little later, otherwise start anew
-            if let Cmd::RetempoAudio { at, anchor } = c {
+            if let Cmd::Retempo { at, anchor } = c {
                 if matches!(self.aud.input(now), AudioIn::Running(_)) {
                     self.aud.retempo = Some((self.core.rate(), now + self.aud.latency));
                     continue;
                 }
-                c = Cmd::StartAudio { at, anchor };
+                c = Cmd::Start { at, anchor };
             }
-            if matches!(c, Cmd::StartAudio { .. }) {
+            if matches!(c, Cmd::Start { .. }) {
                 self.aud.rate = self.core.rate();
                 self.aud.retempo = None;
             }
@@ -869,7 +869,7 @@ fn preview_speed_drives_clock_streams_and_sound() {
     core.set_speed(0.5, 0.0);
     core.play(Time::ZERO, 0, 0.0);
     assert!(core.streaming(), "half speed runs on streams");
-    assert!(core.cmds().contains(&Cmd::StartAudio { at: Time::ZERO, anchor: false }), "with sound");
+    assert!(core.cmds().contains(&Cmd::Start { at: Time::ZERO, anchor: false }), "with sound");
     // buffering ends without streams after WARM_MAX; the clock starts there
     let p = tick(&mut core, 1.0, Time::ZERO);
     assert_eq!(core.mode(), Mode::Playing);
@@ -878,7 +878,7 @@ fn preview_speed_drives_clock_streams_and_sound() {
     core.cmds();
     // hold: twice as fast from here, sound rebuilt at the place reached (running sound plays on meanwhile)
     core.set_rate(2.0, 3.0);
-    assert_eq!(core.cmds(), vec![Cmd::RetempoAudio { at: p, anchor: true }]);
+    assert_eq!(core.cmds(), vec![Cmd::Retempo { at: p, anchor: true }]);
     let p = tick(&mut core, 4.0, p);
     assert!((p.as_secs_f64() - 3.0).abs() < 1e-6, "1 s at double speed = 2 s further: {p:?}");
     assert!(core.streaming(), "double speed still runs on streams");
@@ -900,7 +900,7 @@ fn preview_speed_drives_clock_streams_and_sound() {
     core.cmds();
     core.shuttle(4.0, p, 7.0);
     assert!(!core.streaming());
-    assert_eq!(core.cmds(), vec![Cmd::StopAudio]);
+    assert_eq!(core.cmds(), vec![Cmd::Stop]);
     // not playing: only remembered
     core.stop();
     core.cmds();
@@ -1365,7 +1365,7 @@ fn random_event_sequences_keep_invariants() {
         }
         for _ in 0..20 {
             match rnd(12) {
-                0 | 1 | 2 => w.play(),
+                0..=2 => w.play(),
                 3 => w.pause(),
                 4 => {
                     w.core.stop();

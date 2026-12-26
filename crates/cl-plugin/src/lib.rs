@@ -678,11 +678,10 @@ fn install_staged(zip_path: &Path, root: &Path, staging: &Path, replace: bool, e
         return Err(format!("Pack ID “{id}” does not match the list"));
     }
     let target = root.join(&id);
-    if target.exists() {
-        if !replace {
+    if target.exists()
+        && !replace {
             return Ok(Installed::Exists(id));
         }
-    }
     swap_dir(&dir, &target, &staging.with_extension("old")).map_err(|e| e.to_string())?;
     Ok(Installed::Done(id))
 }

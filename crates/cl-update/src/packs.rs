@@ -159,23 +159,14 @@ impl Source {
                     .timeout_connect(std::time::Duration::from_secs(8))
                     .timeout_read(std::time::Duration::from_secs(30))
                     .build();
-                let urls = crate::mirrors(&format!("{BASE}{file}"));
-                let mut first_err = None;
-                for url in &urls {
-                    match agent.get(url).set("User-Agent", crate::USER_AGENT).call() {
-                        Ok(r) => {
-                            let len = r.header("Content-Length").and_then(|v| v.parse().ok());
-                            return Ok((Box::new(r.into_reader()), len));
-                        }
-                        Err(ureq::Error::Status(code, _)) => {
-                            first_err.get_or_insert(format!("GitHub responds with {code}"));
-                        }
-                        Err(e) => {
-                            first_err.get_or_insert(format!("Can't reach GitHub ({e})"));
-                        }
-                    }
-                }
-                Err(first_err.unwrap_or_default())
+                let r = crate::first_answer(&crate::mirrors(&format!("{BASE}{file}")), |url| {
+                    agent.get(url).set("User-Agent", crate::USER_AGENT).call().map_err(|e| match e {
+                        ureq::Error::Status(code, _) => format!("GitHub responds with {code}"),
+                        e => format!("Can't reach GitHub ({e})"),
+                    })
+                })?;
+                let len = r.header("Content-Length").and_then(|v| v.parse().ok());
+                Ok((Box::new(r.into_reader()), len))
             }
         }
     }

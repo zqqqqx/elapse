@@ -77,7 +77,7 @@ impl<'a> Slider<'a> {
         }
         .clamp(0.0, 1.0)
     }
-    fn from_norm(&self, n: f32) -> f32 {
+    fn value_at(&self, n: f32) -> f32 {
         let (a, b) = (*self.range.start(), *self.range.end());
         if self.log && a > 0.0 {
             (a.ln() + n * (b.ln() - a.ln())).exp()
@@ -102,7 +102,7 @@ impl<'a> Slider<'a> {
         if let Some(p) = resp.interact_pointer_pos() {
             if resp.dragged() || resp.clicked() || resp.drag_started() {
                 let n = ((p.x - track.left()) / track.width()).clamp(0.0, 1.0);
-                let nv = self.from_norm(n);
+                let nv = self.value_at(n);
                 if (nv - *self.value).abs() > f32::EPSILON {
                     *self.value = nv;
                     out.changed = true;
@@ -131,7 +131,7 @@ impl<'a> Slider<'a> {
         if held.is_some_and(|(o, l, owner)| rect.contains(o) && l == ui.layer_id() && owner == ui.id() && (!down || origin == Some(o))) {
             if down {
                 if let Some(p) = ui.input(|i| i.pointer.latest_pos()) {
-                    let nv = self.from_norm(((p.x - track.left()) / track.width()).clamp(0.0, 1.0));
+                    let nv = self.value_at(((p.x - track.left()) / track.width()).clamp(0.0, 1.0));
                     if !resp.dragged() && (nv - *self.value).abs() > f32::EPSILON {
                         *self.value = nv;
                         out.changed = true;

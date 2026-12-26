@@ -66,17 +66,11 @@ pub fn mirrors(url: &str) -> Vec<String> {
         let head = format!("https://github.com/{repo}/releases/download/");
         if let Some(path) = url.strip_prefix(&head) {
             let mut v = vec![url.to_string()];
-            v.extend(download_urls(path).into_iter().filter(|u| u != url));
+            v.extend(REPOS.iter().map(|r| format!("https://github.com/{r}/releases/download/{path}")).filter(|u| u != url));
             return v;
         }
     }
     vec![url.to_string()]
-}
-
-/// Release download addresses below `releases/download/<path>` of every repository in [`REPOS`],
-/// in order: the caller tries the next one when a download fails.
-pub fn download_urls(path: &str) -> Vec<String> {
-    REPOS.iter().map(|r| format!("https://github.com/{r}/releases/download/{path}")).collect()
 }
 
 /// User agent of every request
@@ -235,17 +229,17 @@ pub fn fetch_changes(url: &str) -> Option<Vec<changelog::Notes>> {
 /// [`REPOS`] in order: the first that answers decides; an error moves on to the next one.
 pub fn check(current: &str) -> Result<Option<Release>, String> {
     let cur = Version::parse(current).ok_or("Own version not readable")?;
-    first_answer(&REPOS, |repo| check_repo(repo, cur))
+    first_answer(&REPOS, |repo| check_repo(repo, cur).map_err(|e| format!("{repo}: {e}")))
 }
 
-/// The result for the first repository that does not fail; all failed: the first error.
-fn first_answer<T>(repos: &[&str], mut ask: impl FnMut(&str) -> Result<T, String>) -> Result<T, String> {
+/// The result for the first repository (or address) that does not fail; all failed: the first error.
+fn first_answer<S: AsRef<str>, T>(repos: &[S], mut ask: impl FnMut(&str) -> Result<T, String>) -> Result<T, String> {
     let mut first_err = None;
     for repo in repos {
-        match ask(repo) {
+        match ask(repo.as_ref()) {
             Ok(v) => return Ok(v),
             Err(e) => {
-                first_err.get_or_insert(format!("{repo}: {e}"));
+                first_err.get_or_insert(e);
             }
         }
     }
@@ -460,9 +454,7 @@ pub fn download_to_max(
     let (url, want) = split_sha(url);
     // a release file of one of our repositories: the others carry the same file
     let urls = mirrors(url);
-    let resp = first_answer(&urls.iter().map(String::as_str).collect::<Vec<_>>(), |u| {
-        agent().get(u).set("User-Agent", USER_AGENT).call().map_err(|e| e.to_string())
-    })?;
+    let resp = first_answer(&urls, |u| agent().get(u).set("User-Agent", USER_AGENT).call().map_err(|e| format!("{u}: {e}")))?;
     let total = resp
         .header("Content-Length")
         .and_then(|v| v.parse::<u64>().ok())
@@ -926,7 +918,7 @@ mod tests {
         assert_eq!(first_answer(&["a", "b"], |_| { n += 1; Ok::<_, String>(None::<u8>) }), Ok(None));
         assert_eq!(n, 1);
         let e = first_answer(&["a", "b"], |r| Err::<(), _>(format!("down {r}"))).unwrap_err();
-        assert_eq!(e, "a: down a", "all failed: the first error");
+        assert_eq!(e, "down a", "all failed: the first error");
     }
 
     #[test]

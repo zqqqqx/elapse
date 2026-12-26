@@ -185,7 +185,7 @@ mod tests {
     #[test]
     fn flat_gray_is_one_bin_and_one_line() {
         let s = downsample(&frame(640, 360, |_, _| 128));
-        assert!(s.w <= MAX_W && s.data.len() % (s.w * 4) == 0);
+        assert!(s.w <= MAX_W && s.data.len().is_multiple_of(s.w * 4));
         let h = histogram(&s);
         assert_eq!(h[128] as usize, s.data.len() / 4);
         assert_eq!(h.iter().filter(|&&n| n > 0).count(), 1);

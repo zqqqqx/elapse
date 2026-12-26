@@ -1069,7 +1069,7 @@ file = "star.svg"
         assert_eq!(reg.plugins.len(), list.len());
         for p in catalog_packs(&reg, "de") {
             let want = index_counts(&list.iter().find(|x| x.id == p.info.id).unwrap().counts);
-            assert_eq!(catalog::packs_in(&[p.clone()])[1].counts, want, "{}", p.info.id);
+            assert_eq!(catalog::packs_in(std::slice::from_ref(&p))[1].counts, want, "{}", p.info.id);
         }
     }
 

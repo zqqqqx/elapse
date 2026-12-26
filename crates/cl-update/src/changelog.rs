@@ -170,7 +170,7 @@ pub fn between(all: &[Notes], installed: Version, target: Version) -> Vec<&Notes
         .iter()
         .filter(|n| n.version.is_some_and(|v| v > installed && v <= target) && !n.is_empty())
         .collect();
-    v.sort_by(|a, b| b.version.cmp(&a.version));
+    v.sort_by_key(|n| std::cmp::Reverse(n.version));
     v.dedup_by(|a, b| a.version == b.version);
     v
 }
@@ -279,7 +279,7 @@ mod tests {
         assert_eq!(got, [v("0.11.1"), v("0.11.0")], "higher version: everything since the last one");
         let got: Vec<_> = news_after_update(&all, None, cur, true).iter().filter_map(|n| n.version).collect();
         assert_eq!(got, [cur], "update from a version without the marker");
-        assert!(news_after_update(&all, Some(v("0.11.0")), v("9.0.0"), true).len() >= 1);
+        assert!(!news_after_update(&all, Some(v("0.11.0")), v("9.0.0"), true).is_empty());
         assert!(news_after_update(&all, None, v("9.0.0"), true).is_empty(), "no note for this version");
     }
 

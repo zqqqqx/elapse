@@ -893,7 +893,7 @@ impl App {
                 let list = music_files();
                 match list {
                     None => widgets::busy_row(ui, egui::Id::new("music-scan"), true),
-                    Some(l) if l.is_empty() => theme::empty_state(
+                    Some([]) => theme::empty_state(
                         ui,
                         icon::MUSIC_NOTES,
                         "No music found",

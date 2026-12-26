@@ -304,7 +304,7 @@ fn drive_parts(mut project: Project, label: &str, start: Time, secs: f64, parts:
         playhead = core.tick(&tick);
         for c in core.cmds() {
             match c {
-                Cmd::StartAudio { at, anchor } => {
+                Cmd::Start { at, anchor } => {
                     audio = AudioPlayer::start_null(&project, at).ok();
                     if anchor {
                         if let Some(a) = &audio {
@@ -312,28 +312,28 @@ fn drive_parts(mut project: Project, label: &str, start: Time, secs: f64, parts:
                         }
                     }
                 }
-                Cmd::AnchorAudio => {
+                Cmd::Anchor => {
                     if let Some(a) = &audio {
                         a.anchor(Instant::now());
                     }
                 }
-                Cmd::StopAudio => audio = None,
-                Cmd::RemixAudio => {
+                Cmd::Stop => audio = None,
+                Cmd::Remix => {
                     if let Some(a) = &mut audio {
                         a.remix(project.clone());
                     }
                 }
-                Cmd::RetempoAudio { .. } => {
+                Cmd::Retempo { .. } => {
                     if let Some(a) = &mut audio {
                         a.retempo(project.clone(), core.rate());
                     }
                 }
-                Cmd::PauseAudio => {
+                Cmd::Pause => {
                     if !audio.as_ref().is_some_and(|a| a.pause()) {
                         core.stop();
                     }
                 }
-                Cmd::ResumeAudio => {
+                Cmd::Resume => {
                     if let Some(a) = &audio {
                         a.resume();
                     }

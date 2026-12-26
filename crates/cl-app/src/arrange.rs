@@ -96,7 +96,7 @@ pub fn in_corner(pw: f32, ph: f32, (sw, sh): (f32, f32), share: f32, corner: u8)
     let (sw, sh) = (sw.max(1.0), sh.max(1.0));
     let (w, m) = (share * pw, 0.04 * pw.min(ph));
     let h = w * sh / sw;
-    let x = if corner % 2 == 0 { m } else { pw - m - w };
+    let x = if corner.is_multiple_of(2) { m } else { pw - m - w };
     let y = if corner < 2 { m } else { ph - m - h };
     let fit = (pw / sw).min(ph / sh);
     Transform { x: x + w / 2.0 - pw / 2.0, y: y + h / 2.0 - ph / 2.0, scale: w / sw / fit, rotation_deg: 0.0 }

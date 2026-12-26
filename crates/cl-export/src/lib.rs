@@ -4418,8 +4418,8 @@ mod tests {
         assert_eq!((a.width, a.height, a.has_audio), (b.width, b.height, b.has_audio));
         // middle: frame 45 (1.5 s) = progress 0.5
         let mid = frame_n(&out, 45);
-        let red = vec![255u8, 0, 0, 255].repeat(320 * 180);
-        let blue = vec![0u8, 0, 255, 255].repeat(320 * 180);
+        let red = [255u8, 0, 0, 255].repeat(320 * 180);
+        let blue = [0u8, 0, 255, 255].repeat(320 * 180);
         let fa = cl_gpu::Frame { rgba: &red, width: 320, height: 180 };
         let fb = cl_gpu::Frame { rgba: &blue, width: 320, height: 180 };
         let want = gpu.render(WIPE, &[0.0; cl_gpu::PARAMS], fa, fb, (320, 180), 0.5).unwrap();
@@ -4512,7 +4512,7 @@ mod tests {
         p.settings.fps = Rational { num: 30, den: 1 };
         let mut t = Track::new(TrackKind::Video);
         for (i, c) in cols.iter().enumerate() {
-            let m = color_video(dir.path(), &format!("{c}.mp4"), &format!("{c}"), 3.0, "1920x1080");
+            let m = color_video(dir.path(), &format!("{c}.mp4"), c, 3.0, "1920x1080");
             let mut cl = Clip::new(
                 ClipContent::Media { media: m.id, kind: MediaKind::Video },
                 Time::from_secs_f64(2.5 * i as f64),

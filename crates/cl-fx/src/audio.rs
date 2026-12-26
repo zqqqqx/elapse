@@ -616,7 +616,7 @@ mod tests {
         for (id, _, ch) in VOICES.iter().filter(|v| v.2.contains("rubberband")) {
             for k in [1.0, 0.5] {
                 let c = without_rubberband(&scale_preset(ch, k));
-                let w = render(src, &[c.clone()]);
+                let w = render(src, std::slice::from_ref(&c));
                 // 2 s at 20 peaks/s; echoes may add a little tail
                 assert!((40..=42).contains(&w.len()), "{id} {k}: length {} ({c})", w.len());
                 assert!(w[5..35].iter().all(|p| *p > 0.05), "{id} {k}: silent ({c}) {w:?}");

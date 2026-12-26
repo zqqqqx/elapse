@@ -182,8 +182,8 @@ impl App {
         let mut rename: Option<(PathBuf, String)> = None;
         let mut remove: Option<PathBuf> = None;
         let row = template_row;
-        for i in 0..BUILTIN.len() {
-            if row(ui, BUILTIN[i]).clicked() {
+        for (i, b) in BUILTIN.iter().enumerate() {
+            if row(ui, b).clicked() {
                 self.new_from_project(builtin(i));
             }
         }

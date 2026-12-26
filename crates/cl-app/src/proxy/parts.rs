@@ -332,7 +332,7 @@ pub fn clip_coverage(ranges: &[(f64, f64)], src_in: f64, span: f64, reverse: boo
         .iter()
         .filter_map(|(a, b)| {
             let (a, b) = (((a - src_in) / span).clamp(0.0, 1.0), ((b - src_in) / span).clamp(0.0, 1.0));
-            (b > a).then(|| if reverse { (1.0 - b, 1.0 - a) } else { (a, b) })
+            (b > a).then_some(if reverse { (1.0 - b, 1.0 - a) } else { (a, b) })
         })
         .map(|(a, b)| (a as f32, b as f32))
         .collect()

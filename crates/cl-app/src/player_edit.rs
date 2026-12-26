@@ -501,132 +501,6 @@ impl App {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rotated_region_hit_test() {
-        let id = ClipId::new();
-        let r = Region {
-            clip: id,
-            center: pos2(100.0, 100.0),
-            size: vec2(100.0, 20.0),
-            angle: std::f32::consts::FRAC_PI_2,
-            tr: Transform::default(),
-            crop: Crop::default(),
-        };
-        // rotated by 90°: now tall and narrow
-        assert!(r.contains(pos2(100.0, 145.0)));
-        assert!(!r.contains(pos2(145.0, 100.0)));
-        let c = r.corner(1.0, 1.0);
-        assert!(
-            (c.x - 90.0).abs() < 0.01 && (c.y - 150.0).abs() < 0.01,
-            "{c:?}"
-        );
-    }
-
-    fn region(center: Pos2, size: Vec2, angle: f32, crop: Crop) -> Region {
-        Region { clip: ClipId::new(), center, size, angle, tr: Transform::default(), crop }
-    }
-
-    /// Split screen „Side by side“: the right (upper) clip reaches invisibly into the left half.
-    /// Hits only in the visible part, ✕ at the visible corner (on the stage).
-    #[test]
-    fn hits_and_handles_follow_the_crop() {
-        let k = Crop { left: 0.25, right: 0.25, top: 0.0, bottom: 0.0 };
-        let regions = [region(pos2(50.0, 50.0), vec2(200.0, 100.0), 0.0, k), region(pos2(150.0, 50.0), vec2(200.0, 100.0), 0.0, k)];
-        let top = |p: Pos2| regions.iter().rev().position(|r| r.contains(p)).map(|i| 1 - i);
-        assert_eq!(top(pos2(60.0, 50.0)), Some(0));
-        assert_eq!(top(pos2(140.0, 50.0)), Some(1));
-        let near = |a: Pos2, b: Pos2| a.distance(b) < 0.01;
-        assert!(near(regions[0].vis_corner(-1.0, -1.0), pos2(0.0, 0.0)), "{:?}", regions[0].vis_corner(-1.0, -1.0));
-        assert!(near(regions[1].vis_corner(1.0, 1.0), pos2(200.0, 100.0)));
-        // rotated (90°) and twice as large, the left half cut away: only the lower half is visible
-        let r = region(pos2(100.0, 100.0), vec2(400.0, 200.0), std::f32::consts::FRAC_PI_2, Crop { left: 0.5, ..Default::default() });
-        assert!(r.contains(pos2(100.0, 250.0)) && r.contains(pos2(0.0, 150.0)));
-        assert!(!r.contains(pos2(100.0, 50.0)) && !r.contains(pos2(100.0, 310.0)));
-        // rotate handle below the visible bottom edge
-        let r = region(pos2(100.0, 100.0), vec2(200.0, 100.0), 0.0, Crop { bottom: 0.5, ..Default::default() });
-        assert!(near(r.rotate_handle(), pos2(100.0, 122.0)), "{:?}", r.rotate_handle());
-    }
-
-    /// Narrow visible cutout: every handle stays grabbable at its spot; scaling
-    /// computes from the center of the whole clip.
-    #[test]
-    fn close_handles_pick_the_nearest() {
-        let r = region(pos2(100.0, 100.0), vec2(200.0, 100.0), 0.0, Crop { left: 0.45, right: 0.45, top: 0.0, bottom: 0.0 });
-        assert!(matches!(handle_at(&r, true, r.crop_handle(2)), Some(Mode::Crop { edge: 2, .. })));
-        assert!(matches!(handle_at(&r, true, r.crop_handle(3)), Some(Mode::Crop { edge: 3, .. })));
-        assert!(matches!(handle_at(&r, true, r.crop_handle(1)), Some(Mode::Crop { edge: 1, .. })));
-        assert!(matches!(handle_at(&r, true, r.rotate_handle()), Some(Mode::Rotate { .. })));
-        let c = r.vis_corner(1.0, -1.0);
-        assert!(near_pos(c, pos2(110.0, 50.0)));
-        match handle_at(&r, true, c) {
-            Some(Mode::Scale { press_dist, .. }) => assert!((press_dist - c.distance(r.center)).abs() < 1e-3),
-            _ => panic!("corner handle"),
-        }
-        assert!(matches!(handle_at(&r, false, r.crop_handle(2)), Some(Mode::Scale { .. })));
-    }
-
-    /// Snapping by the visible part: left 50 % cut away, visible left edge to the frame edge,
-    /// visible center to the frame center; without a crop edges at ±half the width. Also rotated.
-    #[test]
-    fn move_snaps_to_the_visible_part() {
-        let cands = [-200.0, 0.0, 200.0]; // frame 400 wide, 1 screen pixel = 1 project pixel
-        let half = Crop { left: 0.5, ..Default::default() };
-        let r = region(pos2(0.0, 0.0), vec2(200.0, 100.0), 0.0, half);
-        // visible: 0..100 right of the clip center
-        let (fx, fy) = snap_feats(&r, vec2(-198.0, 0.0), 1.0);
-        assert_eq!(fx, [-198.0, -148.0, -98.0]);
-        assert_eq!(fy, [-50.0, 0.0, 50.0]);
-        assert_eq!(best_snap(&fx, &cands, 10.0), Some((-2.0, -200.0)));
-        let (fx, _) = snap_feats(&r, vec2(-48.0, 0.0), 1.0);
-        assert_eq!(best_snap(&fx, &cands, 10.0), Some((-2.0, 0.0)));
-        // without a crop as before
-        let full = region(pos2(0.0, 0.0), vec2(200.0, 100.0), 0.0, Crop::default());
-        let (fx, fy) = snap_feats(&full, vec2(-98.0, 3.0), 1.0);
-        assert_eq!(fx, [-198.0, -98.0, 2.0]);
-        assert_eq!(fy, [-47.0, 3.0, 53.0]);
-        // rotated by 90° and double screen size: the lower half is visible (y 0..200 px)
-        let rot = region(pos2(0.0, 0.0), vec2(400.0, 200.0), std::f32::consts::FRAC_PI_2, half);
-        let (fx, fy) = snap_feats(&rot, vec2(0.0, 0.0), 2.0);
-        let close = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-3);
-        assert!(close(fx, [-50.0, 0.0, 50.0]), "{fx:?}");
-        assert!(close(fy, [0.0, 50.0, 100.0]), "{fy:?}");
-    }
-
-    fn near_pos(a: Pos2, b: Pos2) -> bool {
-        a.distance(b) < 0.01
-    }
-
-    /// Crop handles: lie in the middle of the visible edges, dragging follows the pointer even
-    /// when rotated, the opposite side leaves 2 %.
-    #[test]
-    fn crop_handles_follow_the_pointer() {
-        let mut r = Region {
-            clip: ClipId::new(),
-            center: pos2(100.0, 100.0),
-            size: vec2(200.0, 100.0),
-            angle: 0.0,
-            tr: Transform::default(),
-            crop: Crop { left: 0.25, ..Default::default() },
-        };
-        let near = |a: Pos2, b: Pos2| a.distance(b) < 0.01;
-        assert!(near(r.crop_handle(0), pos2(50.0, 100.0)), "{:?}", r.crop_handle(0));
-        assert!(near(r.crop_handle(2), pos2(125.0, 50.0)), "{:?}", r.crop_handle(2));
-        // drag the left to 40 %, the right beyond the left edge: 2 % remain
-        let k = crop_drag(&r, 0, r.crop, pos2(80.0, 130.0));
-        assert!((k.left - 0.4).abs() < 1e-5, "{k:?}");
-        let k = crop_drag(&r, 1, k, pos2(0.0, 100.0));
-        assert!((k.right - 0.58).abs() < 1e-5, "{k:?}");
-        // rotated by 90°: the top edge now lies on the right
-        r.angle = std::f32::consts::FRAC_PI_2;
-        let k = crop_drag(&r, 2, Crop::default(), pos2(125.0, 100.0));
-        assert!((k.top - 0.25).abs() < 1e-5, "{k:?}");
-    }
-}
-
 // ---------------------------------------------------------------- player zoom
 
 /// Zoom levels relative to „Fit“
@@ -781,5 +655,131 @@ impl App {
                 });
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rotated_region_hit_test() {
+        let id = ClipId::new();
+        let r = Region {
+            clip: id,
+            center: pos2(100.0, 100.0),
+            size: vec2(100.0, 20.0),
+            angle: std::f32::consts::FRAC_PI_2,
+            tr: Transform::default(),
+            crop: Crop::default(),
+        };
+        // rotated by 90°: now tall and narrow
+        assert!(r.contains(pos2(100.0, 145.0)));
+        assert!(!r.contains(pos2(145.0, 100.0)));
+        let c = r.corner(1.0, 1.0);
+        assert!(
+            (c.x - 90.0).abs() < 0.01 && (c.y - 150.0).abs() < 0.01,
+            "{c:?}"
+        );
+    }
+
+    fn region(center: Pos2, size: Vec2, angle: f32, crop: Crop) -> Region {
+        Region { clip: ClipId::new(), center, size, angle, tr: Transform::default(), crop }
+    }
+
+    /// Split screen „Side by side“: the right (upper) clip reaches invisibly into the left half.
+    /// Hits only in the visible part, ✕ at the visible corner (on the stage).
+    #[test]
+    fn hits_and_handles_follow_the_crop() {
+        let k = Crop { left: 0.25, right: 0.25, top: 0.0, bottom: 0.0 };
+        let regions = [region(pos2(50.0, 50.0), vec2(200.0, 100.0), 0.0, k), region(pos2(150.0, 50.0), vec2(200.0, 100.0), 0.0, k)];
+        let top = |p: Pos2| regions.iter().rev().position(|r| r.contains(p)).map(|i| 1 - i);
+        assert_eq!(top(pos2(60.0, 50.0)), Some(0));
+        assert_eq!(top(pos2(140.0, 50.0)), Some(1));
+        let near = |a: Pos2, b: Pos2| a.distance(b) < 0.01;
+        assert!(near(regions[0].vis_corner(-1.0, -1.0), pos2(0.0, 0.0)), "{:?}", regions[0].vis_corner(-1.0, -1.0));
+        assert!(near(regions[1].vis_corner(1.0, 1.0), pos2(200.0, 100.0)));
+        // rotated (90°) and twice as large, the left half cut away: only the lower half is visible
+        let r = region(pos2(100.0, 100.0), vec2(400.0, 200.0), std::f32::consts::FRAC_PI_2, Crop { left: 0.5, ..Default::default() });
+        assert!(r.contains(pos2(100.0, 250.0)) && r.contains(pos2(0.0, 150.0)));
+        assert!(!r.contains(pos2(100.0, 50.0)) && !r.contains(pos2(100.0, 310.0)));
+        // rotate handle below the visible bottom edge
+        let r = region(pos2(100.0, 100.0), vec2(200.0, 100.0), 0.0, Crop { bottom: 0.5, ..Default::default() });
+        assert!(near(r.rotate_handle(), pos2(100.0, 122.0)), "{:?}", r.rotate_handle());
+    }
+
+    /// Narrow visible cutout: every handle stays grabbable at its spot; scaling
+    /// computes from the center of the whole clip.
+    #[test]
+    fn close_handles_pick_the_nearest() {
+        let r = region(pos2(100.0, 100.0), vec2(200.0, 100.0), 0.0, Crop { left: 0.45, right: 0.45, top: 0.0, bottom: 0.0 });
+        assert!(matches!(handle_at(&r, true, r.crop_handle(2)), Some(Mode::Crop { edge: 2, .. })));
+        assert!(matches!(handle_at(&r, true, r.crop_handle(3)), Some(Mode::Crop { edge: 3, .. })));
+        assert!(matches!(handle_at(&r, true, r.crop_handle(1)), Some(Mode::Crop { edge: 1, .. })));
+        assert!(matches!(handle_at(&r, true, r.rotate_handle()), Some(Mode::Rotate { .. })));
+        let c = r.vis_corner(1.0, -1.0);
+        assert!(near_pos(c, pos2(110.0, 50.0)));
+        match handle_at(&r, true, c) {
+            Some(Mode::Scale { press_dist, .. }) => assert!((press_dist - c.distance(r.center)).abs() < 1e-3),
+            _ => panic!("corner handle"),
+        }
+        assert!(matches!(handle_at(&r, false, r.crop_handle(2)), Some(Mode::Scale { .. })));
+    }
+
+    /// Snapping by the visible part: left 50 % cut away, visible left edge to the frame edge,
+    /// visible center to the frame center; without a crop edges at ±half the width. Also rotated.
+    #[test]
+    fn move_snaps_to_the_visible_part() {
+        let cands = [-200.0, 0.0, 200.0]; // frame 400 wide, 1 screen pixel = 1 project pixel
+        let half = Crop { left: 0.5, ..Default::default() };
+        let r = region(pos2(0.0, 0.0), vec2(200.0, 100.0), 0.0, half);
+        // visible: 0..100 right of the clip center
+        let (fx, fy) = snap_feats(&r, vec2(-198.0, 0.0), 1.0);
+        assert_eq!(fx, [-198.0, -148.0, -98.0]);
+        assert_eq!(fy, [-50.0, 0.0, 50.0]);
+        assert_eq!(best_snap(&fx, &cands, 10.0), Some((-2.0, -200.0)));
+        let (fx, _) = snap_feats(&r, vec2(-48.0, 0.0), 1.0);
+        assert_eq!(best_snap(&fx, &cands, 10.0), Some((-2.0, 0.0)));
+        // without a crop as before
+        let full = region(pos2(0.0, 0.0), vec2(200.0, 100.0), 0.0, Crop::default());
+        let (fx, fy) = snap_feats(&full, vec2(-98.0, 3.0), 1.0);
+        assert_eq!(fx, [-198.0, -98.0, 2.0]);
+        assert_eq!(fy, [-47.0, 3.0, 53.0]);
+        // rotated by 90° and double screen size: the lower half is visible (y 0..200 px)
+        let rot = region(pos2(0.0, 0.0), vec2(400.0, 200.0), std::f32::consts::FRAC_PI_2, half);
+        let (fx, fy) = snap_feats(&rot, vec2(0.0, 0.0), 2.0);
+        let close = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-3);
+        assert!(close(fx, [-50.0, 0.0, 50.0]), "{fx:?}");
+        assert!(close(fy, [0.0, 50.0, 100.0]), "{fy:?}");
+    }
+
+    fn near_pos(a: Pos2, b: Pos2) -> bool {
+        a.distance(b) < 0.01
+    }
+
+    /// Crop handles: lie in the middle of the visible edges, dragging follows the pointer even
+    /// when rotated, the opposite side leaves 2 %.
+    #[test]
+    fn crop_handles_follow_the_pointer() {
+        let mut r = Region {
+            clip: ClipId::new(),
+            center: pos2(100.0, 100.0),
+            size: vec2(200.0, 100.0),
+            angle: 0.0,
+            tr: Transform::default(),
+            crop: Crop { left: 0.25, ..Default::default() },
+        };
+        let near = |a: Pos2, b: Pos2| a.distance(b) < 0.01;
+        assert!(near(r.crop_handle(0), pos2(50.0, 100.0)), "{:?}", r.crop_handle(0));
+        assert!(near(r.crop_handle(2), pos2(125.0, 50.0)), "{:?}", r.crop_handle(2));
+        // drag the left to 40 %, the right beyond the left edge: 2 % remain
+        let k = crop_drag(&r, 0, r.crop, pos2(80.0, 130.0));
+        assert!((k.left - 0.4).abs() < 1e-5, "{k:?}");
+        let k = crop_drag(&r, 1, k, pos2(0.0, 100.0));
+        assert!((k.right - 0.58).abs() < 1e-5, "{k:?}");
+        // rotated by 90°: the top edge now lies on the right
+        r.angle = std::f32::consts::FRAC_PI_2;
+        let k = crop_drag(&r, 2, Crop::default(), pos2(125.0, 100.0));
+        assert!((k.top - 0.25).abs() < 1e-5, "{k:?}");
     }
 }

@@ -61,7 +61,7 @@ pub fn for_project(project: &str, project_path: Option<&Path>) -> Vec<Export> {
         })
         .filter(|e| e.path.is_file())
         .collect();
-    v.sort_by(|a, b| b.at.cmp(&a.at));
+    v.sort_by_key(|e| std::cmp::Reverse(e.at));
     v
 }
 

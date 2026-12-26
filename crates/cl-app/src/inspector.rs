@@ -636,11 +636,10 @@ impl App {
             self.toggle_keyframe(orig.id, &props);
             return;
         }
-        if e.changed || e.commit {
-            if c != orig || self.live.is_some() {
+        if (e.changed || e.commit)
+            && (c != orig || self.live.is_some()) {
                 self.live = Some(c);
             }
-        }
         if e.commit {
             self.commit_live();
         }
@@ -1470,7 +1469,7 @@ impl App {
         let max = if slot == 2 {
             5.0
         } else {
-            (c.duration.as_secs_f64() as f32).min(5.0).max(0.1)
+            (c.duration.as_secs_f64() as f32).clamp(0.1, 5.0)
         };
         let slot_ref = match slot {
             0 => &mut c.anim.intro,

@@ -334,7 +334,7 @@ fn effect_edges_match_preview() {
         for (case, off) in [("grid", (|_, _| 0.0) as fn(usize, f64) -> f64), ("off-grid", off_grid)] {
             let mut p = project(fps, &m[..1], &cuts(fps, &[0, 80], |_, _| 0.0));
             let edges: Vec<i64> = FX.iter().flat_map(|&(a, b)| [a, b]).collect();
-            let at = cuts(fps, &[[0].as_slice(), &edges].concat(), |k, fd| off(k, fd));
+            let at = cuts(fps, &[[0].as_slice(), &edges].concat(), off);
             let mut tr = Track::new(TrackKind::Effect);
             for w in at[1..].chunks(2) {
                 tr.clips.push(Clip::new(ClipContent::Effect(FxRef::new("invert")), Time(w[0]), Time(w[1] - w[0])));
