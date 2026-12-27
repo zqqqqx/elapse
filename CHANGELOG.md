@@ -33,6 +33,7 @@
 - Canceled captions really stop and can be started again at once.
 - An interrupted model download can be completed.
 - If a project cannot be deleted, Elapse tells you why.
+- **Split scenes** no longer cuts at a short flash over a still picture, and says so when a file can't be read.
 - Undoing a deletion also brings back media removed since, and large agent edits no longer push your older undo steps out.
 - **Uninstalling keeps your files.** If you updated from Cutline and keep your own files, such as notes or projects, in the program folder, uninstalling no longer deletes that folder.
 
@@ -64,6 +65,7 @@
 - Abgebrochene Untertitel hören wirklich auf und lassen sich sofort neu starten.
 - Ein unterbrochener Modell-Download lässt sich abschließen.
 - Lässt sich ein Projekt nicht löschen, sagt Elapse dir den Grund.
+- **„Szenen teilen“** schneidet nicht mehr an einem kurzen Blitz über ruhigem Bild und meldet, wenn eine Datei nicht lesbar ist.
 - Wer ein Löschen rückgängig macht, bekommt auch inzwischen entfernte Medien zurück, und große Änderungen eines Agenten verdrängen deine älteren Rückgängig-Schritte nicht mehr.
 - **Deinstallieren behält deine Dateien.** Wenn du von Cutline aktualisiert hast und eigene Dateien wie Notizen oder Projekte im Programmordner liegen, wird der Ordner beim Deinstallieren nicht mehr gelöscht.
 

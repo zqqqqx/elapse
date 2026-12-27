@@ -57,7 +57,8 @@ For scripts and batch work, Elapse can serve one project file directly:
 | `project_info`, `list_timeline`, `get_clip`, `list_media`, `list_fonts`, `list_catalog` | Read the project |
 | `get_transcript`, `find_speakers`, `find_pauses`, `find_beats`, `get_loudness` | Hear: words with times, who speaks when, silence, music, volume |
 | `level_speakers`, `fill_room_tone` | Clean sound: everyone equally loud, room sound instead of dead silence or a cough |
-| `overview`, `look_at`, `find_scenes` | See: film strip with loudness and words, single frames, scene changes |
+| `overview`, `look_at`, `find_scenes`, `compare_frames` | See: film strip with loudness and words, single frames (dark ones lifted if wanted), scene changes, how alike two moments are |
+| `find_dark`, `find_flicker` | Dark stretches, and fast flicker that can be dangerous for people with photosensitive epilepsy (a hint, not a medical test) |
 | `import_media`, `add_media_clip`, `add_text` | Add material, with a hint when a portrait video meets a landscape project or the other way round |
 | `remove_media` | Take unused media out of the project; the files stay on your disk |
 | `cut_ranges` | Remove many ranges at once, or keep only them; never inside a word, all as one step |
@@ -65,7 +66,7 @@ For scripts and batch work, Elapse can serve one project file directly:
 | `move_range`, `move_clip`, `copy_clip`, `animate_clip` | Change the order, also at random, move in time and between tracks, copy, move within the picture |
 | `set_clip`, `set_transition`, `set_format` | Volume, fades, speed, position, text, transitions, format |
 | `check_cuts`, `render_preview` | Check the cuts and the result: gaps, halved words and clicks first, equal findings together, whole kinds can be left out |
-| `export` | Write the finished video; existing files are not replaced without asking |
+| `export` | Write the finished video; existing files are not replaced without asking, and it warns about fast flicker |
 | `apply_ops` | Any edit operation the editor itself uses, several at once, all or nothing |
 | `work_in_background` | Work without moving your timeline, playhead and player |
 | `undo`, `redo`, `history` | Step through the edit history; your own steps are safe from the agent |

@@ -5,6 +5,7 @@
 //! - [`matte`]: background removal with **RobustVideoMatting** (ONNX) → mask video
 //! - [`scenes`]: scene changes (FFmpeg `scdet`)
 //! - [`beats`]: beat detection (onsets + tempo grid)
+//! - [`light`]: dark stretches and dangerous flicker
 //! - [`track`]: motion tracking (template matching) → keyframes
 //! - [`reframe`]: auto reframe (image center of interest per point in time)
 //! - [`translate`]: caption translation German ↔ English with **OPUS-MT** (ONNX)
@@ -15,6 +16,7 @@ pub mod align;
 pub mod asr;
 pub mod audio;
 pub mod beats;
+pub mod light;
 pub mod matte;
 pub mod reframe;
 pub mod roto;

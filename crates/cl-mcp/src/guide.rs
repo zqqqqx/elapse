@@ -40,12 +40,12 @@ const START: &str = r#"# How Elapse works
 # Order of work
 
 1. `project_info`, then `list_timeline` and `list_media`. Empty timeline: `import_media`, then `add_media_clip`.
-2. Perceive before cutting. `overview` of the whole, then `get_transcript` (speech), `find_pauses` (silence), `find_scenes` (cuts in the footage), `find_beats` (music), `look_at` (single frames). If `allowed.pictures_and_transcript` is false, work with pauses, scenes, beats and loudness and tell the user which switch would let you do more.
+2. Perceive before cutting. `overview` of the whole, then `get_transcript` (speech), `find_pauses` (silence), `find_scenes` (cuts in the footage), `find_beats` (music), `look_at` (single frames), `find_dark` (black or very dim stretches), `compare_frames` (how alike two moments are, and what moved). If `allowed.pictures_and_transcript` is false, work with pauses, scenes, beats and loudness and tell the user which switch would let you do more.
 3. If the user's wish leaves open WHAT may go (which takes, how long, which style), say in one or two sentences what you will cut, then do it. It can be undone.
 4. Cut with `cut_ranges`: collect all ranges first and pass them in one call.
 5. Then the fine work: `set_clip`, `set_transition`, `add_text`, `trim_clip`.
 6. `check_cuts`, repair its `findings` from the top (the serious ones come first), check again. After three rounds stop and report what is left.
-7. `render_preview` for a last look if you may see pictures. `export` only when the user asked for a file.
+7. `render_preview` for a last look if you may see pictures. `export` only when the user asked for a file; tell them what is in its `warnings`. `find_flicker` looks for the same dangerous flicker before.
 
 At the end tell the user briefly: what was removed, the new duration, and anything you were not sure about.
 "#;
@@ -110,6 +110,10 @@ const RECIPES: &str = r#"# Recipes
 **Short clip of 20–60 s.** 1. `get_transcript`; choose one thought that stands on its own and starts strong. 2. `cut_ranges` with `mode: "keep"`; add up the length before. 3. `set_format` as above. 4. `add_text` with `position: "top"`, `animate_in: "slide-left"`, 2–4 s; take the title from what is said and tell the user that you chose it. 5. `check_cuts`, then `look_at` with the title in it.
 
 **Highlights of a game.** `get_loudness` lists `loud_moments`; look at each with `look_at` a second before and after.
+
+**Very short clips.** With cuts closer together than about 0.3 s look at a few seconds at a time: `overview` with `from` and `to`, or `look_at` with `frames`. `list_timeline` and `clip_cuts` of `find_scenes` have the exact places.
+
+**Dark shots.** `find_dark`, then `look_at` with `brighten: true` to see what is in them. That changes only your picture; to change the video use the adjustments of the clip (`ops`).
 "#;
 
 const OPS: &str = r#"# Raw operations (apply_ops)
@@ -193,7 +197,7 @@ mod tests {
     #[test]
     fn named_tools_exist() {
         let names: Vec<&str> = crate::tools::TOOLS.iter().map(|t| t.name).collect();
-        let prefixes = ["get_", "find_", "list_", "add_", "cut_", "split_", "trim_", "check_", "render_", "look_", "import_", "apply_", "move_", "copy_", "animate_", "level_", "fill_", "remove_", "delete_"];
+        let prefixes = ["get_", "find_", "list_", "add_", "cut_", "split_", "trim_", "check_", "render_", "look_", "import_", "apply_", "move_", "copy_", "animate_", "level_", "fill_", "remove_", "delete_", "compare_"];
         let texts = format!("{INSTRUCTIONS}\n{START}\n{CUTTING}\n{RECIPES}");
         for w in texts.split(|c: char| !(c.is_ascii_lowercase() || c == '_')).filter(|w| prefixes.iter().any(|p| w.starts_with(p))) {
             // parameters of add_text

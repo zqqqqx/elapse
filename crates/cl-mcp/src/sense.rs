@@ -456,24 +456,45 @@ pub fn unheard(env: &[f32], from: Time, words: &[Spoken]) -> Vec<(Time, Time)> {
     out
 }
 
-/// Scene changes (timeline time) in video parts, block by block with progress
-pub fn scenes(parts: &[Section], sensitivity: f32, job: &Job) -> Result<Vec<Time>, String> {
-    let total: f64 = parts.iter().map(|s| s.src.1 - s.src.0).sum::<f64>().max(0.1);
-    let (mut done, mut out) = (0.0, Vec::new());
-    for s in parts.iter().filter(|s| s.media.kind == MediaKind::Video) {
-        let mut at = s.src.0;
-        while at < s.src.1 {
+/// Scene changes (timeline time) inside the footage of video parts, block by block with progress,
+/// and the files that could not be read
+pub fn scenes(parts: &[Section], sensitivity: f32, job: &Job) -> Result<(Vec<Time>, Vec<String>), String> {
+    // short clips out of one file lie close together: one run over all of them, not one each
+    let mut todo: Vec<(&Path, f64, f64)> = parts.iter().filter(|s| s.media.kind == MediaKind::Video).map(|s| (s.media.path.as_path(), s.src.0, s.src.1)).collect();
+    todo.sort_by(|a, b| a.0.cmp(b.0).then(a.1.total_cmp(&b.1)));
+    todo.dedup_by(|b, a| {
+        let near = a.0 == b.0 && b.1 <= a.2 + 5.0;
+        if near {
+            a.2 = a.2.max(b.2);
+        }
+        near
+    });
+    let total: f64 = todo.iter().map(|t| t.2 - t.1).sum::<f64>().max(0.1);
+    let (mut done, mut out, mut unread) = (0.0, Vec::new(), Vec::new());
+    for (path, first, last) in todo {
+        let mut at = first;
+        while at < last {
             if job.cancelled() {
                 return Err("Canceled".into());
             }
-            let end = (at + 120.0).min(s.src.1);
-            // the detector skips 0.2 s at its edges: overlap the blocks
-            let x = if at > s.src.0 { at - 0.5 } else { at };
-            let y = if end < s.src.1 { end + 0.5 } else { end };
-            for t in cl_analyze::scenes::detect(&s.media.path, x, y - x, sensitivity)? {
-                if (at..end).contains(&(x + t)) {
-                    out.push(to_timeline(&s.clip, x + t));
+            let end = (at + 120.0).min(last);
+            // the detector skips a bit at its edges: overlap the blocks, and look a little beyond
+            // the clip, where a leftover of the shot before or after makes a flash
+            let (x, y) = ((at - 0.5).max(0.0), end + 0.5);
+            let found = match cl_analyze::scenes::detect(path, x, y - x, sensitivity) {
+                Ok(f) => f,
+                Err(_) => {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    if !unread.contains(&name) {
+                        unread.push(name);
+                    }
+                    break;
                 }
+            };
+            for t in found.into_iter().map(|t| x + t).filter(|t| (at..end).contains(t)) {
+                // the first frame of a clip is its start, not a change inside it
+                let plays = parts.iter().filter(|s| s.media.path == path && t > s.src.0 + 0.005 && t < s.src.1 - 0.005);
+                out.extend(plays.map(|s| to_timeline(&s.clip, t)));
             }
             done += end - at;
             job.progress((done / total) as f32);
@@ -482,5 +503,5 @@ pub fn scenes(parts: &[Section], sensitivity: f32, job: &Job) -> Result<Vec<Time
     }
     out.sort();
     out.dedup();
-    Ok(out)
+    Ok((out, unread))
 }

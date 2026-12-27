@@ -57,7 +57,8 @@ Für Skripte und Stapelarbeit kann Elapse direkt eine Projektdatei bereitstellen
 | `project_info`, `list_timeline`, `get_clip`, `list_media`, `list_fonts`, `list_catalog` | Das Projekt lesen |
 | `get_transcript`, `find_speakers`, `find_pauses`, `find_beats`, `get_loudness` | Hören: Wörter mit Zeiten, wer wann spricht, Stille, Musik, Lautstärke |
 | `level_speakers`, `fill_room_tone` | Sauberer Ton: alle gleich laut, Raumton statt toter Stille oder Husten |
-| `overview`, `look_at`, `find_scenes` | Sehen: Filmstreifen mit Lautstärke und Wörtern, Einzelbilder, Szenenwechsel |
+| `overview`, `look_at`, `find_scenes`, `compare_frames` | Sehen: Filmstreifen mit Lautstärke und Wörtern, Einzelbilder (dunkle auf Wunsch aufgehellt), Szenenwechsel, wie ähnlich zwei Stellen sind |
+| `find_dark`, `find_flicker` | Dunkle Stellen und schnelles Flackern, das für Menschen mit photosensibler Epilepsie gefährlich sein kann (ein Hinweis, keine medizinische Prüfung) |
 | `import_media`, `add_media_clip`, `add_text` | Material hinzufügen, mit Hinweis, wenn ein Hochkant-Video auf ein Querformat-Projekt trifft oder umgekehrt |
 | `remove_media` | Unbenutzte Medien aus dem Projekt nehmen; die Dateien bleiben auf deiner Festplatte |
 | `cut_ranges` | Viele Bereiche auf einmal entfernen oder nur sie behalten; nie mitten im Wort, alles als ein Schritt |
@@ -65,7 +66,7 @@ Für Skripte und Stapelarbeit kann Elapse direkt eine Projektdatei bereitstellen
 | `move_range`, `move_clip`, `copy_clip`, `animate_clip` | Reihenfolge ändern, auch zufällig, in der Zeit und zwischen Spuren verschieben, kopieren, im Bild bewegen |
 | `set_clip`, `set_transition`, `set_format` | Lautstärke, Blenden, Tempo, Position, Text, Übergänge, Format |
 | `check_cuts`, `render_preview` | Schnitte und Ergebnis prüfen: Lücken, halbe Wörter und Klicks zuerst, gleiche Befunde zusammengefasst, ganze Arten lassen sich weglassen |
-| `export` | Das fertige Video schreiben; vorhandene Dateien werden nicht ungefragt ersetzt |
+| `export` | Das fertige Video schreiben; vorhandene Dateien werden nicht ungefragt ersetzt, vor schnellem Flackern wird gewarnt |
 | `apply_ops` | Jede Bearbeitungsoperation, die der Editor selbst nutzt, auch mehrere auf einmal, alles oder nichts |
 | `work_in_background` | Arbeiten, ohne Zeitleiste, Abspielkopf und Player zu bewegen |
 | `undo`, `redo`, `history` | Durch den Bearbeitungsverlauf gehen; deine eigenen Schritte sind vor dem Agenten sicher |

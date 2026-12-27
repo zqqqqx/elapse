@@ -617,7 +617,7 @@ impl App {
         };
         self.tasks
             .spawn(ctx, key, label, move |p, cancel| match what {
-                "scenes" => match cl_analyze::scenes::detect(&m.path, start, span, 0.5) {
+                "scenes" => match cl_analyze::scenes::detect_sure(&m.path, start, span, 0.5) {
                     Ok(times) => TaskDone::Scenes { clip: id, times },
                     Err(e) => TaskDone::Failed(e),
                 },

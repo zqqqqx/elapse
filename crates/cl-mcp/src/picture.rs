@@ -1,7 +1,8 @@
 //! Pictures for the client: single frames of the finished edit and an overview of a range (film
 //! strip, loudness, cuts, words) in one image.
 
-use crate::sense::{Section, Spoken};
+use crate::look::Shot;
+use crate::sense::Spoken;
 use ab_glyph::{Font, FontVec, PxScale, ScaleFont};
 use cl_core::*;
 use image::{Rgb, RgbImage};
@@ -40,7 +41,7 @@ fn read_frame(video: &Path, at: f64, (w, h): (u32, u32)) -> Result<RgbImage, Str
     rgb(&f)
 }
 
-fn rgb(f: &cl_media::RgbaFrame) -> Result<RgbImage, String> {
+pub fn rgb(f: &cl_media::RgbaFrame) -> Result<RgbImage, String> {
     // over black: transparent stills
     let px = f.data.chunks_exact(4).flat_map(|c| [0, 1, 2].map(|i| (c[i] as u16 * c[3] as u16 / 255) as u8)).collect();
     RgbImage::from_raw(f.width, f.height, px).ok_or_else(|| "Picture can't be read".into())
@@ -65,10 +66,32 @@ pub fn finished(p: &Project, t: Time, wh: (u32, u32), fonts: &Fonts, cancel: &Ar
     read_frame(&out, 0.0, wh)
 }
 
-/// Frame of a source file, fitted into `w` × `w`
+/// Frame of a source file that is on the screen at `at`, fitted into `w` × `w`
 pub fn source(m: &MediaRef, at: f64, w: u32) -> Result<RgbImage, String> {
     let (w, h) = cl_media::fit_size(m.width.max(1), m.height.max(1), w, w);
-    read_frame(&m.path, at, (w, h))
+    if m.kind == MediaKind::Image {
+        return read_frame(&m.path, 0.0, (w, h));
+    }
+    let frame = m.fps.map(|f| f.as_f64()).filter(|f| *f > 0.0).map(|f| 1.0 / f);
+    // the last frame stays until the end
+    let at = at.min(m.duration.as_secs_f64() - frame.unwrap_or(0.05)).max(0.0);
+    // a seek gives the first frame FROM there on, which between two frames is the one after
+    let at = frame.map_or(at, |f| (at - f + 0.0005).max(0.0));
+    // the sound may go on after the last picture: that one then
+    read_frame(&m.path, at, (w, h)).or_else(|e| {
+        let mut last = None;
+        let _ = cl_media::decode_frames_each(&m.path, Time::from_secs_f64((at - 2.0).max(0.0)), u32::MAX, w, h, None, None, &mut |_, f| last = Some(f));
+        last.map_or(Err(e), |f| rgb(&f))
+    })
+}
+
+/// How many frames a video file has: as its header says, otherwise from its length
+pub fn frame_count(m: &MediaRef) -> u64 {
+    let run = || {
+        let o = cl_media::ffprobe_command().ok()?.args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=nb_frames", "-of", "csv=p=0"]).arg(&m.path).stdin(std::process::Stdio::null()).output().ok()?;
+        String::from_utf8_lossy(&o.stdout).trim().trim_end_matches(',').parse::<u64>().ok().filter(|n| *n > 0)
+    };
+    run().unwrap_or_else(|| (m.duration.as_secs_f64() * m.fps.map_or(0.0, |f| f.as_f64())).round() as u64)
 }
 
 const BG: Rgb<u8> = Rgb([18, 18, 21]);
@@ -130,40 +153,48 @@ fn fill(img: &mut RgbImage, (x0, y0): (i32, i32), (x1, y1): (i32, i32), c: Rgb<u
 pub struct Overview<'a> {
     pub from: Time,
     pub to: Time,
-    /// Picture parts of the main track
-    pub video: &'a [Section],
+    /// Height of the pictures in the film strip
+    pub strip: i32,
+    /// `None`: this picture could not be made
+    pub shots: &'a [(Shot, Option<RgbImage>)],
     /// Linear loudness, 100 values/s
     pub env: &'a [f32],
     pub pauses: &'a [(Time, Time)],
     pub cuts: &'a [Time],
+    /// Cuts inside compound clips and on other tracks
+    pub inner: &'a [Time],
     pub words: &'a [Spoken],
 }
 
 /// Film strip over the loudness curve over the words, all on one time axis
-pub fn overview(o: &Overview, cancel: &AtomicBool) -> Result<RgbImage, String> {
+pub fn overview(o: &Overview) -> RgbImage {
     const RULER: i32 = 20;
     const WAVE_H: i32 = 84;
     const ROW: i32 = 17;
+    const TIMES: i32 = 15;
     let w = MAX_W as i32;
     let span = (o.to - o.from).0.max(1) as f64;
     let x_of = |t: Time| ((t - o.from).0 as f64 / span * w as f64).round() as i32;
-    let ratio = o.video.first().map_or(16.0 / 9.0, |s| s.media.width.max(1) as f64 / s.media.height.max(1) as f64).clamp(0.4, 3.0);
-    let cells = if ratio < 1.0 { 20 } else { 12 };
-    let cw = w / cells;
-    let strip = if o.video.is_empty() { 0 } else { (cw as f64 / ratio) as i32 };
+    // the pictures and a line with their times
+    let strip = if o.shots.is_empty() { 0 } else { o.strip + TIMES };
     let rows = if o.words.is_empty() { 0 } else { 4 };
     let mut img = RgbImage::from_pixel(w as u32, (RULER + strip + WAVE_H + rows * ROW + 8) as u32, BG);
     let pen = Pen::new();
-    // film strip: the source picture in the middle of each cell
-    for i in 0..cells {
-        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-            return Err("Canceled".into());
+    for (s, pic) in o.shots {
+        // a gap on the right, a wider one where the pictures are not all there is
+        let wide = (s.x.1 - s.x.0 - if s.dense { 6 } else { 1 }).max(1) as u32;
+        if let Some(pic) = pic {
+            let cut = image::imageops::crop_imm(pic, pic.width().saturating_sub(wide) / 2, 0, wide.min(pic.width()), pic.height()).to_image();
+            image::imageops::replace(&mut img, &cut, s.x.0 as i64 + (wide.saturating_sub(cut.width()) / 2) as i64, RULER as i64);
         }
-        let t = Time(o.from.0 + ((i as f64 + 0.5) / cells as f64 * span) as i64);
-        let Some(s) = o.video.iter().find(|s| s.clip.contains(t)) else { continue };
-        let at = if s.media.kind == MediaKind::Image { 0.0 } else { s.clip.source_time(t).as_secs_f64() };
-        if let Ok(f) = read_frame(&s.media.path, at, ((cw as u32 - 2) & !1, strip.max(2) as u32 & !1)) {
-            image::imageops::replace(&mut img, &f, (i * cw + 1) as i64, RULER as i64);
+        if s.dense {
+            let x = x_of(s.at);
+            fill(&mut img, (x - 1, RULER - 4), (x + 1, RULER), TEXT);
+            fill(&mut img, (x - 1, RULER + o.strip), (x + 1, RULER + o.strip + 3), TEXT);
+        }
+        let t = s.at.as_secs_f64();
+        if let Some(l) = [format!("{t:.3}"), format!("{t:.2}"), format!("{t:.1}")].iter().find(|l| pen.width(l, 12.0) + 3 <= wide as i32) {
+            pen.text(&mut img, (s.x.0 + (wide as i32 - pen.width(l, 12.0)) / 2, RULER + o.strip + 1), 12.0, DIM, l);
         }
     }
     let wave_y = RULER + strip;
@@ -190,9 +221,12 @@ pub fn overview(o: &Overview, cancel: &AtomicBool) -> Result<RgbImage, String> {
         pen.text(&mut img, (x + 3, 1), 14.0, DIM, &format!("{label}s"));
         k += 1;
     }
-    for c in o.cuts {
-        let x = x_of(*c);
-        fill(&mut img, (x - 1, RULER), (x + 1, wave_y + WAVE_H), CUT);
+    for (cuts, color) in [(o.inner, DIM), (o.cuts, CUT)] {
+        for x in cuts.iter().map(|c| x_of(*c)) {
+            // through a picture that stands for several clips a line would divide what is one frame
+            let through = o.shots.iter().any(|(s, _)| s.dense && s.x.0 + 1 < x && x < s.x.1 - 1);
+            fill(&mut img, (x - 1, if through { wave_y } else { RULER }), (x + 1, wave_y + WAVE_H), color);
+        }
     }
     // words under their time, each in the first row with room
     let mut free = [0i32; 4];
@@ -205,7 +239,7 @@ pub fn overview(o: &Overview, cancel: &AtomicBool) -> Result<RgbImage, String> {
             free[r] = x + 3 + pen.width(&s.text, 14.0) + 6;
         }
     }
-    Ok(img)
+    img
 }
 
 /// Pictures side by side in rows, each with a caption

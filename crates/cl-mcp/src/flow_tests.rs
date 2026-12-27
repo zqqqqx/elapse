@@ -196,7 +196,8 @@ fn a_stale_revision_changes_nothing_and_user_steps_are_safe() {
 fn pictures_only_with_permission_and_as_images() {
     let Some(r) = rig() else { return };
     let s = &r.s;
-    for (t, a) in [("look_at", json!({"times":[1]})), ("overview", json!({})), ("get_transcript", json!({})), ("render_preview", json!({})), ("check_cuts", json!({"frames":true}))] {
+    let media = s.project().media[0].id.to_string();
+    for (t, a) in [("look_at", json!({"times":[1]})), ("look_at", json!({"frames":[1], "media_id":media, "brighten":true})), ("overview", json!({})), ("get_transcript", json!({})), ("render_preview", json!({})), ("check_cuts", json!({"frames":true}))] {
         assert!(fails(s, t, a).contains("not allowed"), "{t}");
     }
     s.share.store(true, Ordering::Relaxed);
@@ -644,20 +645,22 @@ fn a_part_of_a_clip_is_copied_in_one_call() {
 fn a_finished_job_keeps_pictures_when_permission_is_gone() {
     let Some(r) = rig() else { return };
     let s = &r.s;
-    s.share.store(true, Ordering::Relaxed);
-    // a job that is already done in the first answer gives no number: ask for another one
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(300);
-    let id = loop {
-        if let Some(id) = running(&raw(s, "overview", json!({"wait": 0}))) {
-            break json!({"job_id": id, "wait": 25});
-        }
-        assert!(std::time::Instant::now() < until, "never answered while running");
-    };
-    s.share.store(false, Ordering::Relaxed);
-    let refused = finished(s, raw(s, "job_status", id.clone()));
-    assert!(refused["isError"] == true && refused["content"][0]["text"].as_str().unwrap().contains("not allowed"), "{refused}");
-    s.share.store(true, Ordering::Relaxed);
-    assert_eq!(finished(s, raw(s, "job_status", id))["content"][1]["type"], "image");
+    for (tool, args) in [("overview", json!({"wait": 0})), ("look_at", json!({"frames": (0..48).collect::<Vec<_>>(), "brighten": true, "wait": 0}))] {
+        s.share.store(true, Ordering::Relaxed);
+        // a job that is already done in the first answer gives no number: ask for another one
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(300);
+        let id = loop {
+            if let Some(id) = running(&raw(s, tool, args.clone())) {
+                break json!({"job_id": id, "wait": 25});
+            }
+            assert!(std::time::Instant::now() < until, "{tool}: never answered while running");
+        };
+        s.share.store(false, Ordering::Relaxed);
+        let refused = finished(s, raw(s, "job_status", id.clone()));
+        assert!(refused["isError"] == true && refused["content"][0]["text"].as_str().unwrap().contains("not allowed"), "{tool}: {refused}");
+        s.share.store(true, Ordering::Relaxed);
+        assert_eq!(finished(s, raw(s, "job_status", id))["content"][1]["type"], "image");
+    }
 }
 
 /// Two recordings of the same name in different folders share no room tone.
@@ -1165,4 +1168,367 @@ fn shuffling_split_clips_asks_to_split_their_sound_first() {
         let (a, b) = (clip(a), clip(b));
         assert_eq!((a.start, a.duration), (b.start, b.duration));
     }
+}
+
+/// Colour that tells the segments of [`dense_file`] apart, also after compression
+fn segment_color(i: usize) -> [u8; 3] {
+    [i % 4, i / 4 % 4, i / 16 % 4].map(|v| (v * 85) as u8)
+}
+
+/// Order in which the segments are put on the timeline
+fn shuffled(k: usize) -> usize {
+    k * 37 % 49
+}
+
+/// 49 segments of 8 frames (0.267 s) at 30 fps, each in its own colour
+fn dense_file(dir: &Path, name: &str, segment: impl Fn(usize) -> usize) -> PathBuf {
+    let (raw, f) = (dir.join("frames.rgb"), dir.join(name));
+    let px: Vec<u8> = (0..49 * 8).flat_map(|k| segment_color(segment(k / 8)).repeat(320 * 180)).collect();
+    std::fs::write(&raw, px).unwrap();
+    let mut run = cl_media::ffmpeg_command().unwrap();
+    run.args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "320x180", "-r", "30", "-i"]).arg(&raw);
+    let ok = run.args(["-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "-pix_fmt", "yuv420p"]).arg(&f).status().unwrap().success();
+    assert!(ok);
+    let _ = std::fs::remove_file(raw);
+    f
+}
+
+/// Server with `file` in the project (320×180, 30 fps); returns its media ID too
+fn picture_rig(file: &Path) -> (McpServer, Value) {
+    let s = McpServer::new(Arc::new(Mutex::new(Document::new(Project::new("Pictures")))), None);
+    s.share.store(true, Ordering::Relaxed);
+    let m = ok(&s, "import_media", json!({ "path": file }));
+    ok(&s, "set_format", json!({"width":320,"height":180,"fps":"30"}));
+    (s, m["media_id"].clone())
+}
+
+/// The case of a user: 49 clips of 0.267 s on the main track, in another order than in the file
+fn dense_rig(dir: &Path) -> McpServer {
+    let (s, m) = picture_rig(&dense_file(dir, "dense.mp4", |i| i));
+    let (doc, media) = (s.doc.clone(), m.as_str().unwrap().parse::<MediaId>().unwrap());
+    let ops = (0..49).map(|k| {
+        let at = |n: usize| Time::from_secs_f64(n as f64 * 8.0 / 30.0);
+        let mut c = Clip::new(ClipContent::Media { media, kind: MediaKind::Video }, at(k), at(k + 1) - at(k));
+        c.source_in = at(shuffled(k));
+        EditOp::AddClip { track: None, clip: c }
+    });
+    doc.lock().unwrap().apply(EditOp::Batch { label: String::new(), ops: ops.collect() }, OpSource::Ui).unwrap();
+    assert_eq!(doc.lock().unwrap().project().timeline.tracks[0].clips.len(), 49);
+    s
+}
+
+fn result(s: &McpServer, name: &str, args: Value) -> (Value, Vec<image::RgbImage>) {
+    let mut r = raw(s, name, args);
+    loop {
+        assert_eq!(r["isError"], false, "{name}: {r}");
+        let v: Value = serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap();
+        if v["status"] != "running" {
+            let pics = r["content"].as_array().unwrap()[1..].iter().map(|c| image::load_from_memory(&unbase64(c["data"].as_str().unwrap())).unwrap().to_rgb8()).collect();
+            return (v, pics);
+        }
+        r = raw(s, "job_status", json!({"job_id": v["job_id"]}));
+    }
+}
+
+/// Segment whose colour is closest
+fn segment_of(p: &image::Rgb<u8>) -> usize {
+    (0..49).min_by_key(|i| segment_color(*i).iter().zip(p.0).map(|(a, b)| (*a as i32 - b as i32).pow(2)).sum::<i32>()).unwrap()
+}
+
+/// Everywhere in the film strip lies the picture that plays at that time.
+fn strip_is_true(s: &McpServer, (from, to): (f64, f64), plays: impl Fn(f64) -> usize) -> Value {
+    let (v, pics) = result(s, "overview", json!({"from": from, "to": to}));
+    let img = &pics[0];
+    let mut wrong = Vec::new();
+    for x in (3..img.width() - 3).step_by(4) {
+        let t = |x: u32| from + x as f64 / img.width() as f64 * (to - from);
+        // next to a cut the lines and the compression mix two pictures; two pictures of the same
+        // clip have a gap of a pixel between them
+        let shown = |x: u32| segment_of(img.get_pixel(x, 50)) == plays(t(x));
+        if plays(t(x - 3)) == plays(t(x + 3)) && !shown(x) && !shown(x + 2) {
+            wrong.push((t(x), plays(t(x)), segment_of(img.get_pixel(x, 50))));
+        }
+    }
+    assert!(wrong.len() < 3, "{} places show something else (time, plays, shown): {wrong:?}", wrong.len());
+    v
+}
+
+/// Bug: with cuts every 0.27 s a cell of the film strip showed the frame of its middle across the
+/// clips next to it: at 3.3 s there was a picture of another place.
+#[test]
+fn overview_shows_what_plays_at_its_time() {
+    if !cl_media::test_tools() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let s = dense_rig(dir.path());
+    let end = 49.0 * 8.0 / 30.0;
+    let plays = |t: f64| shuffled(((t * 30.0 / 8.0 + 1e-6) as usize).min(48));
+    let v = strip_is_true(&s, (0.0, end), plays);
+    let times = v["pictures"].as_array().unwrap();
+    assert!(times.len() == 49 && v["cuts"] == 48 && v.get("dense").is_none(), "{v}");
+    strip_is_true(&s, (2.9, 5.0), plays);
+    // packed into a compound clip: the cuts inside still count
+    let ids: Vec<String> = s.doc.lock().unwrap().project().timeline.tracks[0].clips.iter().map(|c| c.id.to_string()).collect();
+    ok(&s, "apply_ops", json!({"ops":[{"op":"create_compound","clips":ids,"name":"Scene"}]}));
+    let v = strip_is_true(&s, (0.0, end), plays);
+    assert!(v["pictures"].as_array().unwrap().len() == 49 && v["cuts"] == 0, "{v}");
+    let v = ok(&s, "find_scenes", json!({}));
+    assert!(v["clip_cuts"].as_array().unwrap().len() == 48 && v["scenes"] == json!([]), "{v}");
+    // a clip on a track above covers what is below
+    let media = s.doc.lock().unwrap().project().media[0].id;
+    let mut c = Clip::new(ClipContent::Media { media, kind: MediaKind::Video }, Time::from_secs_f64(4.0), Time::from_secs_f64(8.0 / 30.0));
+    c.source_in = Time::from_secs_f64(5.0 * 8.0 / 30.0);
+    s.doc.lock().unwrap().transaction(|d| {
+        d.apply(EditOp::InsertTrack { index: 1, kind: TrackKind::Video }, OpSource::Ui)?;
+        let track = d.project().timeline.tracks[1].id;
+        d.apply(EditOp::AddClip { track: Some(track), clip: c }, OpSource::Ui)
+    }).unwrap();
+    strip_is_true(&s, (3.0, 6.0), |t| if (4.0..4.0 + 8.0 / 30.0).contains(&t) { 5 } else { plays(t) });
+}
+
+/// Where not every clip gets a picture the result says so and gives the exact times.
+#[test]
+fn overview_admits_what_it_cannot_show() {
+    if !cl_media::test_tools() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let s = dense_rig(dir.path());
+    // the first ten clips cut into single frames
+    let clips: Vec<(String, f64)> = s.doc.lock().unwrap().project().timeline.tracks[0].clips.iter().take(10).map(|c| (c.id.to_string(), c.start.as_secs_f64())).collect();
+    for (id, start) in clips {
+        ok(&s, "split_clip", json!({"clip_id": id, "times": (1..8).map(|k| start + k as f64 / 30.0).collect::<Vec<_>>()}));
+    }
+    let (v, pics) = result(&s, "overview", json!({}));
+    assert!(v["dense"].as_array().unwrap().len() == 1 && v["dense"][0][0] == 0.0 && (v["dense"][0][1].as_f64().unwrap() - 80.0 / 30.0).abs() < 0.01, "{v}");
+    let times: Vec<f64> = v["pictures"].as_array().unwrap().iter().map(|t| t.as_f64().unwrap()).collect();
+    assert_eq!(times.len(), 2 + 39, "{v}");
+    for t in times {
+        // in the middle of the frame, at its place on the axis
+        let x = ((t + 1.0 / 60.0) / (49.0 * 8.0 / 30.0) * picture::MAX_W as f64) as u32;
+        assert_eq!(segment_of(pics[0].get_pixel(x, 50)), shuffled((t * 30.0 / 8.0 + 0.01) as usize), "{t}");
+    }
+}
+
+/// Bug: 0 of 48 cuts were found and nothing said why. Cuts baked into one file are found, those
+/// between clips are named separately, a file that cannot be read is no file without cuts.
+#[test]
+fn scenes_name_every_kind_of_cut() {
+    if !cl_media::test_tools() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let wants: Vec<f64> = (1..49).map(|k| k as f64 * 8.0 / 30.0).collect();
+    let fits = |v: &Value| {
+        let v = v.as_array().unwrap();
+        v.len() == 48 && v.iter().zip(&wants).all(|(a, b)| (a.as_f64().unwrap() - b).abs() < 0.04)
+    };
+    let s = dense_rig(dir.path());
+    let v = ok(&s, "find_scenes", json!({}));
+    assert!(fits(&v["clip_cuts"]) && v["scenes"] == json!([]) && v["limits"]["min_distance"] == 0.1 && v["limits"]["sensitivity"] == 0.5, "{v}");
+    let baked = dense_file(dir.path(), "baked.mp4", shuffled);
+    let (s, m) = picture_rig(&baked);
+    ok(&s, "add_media_clip", json!({"media_id": m}));
+    let v = ok(&s, "find_scenes", json!({}));
+    assert!(fits(&v["scenes"]) && v["clip_cuts"] == json!([]), "{v}");
+    std::fs::remove_file(&baked).unwrap();
+    assert_eq!(ok(&s, "find_scenes", json!({}))["unreadable"], json!(["baked.mp4"]));
+}
+
+#[test]
+fn frames_by_number_on_several_sheets_and_brightened() {
+    if !cl_media::test_tools() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let s = dense_rig(dir.path());
+    // the 48 first clips, one frame of each: the first one and the last one in turn
+    let frames: Vec<usize> = (0..48).map(|k| k * 8 + if k % 2 == 0 { 0 } else { 7 }).collect();
+    let (v, pics) = result(&s, "look_at", json!({"frames": frames}));
+    assert!(pics.len() == 4 && v["sheets"] == 4 && v["times"][1] == 0.5, "{v}");
+    let cell = |k: usize| {
+        let p = &pics[k / 12];
+        *p.get_pixel(p.width() / 4 * (k as u32 % 4) + p.width() / 8, p.height() / 3 * (k as u32 % 12 / 4) + p.height() / 6)
+    };
+    for k in 0..48 {
+        assert_eq!(segment_of(&cell(k)), shuffled(k), "{k}");
+    }
+    // the same numbers in the file: first and last frame of a segment, also between two frames
+    let media = s.doc.lock().unwrap().project().media[0].id.to_string();
+    let (_, pics) = result(&s, "look_at", json!({"media_id": media, "frames": [79, 80]}));
+    let at = |p: &image::RgbImage, k: u32| segment_of(p.get_pixel(p.width() / 4 + p.width() / 2 * k, p.height() / 2));
+    assert_eq!((at(&pics[0], 0), at(&pics[0], 1)), (9, 10));
+    let (_, pics) = result(&s, "look_at", json!({"media_id": media, "times": [79.6 / 30.0, 80.1 / 30.0]}));
+    assert_eq!((at(&pics[0], 0), at(&pics[0], 1)), (9, 10));
+    for bad in [json!({}), json!({"frames": []}), json!({"frames": [-1]}), json!({"frames": [0], "times": [0]}), json!({"times": vec![0; 49]}), json!({"times": [0], "brighten": 40})] {
+        fails(&s, "look_at", bad);
+    }
+    // segment 1 is dark red: lifted on request, and the result says so
+    let k = (0..49).find(|k| shuffled(*k) == 1).unwrap();
+    let t = json!([(k as f64 + 0.5) * 8.0 / 30.0]);
+    let (plain, dark) = result(&s, "look_at", json!({"times": t}));
+    let (v, light) = result(&s, "look_at", json!({"times": t, "brighten": true}));
+    let red = |p: &image::RgbImage| p.get_pixel(p.width() / 2, p.height() / 2)[0];
+    assert!(plain.get("brightened").is_none() && v["brightened"][0].as_f64().unwrap() > 2.0 && red(&light[0]) > red(&dark[0]) + 50, "{v}");
+}
+
+/// Dark stretches, flicker and comparing need no permission: they give away numbers only.
+#[test]
+fn dark_flicker_and_comparison_in_numbers() {
+    if !cl_media::test_tools() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    // grey 0–2 s, black 2–3 s, black and white in turn every 3 frames 3–5 s, grey 5–6 s
+    let f = dir.path().join("light.mp4");
+    let lum = "if(lt(T,2)+gte(T,5),120,if(lt(T,3),16,if(mod(floor(N/3),2),235,16)))";
+    let run = cl_media::ffmpeg_command().unwrap().args(["-v", "error", "-y", "-f", "lavfi", "-i", &format!("color=gray:s=160x90:r=30:d=6,format=yuv420p,geq=lum='{lum}':cb=128:cr=128"), "-c:v", "libx264", "-preset", "ultrafast"]).arg(&f).status().unwrap();
+    assert!(run.success());
+    let (s, m) = picture_rig(&f);
+    s.share.store(false, Ordering::Relaxed);
+    ok(&s, "add_media_clip", json!({"media_id": m}));
+    let num = |v: &Value| v.as_f64().unwrap();
+    let v = ok(&s, "find_dark", json!({}));
+    assert!(v["dark"].as_array().unwrap().len() == 1 && (num(&v["dark"][0]["from"]) - 2.0).abs() < 0.04 && (3.0..3.15).contains(&num(&v["dark"][0]["to"])) && num(&v["dark"][0]["brightness"]) < 0.02, "{v}");
+    // times stay those of the timeline in a part of it
+    let v = ok(&s, "find_dark", json!({"from": 2.5, "to": 4.0, "min": 0.05}));
+    assert!(num(&v["dark"][0]["from"]) == 2.5 && v["dark"].as_array().unwrap().len() > 3, "{v}");
+    let v = ok(&s, "find_flicker", json!({}));
+    let r = &v["flicker"][0];
+    assert!(v["flicker"].as_array().unwrap().len() == 1 && (num(&r["from"]) - 3.05).abs() < 0.15 && (num(&r["to"]) - 5.0).abs() < 0.15 && num(&r["flashes_per_second"]) >= 4.5 && num(&r["area"]) > 0.9, "{v}");
+    assert!(v["note"].as_str().unwrap().contains("not a medical test"));
+    assert_eq!(ok(&s, "find_flicker", json!({"to": 3.0}))["flicker"], json!([]));
+    // the export warns with the same places in timeline time, and only then
+    let e = ok(&s, "export", json!({"path": dir.path().join("out.mp4"), "from": 1.0}));
+    let w = &e["warnings"][0];
+    assert!(w["kind"] == "flicker" && (num(&w["ranges"][0]["from"]) - 3.05).abs() < 0.15 && w["text"].as_str().unwrap().contains("not a medical test"), "{e}");
+    assert_eq!(ok(&s, "export", json!({"path": dir.path().join("calm.mp4"), "to": 2.0}))["warnings"], json!([]));
+    assert!(ok(&s, "export", json!({"path": dir.path().join("calm.wav"), "to": 2.0})).get("warnings").is_none());
+    let v = ok(&s, "compare_frames", json!({"a": 0.5, "b": 1.5}));
+    assert!(num(&v["similarity"]) > 0.98 && v["motion"]["direction"] == "none", "{v}");
+    assert!(num(&ok(&s, "compare_frames", json!({"a": 0.5, "b": 2.5}))["similarity"]) < 0.4);
+    assert!(num(&ok(&s, "compare_frames", json!({"a": 2.2, "b": 2.8, "media_id": m}))["similarity"]) > 0.98);
+    fails(&s, "compare_frames", json!({"a": 0.5}));
+    fails(&s, "compare_frames", json!({"a": 0.5, "b": 99}));
+}
+
+/// Video of `n` grey frames 320×180: all dark, the last but one lighter, the last one white. Its
+/// sound goes on for `sound` seconds.
+fn last_frame_file(dir: &Path, name: &str, rate: &str, n: usize, sound: f64) -> PathBuf {
+    let (raw, f) = (dir.join("last.rgb"), dir.join(name));
+    let px: Vec<u8> = (0..n).flat_map(|k| vec![if k + 1 == n { 235u8 } else if k + 2 == n { 140 } else { 40 }; 320 * 180 * 3]).collect();
+    std::fs::write(&raw, px).unwrap();
+    let mut run = cl_media::ffmpeg_command().unwrap();
+    run.args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "320x180", "-r", rate, "-i"]).arg(&raw);
+    run.args(["-f", "lavfi", "-i", &format!("sine=f=300:d={sound}"), "-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "-pix_fmt", "yuv420p", "-c:a", "aac"]);
+    assert!(run.arg(&f).status().unwrap().success());
+    f
+}
+
+/// Bug: asking for the last frame of a file gave the one before it (0.05 s before the end is two or
+/// three frames early), and a number behind the end gave some other frame without a word.
+#[test]
+fn the_last_frame_can_be_seen_and_none_behind_it() {
+    if !cl_media::test_tools() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let light = |p: &image::RgbImage| p.get_pixel(p.width() / 2, p.height() / 2)[0] as i32;
+    for (rate, n) in [("30", 60), ("30000/1001", 61), ("60", 90)] {
+        let fps = Rational::parse(rate).unwrap();
+        let f = last_frame_file(dir.path(), &format!("{n}.mp4"), rate, n, n as f64 / fps.as_f64() - 0.1);
+        let (s, m) = picture_rig(&f);
+        s.doc.lock().unwrap().transaction(|d| {
+            let settings = ProjectSettings { fps, ..d.project().settings.clone() };
+            d.apply(EditOp::SetSettings { settings }, OpSource::Ui)
+        }).unwrap();
+        ok(&s, "add_media_clip", json!({"media_id": m}));
+        let end = s.doc.lock().unwrap().project().media[0].duration.as_secs_f64();
+        // of the file and of the timeline, by number and by time
+        for args in [json!({"media_id": m, "frames": [n - 1]}), json!({"media_id": m, "times": [end]}), json!({"frames": [n - 1]}), json!({"times": [end]})] {
+            let (_, pics) = result(&s, "look_at", args.clone());
+            assert!(light(&pics[0]) > 210, "{rate} {args}: {}", light(&pics[0]));
+        }
+        let (_, pics) = result(&s, "look_at", json!({"media_id": m, "frames": [n - 2]}));
+        assert!((light(&pics[0]) - 140).abs() < 20, "{rate}: {}", light(&pics[0]));
+        let v = ok(&s, "compare_frames", json!({"media_id": m, "a": (n - 2) as f64 / fps.as_f64() + 0.001, "b": end}));
+        assert!(v["similarity"].as_f64().unwrap() < 0.8, "{rate}: {v}");
+        for (bad, args) in [(n as i64, json!({"media_id": m, "frames": [0, n]})), (n as i64, json!({"frames": [n]})), (-1, json!({"media_id": m, "frames": [-1]})), (-1, json!({"frames": [0, -1]}))] {
+            let e = fails(&s, "look_at", args);
+            assert!(e.contains(&format!("no frame {bad}.")) && e.contains(&format!("{n} frames")), "{e}");
+        }
+    }
+    // the sound is longer than the picture
+    let (s, m) = picture_rig(&last_frame_file(dir.path(), "long.mp4", "30", 30, 2.0));
+    let (_, pics) = result(&s, "look_at", json!({"media_id": m, "times": [1.9]}));
+    assert!(light(&pics[0]) > 210);
+    fails(&s, "look_at", json!({"media_id": m, "frames": [30]}));
+}
+
+/// Bug: one compound clip that cannot be rendered cost the scenes of the whole timeline.
+#[test]
+fn a_broken_compound_does_not_hide_the_other_scenes() {
+    if !cl_media::test_tools() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (baked, gone) = (dense_file(dir.path(), "baked.mp4", shuffled), last_frame_file(dir.path(), "gone.mp4", "30", 30, 1.0));
+    let (s, m) = picture_rig(&baked);
+    let bad = ok(&s, "import_media", json!({ "path": gone }))["media_id"].clone();
+    ok(&s, "add_media_clip", json!({"media_id": m}));
+    let c = ok(&s, "add_media_clip", json!({"media_id": bad}))["clip_id"].clone();
+    ok(&s, "apply_ops", json!({"ops":[{"op":"create_compound","clips":[c],"name":"Broken scene"}]}));
+    std::fs::remove_file(&gone).unwrap();
+    let v = ok(&s, "find_scenes", json!({}));
+    assert!(v["scenes"].as_array().unwrap().len() == 48 && v["unreadable"] == json!(["Broken scene"]), "{v}");
+    // canceling still ends it
+    let v = ok_now(&s, "find_scenes", json!({"wait": 0}));
+    ok_now(&s, "cancel_job", json!({"job_id": v["job_id"]}));
+    let e = loop {
+        let r = raw(&s, "job_status", json!({"job_id": v["job_id"]}));
+        if r["isError"] == true {
+            break r["content"][0]["text"].as_str().unwrap().to_string();
+        }
+        assert!(r["content"][0]["text"].as_str().unwrap().contains("running"), "{r}");
+    };
+    assert_eq!(e, "Canceled");
+}
+fn ok_now(s: &McpServer, name: &str, args: Value) -> Value {
+    let r = raw(s, name, args);
+    assert_eq!(r["isError"], false, "{r}");
+    serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap()
+}
+
+/// Bug: after the export the whole file was read once more without any progress and without an end.
+#[test]
+fn the_flicker_check_reports_progress_and_has_a_limit() {
+    if !cl_media::test_tools() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("flicker.mp4");
+    let run = cl_media::ffmpeg_command().unwrap().args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=gray:s=160x90:r=30:d=4,format=yuv420p,geq=lum='if(mod(floor(N/3),2),235,16)':cb=128:cr=128"]).arg(&f).status().unwrap();
+    assert!(run.success());
+    let (go, stop) = (std::sync::atomic::AtomicBool::new(false), std::sync::atomic::AtomicBool::new(true));
+    let t = Time::from_secs_f64;
+    let check = |limit: f64, cancel| {
+        let (mut v, mut seen) = (json!({}), Vec::new());
+        look::check_export(&mut v, &f, Some(30.0), (t(10.0), t(14.0)), std::time::Duration::from_secs_f64(limit), cancel, &mut |x| seen.push(x));
+        (v, seen)
+    };
+    let (v, seen) = check(60.0, &go);
+    assert!(seen.len() == 120 && seen.windows(2).all(|w| w[0] < w[1]) && seen[119] > 0.95 && seen[119] <= 1.0, "{seen:?}");
+    assert!(v["warnings"][0]["ranges"][0]["from"].as_f64().unwrap() >= 10.0 && v.get("flicker_check").is_none(), "{v}");
+    let (v, _) = check(0.0, &go);
+    assert!(v["flicker_check"].as_str().unwrap().starts_with("only 10 to 1"), "{v}");
+    let (v, _) = check(60.0, &stop);
+    assert!(v["flicker_check"] == "not done: Canceled" && f.is_file(), "{v}");
+    // the searches on the timeline go on to the end of the reading, too
+    let (s, m) = picture_rig(&f);
+    ok(&s, "add_media_clip", json!({"media_id": m}));
+    let p = s.doc.lock().unwrap().project().clone();
+    let job = jobs::Job::new("dark");
+    look::light(&p, (Time::ZERO, p.duration()), &picture::Fonts::new(), &job).unwrap();
+    assert!(job.progress_now() > 0.95, "{}", job.progress_now());
 }

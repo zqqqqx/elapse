@@ -90,6 +90,10 @@ impl Job {
     pub fn progress(&self, f: f32) {
         *self.progress.lock().unwrap() = f.clamp(0.0, 1.0);
     }
+    #[cfg(test)]
+    pub fn progress_now(&self) -> f32 {
+        *self.progress.lock().unwrap()
+    }
     /// Hand the result to whoever waits for the end; also right away if it is there already
     fn finish(&self) {
         let r = self.result.lock().unwrap();

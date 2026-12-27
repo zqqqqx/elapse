@@ -18,6 +18,7 @@ mod check;
 mod edit;
 mod guide;
 mod jobs;
+mod look;
 mod picture;
 mod requests;
 mod sense;

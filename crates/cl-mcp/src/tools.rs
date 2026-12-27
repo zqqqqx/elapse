@@ -4,7 +4,7 @@ use crate::activity::Kind;
 use crate::edit::{self, Snap};
 use crate::jobs::{Job, MAX_WAIT};
 use crate::{requests, sense, sound};
-use crate::{check, guide, picture, McpServer, Out, ToolErr, ToolResult};
+use crate::{check, guide, look, picture, McpServer, Out, ToolErr, ToolResult};
 use cl_core::*;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
@@ -92,6 +92,13 @@ fn range(more: Value) -> Value {
         more,
     )
 }
+/// Part of the timeline for what is seen in the finished picture
+fn span() -> Value {
+    json!({
+        "from": { "type": "number", "description": "Start on the timeline in seconds (default 0)" },
+        "to": { "type": "number", "description": "End on the timeline in seconds (default: the end)" }
+    })
+}
 fn wait() -> Value {
     json!({ "wait": { "type": "number", "description": "Seconds to wait for the result, 0–25 (default 20). After that you get a job_id for job_status" } })
 }
@@ -163,10 +170,27 @@ pub(crate) const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "find_scenes",
-        description: "Scene changes in the picture (cuts already in the footage), from the main track.",
+        description: "Scene changes inside the footage (cuts already in a file), from the main track. Where clips of the timeline meet is known without looking and comes separately as clip_cuts, also for clips inside compound clips. Hard cuts only: no slow dissolves, and a jump sideways within the same shot counts as camera motion.",
         write: false,
         kind: Kind::Look,
         schema: || obj(range(with(json!({ "sensitivity": { "type": "number", "description": "0–1, higher finds more (default 0.5)" } }), wait())), &[]),
+    },
+    Tool {
+        name: "find_dark",
+        description: "Dark stretches of the finished picture (black screens, failed or very dim shots), with their mean brightness.",
+        write: false,
+        kind: Kind::Look,
+        schema: || obj(with(span(), with(json!({
+            "threshold": { "type": "number", "description": "Dark = mean brightness of the frame below this, 0 (black) … 1 (white), default 0.1" },
+            "min": { "type": "number", "description": "Shortest stretch in seconds (default 0.5)" }
+        }), wait())), &[]),
+    },
+    Tool {
+        name: "find_flicker",
+        description: "Fast flicker between light and dark in the finished picture that can be dangerous for people with photosensitive epilepsy: more than 3 flashes within a second over at least a quarter of the picture. A hint after the usual guidelines (simplified), not a medical test. export checks the same.",
+        write: false,
+        kind: Kind::Check,
+        schema: || obj(with(span(), wait()), &[]),
     },
     Tool {
         name: "find_beats",
@@ -184,20 +208,33 @@ pub(crate) const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "overview",
-        description: "One picture of a range: film strip, loudness curve (dark red = pauses), cuts (coral lines) and, once recognized, the words, all on one time axis. The best first look; then go closer with from/to.",
+        description: "One picture of a range: film strip of the finished edit, loudness curve (dark red = pauses), cuts (coral lines; grey = inside compound clips and on other tracks) and, once recognized, the words, all on one time axis. Between two cuts you see only what plays there; 'pictures' lists the exact time of each picture. The best first look; then go closer with from/to.",
         write: false,
         kind: Kind::Look,
         schema: || obj(range(wait()), &[]),
     },
     Tool {
         name: "look_at",
-        description: "Frames of the finished edit (with texts, effects, transitions) at the given times, or of a source file with media_id. Several come as one labelled sheet.",
+        description: "Frames of the finished edit (with texts, effects, transitions) at the given times, or of a source file with media_id. Several come as labelled sheets of up to 12.",
         write: false,
         kind: Kind::Look,
         schema: || obj(with(json!({
-            "times": { "type": "array", "items": { "type": "number" }, "description": "1–12 times in seconds" },
-            "media_id": { "type": "string", "description": "Look into this file instead (times = source time)" }
-        }), wait()), &["times"]),
+            "times": { "type": "array", "items": { "type": "number" }, "description": "1–48 times in seconds" },
+            "frames": { "type": "array", "items": { "type": "integer" }, "description": "Instead of times: frame numbers from 0, at the frame rate of the project (with media_id: of the file)" },
+            "media_id": { "type": "string", "description": "Look into this file instead (times = source time)" },
+            "brighten": { "type": ["boolean", "number"], "description": "Lift dark pictures for looking only; the video stays as it is. true = as much as each picture needs, or a factor 1–16 for the shadows of all" }
+        }), wait()), &[]),
+    },
+    Tool {
+        name: "compare_frames",
+        description: "How alike two moments of the finished edit (or of a file) are, and how the content moved between them; numbers only. similarity 0–1 is the mean of 'structure' (shapes in greyscale, SSIM) and 'color' (1 minus three times the mean colour difference): above 0.9 nearly the same picture, below 0.4 another one. motion follows small blocks from a to b: 'amount' = mean distance and 'shift' = typical movement (x right, y down), both as shares of the picture width; 'moving_area' = share of the picture that moved; steps above 0.15 are not followed.",
+        write: false,
+        kind: Kind::Look,
+        schema: || obj(with(json!({
+            "a": { "type": "number", "description": "First time in seconds" },
+            "b": { "type": "number", "description": "Second time in seconds" },
+            "media_id": { "type": "string", "description": "Compare in this file instead (a and b = source time)" }
+        }), wait()), &["a", "b"]),
     },
     Tool {
         name: "level_speakers",
@@ -453,7 +490,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "export",
-        description: "Exports the finished video into a new file. The ending decides the format: mp4, mov, mkv, webm, gif, wav, mp3, m4a, flac. Only when the user asked for the file.",
+        description: "Exports the finished video into a new file. The ending decides the format: mp4, mov, mkv, webm, gif, wav, mp3, m4a, flac. Only when the user asked for the file. Pass on what comes back in 'warnings' (fast flicker); 'flicker_check' says so if not all of the file was looked at.",
         write: true,
         kind: Kind::Export,
         schema: || obj(with(json!({
@@ -572,12 +609,15 @@ fn place(p: &Project, a: &Value) -> Option<(Time, Time)> {
         let t = |x: &Value, key: &str| x.as_f64().or_else(|| num(x, key)).map(Time::from_secs_f64);
         Some((v.iter().filter_map(|x| t(x, f)).min()?, v.iter().filter_map(|x| t(x, l)).max()?))
     };
-    if a.get("media_id").is_some() && a.get("times").is_some() {
+    if a.get("media_id").is_some() && ["times", "frames", "a"].iter().any(|k| a.get(k).is_some()) {
         return None; // source time
     }
     let point = |t: Time| (t, t);
+    let frame = |t: Time| Time::from_secs_f64(t.as_secs_f64() / p.settings.fps.as_f64());
     list("ranges", "from", "to")
         .or_else(|| list("times", "", ""))
+        .or_else(|| list("frames", "", "").map(|r| (frame(r.0), frame(r.1))))
+        .or_else(|| opt_secs(a, "a").zip(opt_secs(a, "b")).map(|(x, y)| (x.min(y), x.max(y))))
         .or_else(|| opt_secs(a, "at").map(point))
         .or_else(|| {
             let c = p.find_clip(*clip_list(a).ok()?.first()?)?.1;
@@ -1535,6 +1575,7 @@ impl McpServer {
             "export" => self.export(a),
             "render_preview" => self.preview(a),
             "look_at" => self.look_at(a),
+            "compare_frames" => self.compare_frames(a),
             _ => self.analyze(name, a),
         }
     }
@@ -2220,7 +2261,7 @@ impl McpServer {
             let d = self.lock();
             // whoever lists the places of the whole project anew knows where everything is; for a
             // client that never read the timeline any listing counts
-            let whole = opt_secs(a, "from").is_none() && opt_secs(a, "to").is_none() && matches!(name, "get_transcript" | "find_pauses" | "find_scenes" | "find_beats" | "overview");
+            let whole = opt_secs(a, "from").is_none() && opt_secs(a, "to").is_none() && matches!(name, "get_transcript" | "find_pauses" | "find_scenes" | "find_dark" | "find_flicker" | "find_beats" | "overview");
             if name != "level_speakers" && name != "fill_room_tone" {
                 let mut s = self.session();
                 if whole || s.layout.is_none() {
@@ -2358,27 +2399,124 @@ impl McpServer {
             "find_scenes" => {
                 let main = track.or_else(|| p.timeline.tracks.iter().find(|t| t.main).map(|t| t.id));
                 let parts = sense::pictures(&p, main, from, to);
-                let sens = num(a, "sensitivity").unwrap_or(0.5) as f32;
+                let sens = num(a, "sensitivity").unwrap_or(0.5).clamp(0.0, 1.0) as f32;
+                let clip_cuts = main.map(|m| look::edges(&p, Some(m), from, to)).unwrap_or_default();
+                let fonts = self.fonts();
                 self.jobs.run("scenes", wait, move |job| {
-                    let v = sense::scenes(&parts, sens, job)?;
-                    Ok(json!({ "scenes": v.iter().map(|t| ms(*t)).collect::<Vec<_>>(), "note": "Times are ±1 frame" }).into())
+                    // a compound clip not rendered yet has no file to look into
+                    let mut broken = Vec::new();
+                    for m in cl_export::missing_compounds(&p, &|f| f.is_file(), Some((from, to))) {
+                        let done = cl_export::render_compound(&p, m, &picture::resolver(&fonts), &job.cancel, |_| {}, None);
+                        if job.cancelled() {
+                            return Err("Canceled".into());
+                        }
+                        // one that cannot be rendered does not cost the scenes of all others
+                        if done.is_err() {
+                            broken.push(m);
+                        }
+                    }
+                    let parts: Vec<_> = parts.into_iter().filter(|s| !broken.contains(&s.media.id)).collect();
+                    let (mut v, mut unread) = sense::scenes(&parts, sens, job)?;
+                    // the file of a compound clip has a made-up name: say the one the user knows
+                    for u in &mut unread {
+                        let named = |s: &&Sequence| p.media(s.media).and_then(|m| m.path.file_name()).is_some_and(|f| f.to_string_lossy() == *u);
+                        if let Some(s) = p.sequences.iter().find(named) {
+                            *u = s.name.clone();
+                        }
+                    }
+                    unread.extend(broken.iter().filter_map(|m| p.compound_of(*m)).map(|s| s.name.clone()));
+                    // cuts of a compound clip are in its file as well
+                    let frame = 1_500_000.0 / p.settings.fps.as_f64();
+                    v.retain(|t| !clip_cuts.iter().any(|c| ((*c - *t).0 as f64).abs() < frame));
+                    let (sure, low) = cl_analyze::scenes::limits(sens);
+                    let r2 = |v: f32| (v as f64 * 100.0).round() / 100.0;
+                    let mut o = json!({
+                        "scenes": v.iter().map(|t| ms(*t)).collect::<Vec<_>>(),
+                        "clip_cuts": clip_cuts.iter().map(|t| ms(*t)).collect::<Vec<_>>(),
+                        "limits": { "sensitivity": sens, "min_distance": cl_analyze::scenes::MIN_GAP, "score": r2(sure), "score_if_it_stands_out": r2(low) },
+                        "note": "scenes: cuts inside the footage, ±1 frame, closer than min_distance only the first of them. clip_cuts: where clips meet on the timeline, exact, also in list_timeline (without those inside compound clips). Dissolves and very similar pictures are not found; try a higher sensitivity."
+                    });
+                    if !unread.is_empty() {
+                        o["unreadable"] = json!(unread);
+                    }
+                    Ok(o.into())
+                })
+            }
+            "find_dark" | "find_flicker" => {
+                let threshold = num(a, "threshold").unwrap_or(0.1).clamp(0.0, 1.0) as f32;
+                let min = num(a, "min").unwrap_or(0.5).clamp(0.0, 3600.0);
+                let (fonts, dark) = (self.fonts(), name == "find_dark");
+                let fps = p.settings.fps.as_f64();
+                // whole frames: the numbers below count from this one
+                let from = look::frame_at(&p, from);
+                self.jobs.run(if dark { "dark" } else { "flicker" }, wait, move |job| {
+                    let (values, risks) = look::light(&p, (from, to), &fonts, job)?;
+                    let at = |n: usize| ms((from + Time::from_secs_f64(n as f64 / fps)).min(to));
+                    if !dark {
+                        use cl_analyze::light::{FLASH_AREA, FLASH_MAX, FLASH_STEP};
+                        return Ok(json!({
+                            "flicker": look::flicker_json(&risks, at),
+                            "limits": { "flashes_per_second": FLASH_MAX, "area": FLASH_AREA, "luminance_change": round1(FLASH_STEP) },
+                            "note": look::FLICKER_NOTE
+                        }).into());
+                    }
+                    let r3 = |v: f32| (v as f64 * 1000.0).round() / 1000.0;
+                    let v = cl_analyze::light::dark(&values, threshold, (min * fps).ceil() as usize);
+                    let total: usize = v.iter().map(|d| d.1 - d.0).sum();
+                    Ok(json!({
+                        "dark": v.iter().map(|d| json!({ "from": at(d.0), "to": at(d.1), "brightness": r3(d.2) })).collect::<Vec<_>>(),
+                        "total_seconds": ms(Time::from_secs_f64(total as f64 / fps)),
+                        "threshold": r3(threshold), "min": min,
+                        "mean_brightness": r3(values.iter().sum::<f32>() / values.len().max(1) as f32),
+                        "note": "Mean brightness of the whole finished frame, black bars included. look_at with brighten shows what is in it."
+                    }).into())
                 })
             }
             "overview" => {
                 self.allowed("pictures")?;
                 let main = p.timeline.tracks.iter().find(|t| t.main).map(|t| t.id);
-                let video = sense::pictures(&p, main, from, to);
                 let parts = hear(ears);
                 let cuts: Vec<Time> = p.timeline.tracks.iter().filter(|t| Some(t.id) == main.or(ears)).flat_map(check::cut_points).filter(|c| *c > from && *c < to).collect();
+                let edges = look::edges(&p, None, from, to);
+                let (pw, ph) = (p.settings.width.max(1) as f64, p.settings.height.max(1) as f64);
+                let wide = picture::MAX_W as i32 / if pw < ph { 20 } else { 12 };
+                let height = (wide as f64 * (ph / pw).clamp(0.34, 2.5)) as i32 & !1;
+                let seen = !sense::pictures(&p, None, from, to).is_empty() || p.timeline.tracks.iter().any(|t| !t.hidden && t.clips.iter().any(|c| matches!(c.content, ClipContent::Text(_)) && !c.disabled && c.start < to && c.end() > from));
+                let shots = if seen { look::strip(&p, (from, to), &edges, picture::MAX_W as i32, wide) } else { Vec::new() };
+                let fonts = self.fonts();
                 self.jobs.run("overview", wait, move |job| {
                     let env = me.cache.envelope(&parts, from, to, Some(job))?;
                     let pauses = if parts.is_empty() { Vec::new() } else { sense::pauses(&env, from, edit::QUIET_DB, 0.55) };
                     let words = me.cache.words(&parts);
-                    let img = picture::overview(&picture::Overview { from, to, video: &video, env: &env, pauses: &pauses, cuts: &cuts, words: &words }, &job.cancel)?;
-                    Ok(Out {
-                        value: json!({ "from": ms(from), "to": ms(to), "cuts": cuts.len(), "pauses": pauses.len(), "words_known": me.cache.words_known(&parts), "note": "Film strip: source pictures of the main track. look_at shows the finished edit." }),
-                        images: vec![Arc::new(picture::jpeg(&img)?)], private: Some("pictures"),
-                    })
+                    let times: Vec<Time> = shots.iter().map(|s| s.at).collect();
+                    let pics = look::frames(&p, &times, (wide as u32 & !1, height.max(16) as u32), &fonts, job)?;
+                    let failed = pics.iter().find_map(|p| p.as_ref().err().cloned());
+                    let shots: Vec<_> = shots.into_iter().zip(pics.into_iter().map(Result::ok)).collect();
+                    let inner: Vec<Time> = edges.into_iter().filter(|e| !cuts.contains(e)).collect();
+                    let img = picture::overview(&picture::Overview { from, to, strip: height.max(16), shots: &shots, env: &env, pauses: &pauses, cuts: &cuts, inner: &inner, words: &words });
+                    let mut v = json!({
+                        "from": ms(from), "to": ms(to), "cuts": cuts.len(), "pauses": pauses.len(), "words_known": me.cache.words_known(&parts),
+                        "pictures": shots.iter().filter(|s| s.1.is_some()).map(|s| ms(s.0.at)).collect::<Vec<_>>(),
+                        "note": "Film strip: frames of the finished edit, narrow ones are the middle of the picture. The time under a picture is that of its frame. Cuts inside a video file are not known here (find_scenes)."
+                    });
+                    // neighbouring ones as one range
+                    let mut dense: Vec<(Time, Time)> = Vec::new();
+                    let time = |x: i32| from + Time(((to - from).0 as f64 * x as f64 / picture::MAX_W as f64) as i64);
+                    for s in shots.iter().filter(|s| s.0.dense) {
+                        let (a, b) = (time(s.0.x.0), time(s.0.x.1));
+                        match dense.last_mut().filter(|d| d.1 >= a) {
+                            Some(d) => d.1 = b,
+                            None => dense.push((a, b)),
+                        }
+                    }
+                    if !dense.is_empty() {
+                        v["dense"] = json!(dense.iter().map(|d| json!([ms(d.0), ms(d.1)])).collect::<Vec<_>>());
+                        v["dense_note"] = json!("Here the cuts are too close for a picture of each clip: a picture shows only the moment at its white tick. Go closer with from/to, or use look_at.");
+                    }
+                    if let Some(e) = failed {
+                        v["missing_pictures"] = json!(e);
+                    }
+                    Ok(Out { value: v, images: vec![Arc::new(picture::jpeg(&img)?)], private: Some("pictures") })
                 })
             }
             "check_cuts" => {
@@ -2551,12 +2689,47 @@ impl McpServer {
     }
 
     fn look_at(&self, a: &Value) -> ToolResult {
+        /// Pictures at most, and on one sheet
+        const MOST: usize = 48;
+        const SHEET: usize = 12;
         self.allowed("pictures")?;
-        let times: Vec<Time> = a.get("times").and_then(Value::as_array).map(|v| v.iter().filter_map(Value::as_f64).map(Time::from_secs_f64).collect()).unwrap_or_default();
-        if times.is_empty() || times.len() > 12 {
-            return err("'times': 1 to 12 times in seconds");
-        }
         let p = self.project();
+        let media = match opt_id::<MediaId>(a, "media_id")? {
+            Some(m) => Some(p.media(m).cloned().ok_or_else(|| ToolErr(format!("Media {m} not found")))?),
+            None => None,
+        };
+        let times: Vec<Time> = match (a.get("times").and_then(Value::as_array), a.get("frames").and_then(Value::as_array)) {
+            (Some(_), Some(_)) => return err("Either 'times' or 'frames', not both"),
+            (Some(v), None) => v.iter().filter_map(Value::as_f64).map(Time::from_secs_f64).collect(),
+            (None, Some(v)) => {
+                let fps = match &media {
+                    Some(m) => m.fps,
+                    None => Some(p.settings.fps),
+                };
+                let Some(fps) = fps.map(|f| f.as_f64()).filter(|f| *f > 0.0) else { return err("This file has no frame rate, use 'times'") };
+                // showing the last frame under a number behind it would mislead
+                let (whose, count) = match &media {
+                    Some(m) => ("This file", picture::frame_count(m)),
+                    None => ("The timeline", p.duration().first_frame_from(p.settings.fps).max(0) as u64),
+                };
+                if let Some(n) = v.iter().find(|n| n.as_u64().is_none_or(|n| n >= count)) {
+                    return err(format!("There is no frame {n}. {whose} has {count} frames, numbered from 0 to {}.", count.saturating_sub(1)));
+                }
+                v.iter().filter_map(Value::as_u64).map(|n| Time::from_secs_f64(n as f64 / fps)).collect()
+            }
+            _ => Vec::new(),
+        };
+        if times.is_empty() || times.len() > MOST {
+            return err(format!("'times' (seconds) or 'frames' (numbers): 1 to {MOST}"));
+        }
+        let lift = match a.get("brighten") {
+            None | Some(Value::Null) | Some(Value::Bool(false)) => None,
+            Some(Value::Bool(true)) => Some(None),
+            Some(v) => match v.as_f64().filter(|f| (1.0..=16.0).contains(f)) {
+                Some(f) => Some(Some(f as f32)),
+                None => return err("'brighten': true or a factor from 1 to 16"),
+            },
+        };
         let columns = match times.len() {
             1 => 1,
             2..=4 => 2,
@@ -2564,18 +2737,43 @@ impl McpServer {
             _ => 4,
         };
         let w = if columns == 1 { 1024 } else { picture::MAX_W / columns - 4 };
-        if let Some(m) = opt_id::<MediaId>(a, "media_id")? {
-            let m = p.media(m).cloned().ok_or_else(|| ToolErr(format!("Media {m} not found")))?;
+        // the pictures with their labels → sheets, brightened if asked for
+        let answer = move |mut value: Value, mut cells: Vec<(String, image::RgbImage)>| -> Result<Out, String> {
+            if let Some(f) = lift {
+                let used: Vec<f64> = cells
+                    .iter_mut()
+                    .map(|(label, pic)| {
+                        let f = look::brighten(pic, f);
+                        if f > 1.0 {
+                            *label += &format!(" (lifted x{f:.1})");
+                        }
+                        round1(f)
+                    })
+                    .collect();
+                value["brightened"] = json!(used);
+                value["note"] = json!("Dark pictures were made lighter for looking only, by the factor in 'brightened' (1 = as it is). The video itself is as dark as before.");
+            }
+            let images = cells.chunks(SHEET).map(|c| picture::jpeg(&picture::sheet(c, columns)).map(Arc::new)).collect::<Result<Vec<_>, _>>()?;
+            if images.len() > 1 {
+                value["sheets"] = json!(images.len());
+            }
+            Ok(Out { value, images, private: Some("pictures") })
+        };
+        if let Some(m) = media {
             if m.kind == MediaKind::Audio {
                 return err("This file has no picture");
             }
-            return self.jobs.run("frames", wait_secs(a), move |_| {
+            return self.jobs.run("frames", wait_secs(a), move |job| {
                 let mut cells = Vec::new();
-                for t in &times {
-                    let t = if m.kind == MediaKind::Image { 0.0 } else { t.as_secs_f64().clamp(0.0, (m.duration.as_secs_f64() - 0.05).max(0.0)) };
+                for (i, t) in times.iter().enumerate() {
+                    if job.cancelled() {
+                        return Err("Canceled".into());
+                    }
+                    job.progress(i as f32 / times.len() as f32);
+                    let t = if m.kind == MediaKind::Image { 0.0 } else { t.as_secs_f64().clamp(0.0, m.duration.as_secs_f64().max(0.0)) };
                     cells.push((format!("source {t:.3} s"), picture::source(&m, t, w)?));
                 }
-                Ok(Out { value: json!({ "source_times": times.iter().map(|t| ms(*t)).collect::<Vec<_>>() }), images: vec![Arc::new(picture::jpeg(&picture::sheet(&cells, columns))?)], private: Some("pictures") })
+                answer(json!({ "source_times": times.iter().map(|t| ms(*t)).collect::<Vec<_>>() }), cells)
             });
         }
         if p.duration() == Time::ZERO {
@@ -2583,8 +2781,39 @@ impl McpServer {
         }
         let fonts = self.fonts();
         self.jobs.run("frames", wait_secs(a), move |job| {
-            let images = stills(&p, &times, w, columns, &fonts, job)?.into_iter().collect();
-            Ok(Out { value: json!({ "times": times.iter().map(|t| ms(*t)).collect::<Vec<_>>() }), images, private: Some("pictures") })
+            let pics = look::frames(&p, &times, picture::size(&p, w), &fonts, job)?;
+            let cells = times.iter().zip(pics).map(|(t, f)| Ok((format!("{:.3} s", t.as_secs_f64()), f?))).collect::<Result<Vec<_>, String>>()?;
+            answer(json!({ "times": times.iter().map(|t| ms(*t)).collect::<Vec<_>>() }), cells)
+        })
+    }
+
+    fn compare_frames(&self, a: &Value) -> ToolResult {
+        let (x, y) = (secs(a, "a")?, secs(a, "b")?);
+        let p = self.project();
+        let media = match opt_id::<MediaId>(a, "media_id")? {
+            Some(m) => Some(p.media(m).cloned().ok_or_else(|| ToolErr(format!("Media {m} not found")))?),
+            None => None,
+        };
+        let end = media.as_ref().map_or(p.duration(), |m| m.duration);
+        if media.as_ref().is_some_and(|m| m.kind != MediaKind::Video) {
+            return err("This file is no video");
+        }
+        if [x, y].iter().any(|t| *t < Time::ZERO || *t > end) {
+            return err(format!("'a' and 'b' must lie between 0 and {} s", end.as_secs_f64()));
+        }
+        if end == Time::ZERO {
+            return err("The timeline is empty");
+        }
+        let fonts = self.fonts();
+        self.jobs.run("compare", wait_secs(a), move |job| {
+            let mut pics = match &media {
+                Some(m) => [x, y].iter().map(|t| picture::source(m, t.as_secs_f64(), 320)).collect(),
+                None => look::frames(&p, &[x, y], picture::size(&p, 320), &fonts, job)?,
+            };
+            let (Some(second), Some(first)) = (pics.pop(), pics.pop()) else { return Err("Internal error".into()) };
+            let mut v = look::compared_json(&look::compare(&first?, &second?));
+            (v["a"], v["b"]) = (json!(ms(x)), json!(ms(y)));
+            Ok(v.into())
         })
     }
 
@@ -2695,10 +2924,18 @@ impl McpServer {
         s.range = (from > Time::ZERO || to < end).then_some((from, to));
         let fonts = self.fonts();
         self.jobs.run("export", wait_secs(a), move |job| {
-            render(&p, &s, &fonts, &out, job, 1.0)?;
+            let pictures = !s.format.audio_only();
+            render(&p, &s, &fonts, &out, job, if pictures { 0.93 } else { 1.0 })?;
             let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
             let m = cl_media::probe(&out).map_err(|e| format!("The file was written but can't be read back: {e}"))?;
-            Ok(json!({ "path": out, "megabytes": round1(size as f32 / 1e6), "duration": m.duration.as_secs_f64(), "width": m.width, "height": m.height, "has_audio": m.has_audio }).into())
+            let mut v = json!({ "path": out, "megabytes": round1(size as f32 / 1e6), "duration": m.duration.as_secs_f64(), "width": m.width, "height": m.height, "has_audio": m.has_audio });
+            if pictures {
+                // looked for in the finished file: only decoding it small costs a fraction of the
+                // export, a pass of its own before it would read and compose everything twice
+                let fps = m.fps.map(|f| f.as_f64()).filter(|f| *f > 0.0);
+                look::check_export(&mut v, &out, fps, (from, to), look::CHECK_LIMIT, &job.cancel, &mut |x| job.progress(0.93 + 0.07 * x));
+            }
+            Ok(v.into())
         })
     }
 }
@@ -2850,7 +3087,7 @@ fn stills(p: &Project, times: &[Time], w: u32, columns: u32, fonts: &picture::Fo
     Ok(Some(Arc::new(picture::jpeg(&picture::sheet(&cells, columns))?)))
 }
 
-fn render(p: &Project, s: &cl_export::ExportSettings, fonts: &picture::Fonts, out: &Path, job: &Job, share: f32) -> Result<(), String> {
+pub(crate) fn render(p: &Project, s: &cl_export::ExportSettings, fonts: &picture::Fonts, out: &Path, job: &Job, share: f32) -> Result<(), String> {
     let r = picture::resolver(fonts);
     cl_export::render_missing_compounds(p, &r, &job.cancel, s.range).map_err(|e| e.to_string())?;
     let j = cl_export::build(p, s, &r, out).map_err(|e| e.to_string())?;
