@@ -12,6 +12,7 @@
 **Improved**
 
 **Fixed**
+- **Uninstalling keeps your files.** If you updated from Cutline and keep your own files, such as notes or projects, in the program folder, uninstalling no longer deletes that folder.
 
 ### Deutsch
 
@@ -20,6 +21,7 @@
 **Verbessert**
 
 **Behoben**
+- **Deinstallieren behält deine Dateien.** Wenn du von Cutline aktualisiert hast und eigene Dateien wie Notizen oder Projekte im Programmordner liegen, wird der Ordner beim Deinstallieren nicht mehr gelöscht.
 
 ## 0.30.0 – 2026-12-26
 
