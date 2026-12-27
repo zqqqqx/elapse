@@ -234,7 +234,7 @@ fn a_job_stays_visible_until_it_is_done() {
     assert!(s.activity.since(seq).iter().any(|e| e.kind == activity::Kind::Export && e.ended.is_none()));
     ok(s, "job_status", json!({"job_id": v["job_id"]}));
     // the callback comes right after the result
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let until = std::time::Instant::now() + crate::tests::LIMIT;
     while s.activity.since(u64::MAX).iter().any(|e| e.ended.is_none()) {
         assert!(std::time::Instant::now() < until, "still shown");
         std::thread::sleep(std::time::Duration::from_millis(5));

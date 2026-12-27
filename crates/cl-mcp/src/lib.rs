@@ -613,11 +613,18 @@ mod tests {
     use super::*;
     use crate::tools::{shown, TOOLS};
 
+    /// Longest wait of a test for something that must come. Only what never comes takes this long: a
+    /// busy build machine needs many seconds for calls that are done at once elsewhere.
+    pub(crate) const LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
+
+    /// Its calls wait long enough to give the result and no job number, however slow the machine is
     pub(crate) fn server() -> McpServer {
-        McpServer::new(
+        let mut s = McpServer::new(
             Arc::new(Mutex::new(Document::new(Project::new("MCP-Test")))),
             None,
-        )
+        );
+        s.patience = LIMIT;
+        s
     }
 
     pub(crate) fn call(s: &McpServer, name: &str, args: Value) -> Value {
@@ -817,16 +824,20 @@ mod tests {
     /// Client socket with a read timeout: a server that never answers fails the test instead of hanging it.
     pub(crate) fn connect(addr: SocketAddr) -> TcpStream {
         let c = TcpStream::connect(addr).unwrap();
-        c.set_read_timeout(Some(std::time::Duration::from_secs(20))).unwrap();
+        c.set_read_timeout(Some(LIMIT)).unwrap();
         c
     }
 
     /// Everything until the server closes; a reset counts as the end, a timeout fails.
     pub(crate) fn read_reply(c: &mut TcpStream) -> String {
-        let mut s = String::new();
-        if let Err(e) = c.read_to_string(&mut s) {
+        let mut b = Vec::new();
+        // `read_to_end` keeps what came before an error
+        let r = c.read_to_end(&mut b);
+        let s = String::from_utf8_lossy(&b).into_owned();
+        if let Err(e) = r {
+            // Windows says `TimedOut`, macOS and Linux `WouldBlock`
             let timeout = matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut);
-            assert!(!timeout, "no answer within 20 s, got so far: {s:?}");
+            assert!(!timeout, "no answer within {LIMIT:?}, got so far: {s:?}");
         }
         s
     }

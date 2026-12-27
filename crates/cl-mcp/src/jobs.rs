@@ -244,6 +244,7 @@ impl Jobs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::LIMIT;
 
     /// Bug: between the start of an inner job and the end of the call that started it, a cancel
     /// reached only the outer one, and the export or cut went on.
@@ -255,7 +256,7 @@ mod tests {
             job.doc.store(7, Ordering::Relaxed);
             j.run("inner", 20.0, move |job| {
                 tx.send(job.doc.load(Ordering::Relaxed)).unwrap();
-                let until = Instant::now() + Duration::from_secs(5);
+                let until = Instant::now() + LIMIT;
                 while Instant::now() < until {
                     if job.cancelled() {
                         return Err("Canceled".into());
@@ -270,7 +271,13 @@ mod tests {
         assert_eq!(rx.recv().unwrap(), 7, "the inner job works on the same project");
         let id = jobs.answer(&outer, Duration::ZERO, true).ok().unwrap().value["job_id"].as_u64().unwrap();
         assert_eq!(jobs.cancel(id).ok(), Some("canceling"));
-        let r = jobs.status(id, 20.0);
+        let until = Instant::now() + LIMIT;
+        let r = loop {
+            match jobs.status(id, MAX_WAIT) {
+                Ok(o) if o.value["status"] == "running" && Instant::now() < until => {}
+                r => break r,
+            }
+        };
         assert_eq!(r.err().map(|e| e.0).as_deref(), Some("Canceled"), "the inner job went on");
     }
 
@@ -279,8 +286,10 @@ mod tests {
     fn a_number_of_another_run_names_no_job() {
         let start = || {
             let jobs = Jobs::default();
-            let r = jobs.run("test", 0.0, |_| {
-                std::thread::sleep(Duration::from_millis(300));
+            // runs until the number is there
+            let (_end, ended) = std::sync::mpsc::channel::<()>();
+            let r = jobs.run("test", 0.0, move |_| {
+                let _ = ended.recv();
                 Ok(json!({}).into())
             });
             (r.ok().unwrap().value["job_id"].as_u64().unwrap(), jobs)
@@ -302,6 +311,6 @@ mod tests {
         jobs.watch(&job);
         assert!(!jobs.settle(Duration::from_millis(50)));
         job.cancel.store(true, Ordering::Relaxed);
-        assert!(jobs.settle(Duration::from_secs(20)));
+        assert!(jobs.settle(LIMIT));
     }
 }

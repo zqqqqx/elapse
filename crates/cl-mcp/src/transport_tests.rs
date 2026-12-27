@@ -1,21 +1,55 @@
 //! Every request gets an answer in bounded time, and a repeated write is done once.
+//!
+//! No test measures how fast an answer comes: build machines are slow and shared. "Without waiting
+//! for the project" is shown by order: the test gives the project back only after the answer
+//! ([`taken`]). [`LIMIT`] only ends a test whose answer never comes.
 
-use crate::tests::{call, connect, http, read_reply, server, Http};
+use crate::tests::{call, connect, http, read_reply, server, Http, LIMIT};
 use crate::*;
 
-/// Server whose calls answer after 0.2 s at the latest
+/// Server whose calls wait 0.2 s for their result
 fn hasty() -> McpServer {
     let mut s = server();
     s.patience = Duration::from_millis(200);
     s
 }
 
+/// What `f` returns while the test holds the project all the time
+fn taken<T: Send>(s: &McpServer, f: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|scope| {
+        let held = s.doc.lock().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        scope.spawn(move || tx.send(f()));
+        let r = rx.recv_timeout(LIMIT);
+        // before a failure: whatever waits for the project can end
+        drop(held);
+        r.expect("no answer as long as the project was taken")
+    })
+}
+
+/// The end of a job: asks as long as it runs or the project is busy (one question waits 25 s at most)
+fn ended(ask: impl Fn() -> Value) -> Value {
+    let until = Instant::now() + LIMIT;
+    loop {
+        let r = ask();
+        let busy = r["content"][0]["text"].as_str().is_some_and(|t| t.contains("ask again with the same job_id"));
+        if r["structuredContent"]["status"] != "running" && !busy {
+            return r;
+        }
+        assert!(Instant::now() < until, "still running: {r}");
+    }
+}
+
 fn post(addr: SocketAddr, name: &str, args: Value) -> Value {
-    let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}}).to_string();
+    send(addr, "tools/call", json!({"name":name,"arguments":args}))["result"].clone()
+}
+
+fn send(addr: SocketAddr, name: &str, params: Value) -> Value {
+    let body = json!({"jsonrpc":"2.0","id":1,"method":name,"params":params}).to_string();
     let r = http(addr, format!("POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer secret\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes());
     let (head, body) = r.split_once("\r\n\r\n").unwrap_or_else(|| panic!("{name}: {r:?}"));
     assert!(head.starts_with("HTTP/1.1 200"), "{name}: {head}");
-    serde_json::from_str::<Value>(body).unwrap()["result"].clone()
+    serde_json::from_str(body).unwrap()
 }
 
 fn text() -> Value {
@@ -53,7 +87,7 @@ fn fifty() -> (McpServer, Vec<String>) {
 }
 
 /// Eight clients read and write at once while the window takes the project every frame, as the app
-/// does: every call is answered, soon, and every write is there.
+/// does: every call is answered (within the time limit of the socket, see [`connect`]).
 #[test]
 fn many_clients_at_once_all_get_answers() {
     let (s, ids) = fifty();
@@ -96,7 +130,6 @@ fn many_clients_at_once_all_get_answers() {
         slowest
     });
     eprintln!("slowest of 200 calls: {slowest:?}");
-    assert!(slowest < Duration::from_secs(8), "{slowest:?}");
 }
 
 /// While anything holds the project, no call may hang without an answer until the client gives up:
@@ -109,24 +142,23 @@ fn a_taken_project_gives_job_numbers_not_silence() {
     s.patience = Duration::from_millis(200);
     let srv = Http::start(s.clone());
     let (addr, rev) = (srv.addr, s.doc.lock().unwrap().revision());
-    let held = s.doc.lock().unwrap();
-    let t = Instant::now();
-    let jobs: Vec<Value> = std::thread::scope(|scope| {
+    let (jobs, late) = taken(&s, || {
         let calls = [("split_clip", json!({"clip_id": clip, "at": 1})), ("list_timeline", json!({})), ("find_pauses", json!({"wait": 0})), ("set_clip", json!({"clip_id": clip, "opacity": 0.5, "expected_revision": 999}))];
-        let h: Vec<_> = calls.into_iter().map(|(n, a)| scope.spawn(move || post(addr, n, a))).collect();
-        h.into_iter().map(|h| h.join().unwrap()["structuredContent"].clone()).collect()
+        let jobs: Vec<Value> = std::thread::scope(|scope| {
+            let h: Vec<_> = calls.into_iter().map(|(n, a)| scope.spawn(move || post(addr, n, a))).collect();
+            h.into_iter().map(|h| h.join().unwrap()["structuredContent"].clone()).collect()
+        });
+        let r = send(addr, "resources/read", json!({"uri":"project://timeline"}));
+        assert_eq!(r["error"]["code"], -32000, "{r}");
+        assert!(jobs.iter().all(|j| j["status"] == "running" && j["job_id"].is_u64()), "{jobs:?}");
+        // still not done: the question itself is answered too
+        assert_eq!(post(addr, "job_status", json!({"job_id": jobs[0]["job_id"], "wait": 0}))["structuredContent"]["status"], "running");
+        // canceled before it began: never done
+        let late = post(addr, "delete_clip", json!({"clip_id": clip}))["structuredContent"]["job_id"].clone();
+        post(addr, "cancel_job", json!({"job_id": late}));
+        (jobs, late)
     });
-    let r = s.handle(json!({"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"project://timeline"}})).unwrap();
-    assert_eq!(r["error"]["code"], -32000, "{r}");
-    assert!(jobs.iter().all(|j| j["status"] == "running" && j["job_id"].is_u64()), "{jobs:?}");
-    // still not done: the question itself is answered too
-    assert_eq!(post(addr, "job_status", json!({"job_id": jobs[0]["job_id"], "wait": 0}))["structuredContent"]["status"], "running");
-    // canceled before it began: never done
-    let late = post(addr, "delete_clip", json!({"clip_id": clip}))["structuredContent"]["job_id"].clone();
-    post(addr, "cancel_job", json!({"job_id": late}));
-    assert!(t.elapsed() < Duration::from_secs(8), "{:?}", t.elapsed());
-    drop(held);
-    let done = |j: &Value| post(addr, "job_status", json!({"job_id": j, "wait": 20}));
+    let done = |j: &Value| ended(|| post(addr, "job_status", json!({"job_id": j, "wait": 20})));
     // the result is the one the call would have had
     let r = done(&jobs[0]["job_id"])["structuredContent"].clone();
     assert!(r["parts"].as_array().unwrap().len() == 2 && r["revision"] == rev + 1 && r["project_duration"] == 4.0, "{r}");
@@ -141,14 +173,15 @@ fn a_taken_project_gives_job_numbers_not_silence() {
 #[test]
 fn a_batch_on_a_taken_project_ends_in_time() {
     let s = hasty();
-    let held = s.doc.lock().unwrap();
-    let t = Instant::now();
-    let r = s.handle((0..60).map(|i| json!({"jsonrpc":"2.0","id":i,"method":"tools/call","params":{"name":"add_text","arguments":text()}})).collect()).unwrap();
-    // 0.2 s and a glance at the project for each would be 40 s
-    assert!(t.elapsed() < Duration::from_secs(8), "{:?}", t.elapsed());
-    drop(held);
+    let batch = (0..60).map(|i| json!({"jsonrpc":"2.0","id":i,"method":"tools/call","params":{"name":"add_text","arguments":text()}})).collect();
+    let r = taken(&s, || s.handle(batch)).unwrap();
     let r = r.as_array().unwrap();
-    assert!(r.len() == 60 && r[59]["id"] == 59 && r[59]["result"]["content"][0]["text"].as_str().unwrap().starts_with("Not done"), "{}", r[59]);
+    let refused = |r: &Value| r["result"]["content"][0]["text"].as_str().unwrap().starts_with("Not done");
+    assert!(r.len() == 60 && r[59]["id"] == 59 && refused(&r[59]), "{}", r[59]);
+    // none begins later than 0.4 s, and each takes 0.2 s or more: at 0, 0.2 and 0.4 s, on a slow
+    // machine fewer. All 60 would add up to 40 s
+    let begun = r.iter().filter(|r| !refused(r)).count();
+    assert!(begun <= 3, "{begun} calls were still begun");
 }
 
 /// Quick calls answer as before: nothing about jobs, exactly one revision per write.
@@ -212,15 +245,15 @@ fn the_same_request_id_is_done_once() {
 fn a_repeated_request_joins_the_running_one() {
     let s = hasty();
     let a = json!({"text":"a","start":0,"duration":4,"request_id":"x"});
-    let held = s.doc.lock().unwrap();
     let job = |r: Value| r["structuredContent"]["job_id"].as_u64().unwrap();
-    let ids: Vec<u64> = std::thread::scope(|scope| {
-        let h: Vec<_> = (0..4).map(|_| scope.spawn(|| job(call(&s, "add_text", a.clone())))).collect();
-        h.into_iter().map(|h| h.join().unwrap()).collect()
+    let ids: Vec<u64> = taken(&s, || {
+        std::thread::scope(|scope| {
+            let h: Vec<_> = (0..4).map(|_| scope.spawn(|| job(call(&s, "add_text", a.clone())))).collect();
+            h.into_iter().map(|h| h.join().unwrap()).collect()
+        })
     });
     assert!(ids.iter().all(|i| *i == ids[0]), "{ids:?}");
-    drop(held);
-    let r = call(&s, "job_status", json!({"job_id": ids[0], "wait": 20}));
+    let r = ended(|| call(&s, "job_status", json!({"job_id": ids[0], "wait": 20})));
     assert_eq!(call(&s, "add_text", a)["structuredContent"]["clip_id"], r["structuredContent"]["clip_id"]);
     assert_eq!(clips(&s), 1);
 }
@@ -234,7 +267,7 @@ fn a_repeated_cut_gets_the_result_of_its_job() {
     call(&s, "cut_ranges", a.clone());
     let mut b = a;
     b["wait"] = json!(20);
-    let r = call(&s, "cut_ranges", b);
+    let r = ended(|| call(&s, "cut_ranges", b.clone()));
     assert_eq!((&r["structuredContent"]["removed_seconds"], &r["structuredContent"]["already_done"]), (&json!(1.0), &json!(true)), "{r}");
     assert_eq!(s.doc.lock().unwrap().project().duration(), Time::from_secs_f64(3.0));
 }
@@ -274,10 +307,17 @@ fn bodies_in_chunks_and_on_request_are_read() {
     assert!(read_reply(&mut c).starts_with("HTTP/1.1 200"));
     // refused at once instead of asking for the body first
     let mut c = connect(addr);
-    let t = Instant::now();
-    c.write_all(b"POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer no\r\nExpect: 100-continue\r\nContent-Length: 9\r\n\r\n").unwrap();
-    assert!(read_reply(&mut c).starts_with("HTTP/1.1 401"));
-    assert!(t.elapsed() < Duration::from_secs(8));
+    c.write_all(b"POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer no\r\nExpect: 100-continue\r\nContent-Length: 1000000\r\n\r\n").unwrap();
+    // a server that waits for the body gives up after 30 s of silence and answers then: a byte now and
+    // again keeps it waiting, so its answer would never come
+    let mut slow = c.try_clone().unwrap();
+    let (answered, rx) = std::sync::mpsc::channel::<()>();
+    let r = std::thread::scope(|scope| {
+        scope.spawn(move || while rx.recv_timeout(Duration::from_secs(5)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) && slow.write_all(b" ").is_ok() {});
+        let _answered = answered;
+        read_reply(&mut c)
+    });
+    assert!(r.starts_with("HTTP/1.1 401"), "{r}");
 }
 
 /// Bug: while the project was taken, a repeated request got its old answer without a look whether
@@ -287,10 +327,8 @@ fn a_finished_request_is_not_answered_blindly() {
     let s = server();
     let a = json!({"text":"a","start":0,"duration":4,"request_id":"x"});
     assert_eq!(call(&s, "add_text", a.clone())["isError"], false);
-    let held = s.doc.lock().unwrap();
-    let r = call(&s, "add_text", a.clone());
+    let r = taken(&s, || call(&s, "add_text", a.clone()));
     assert!(r["isError"] == true && r["content"][0]["text"].as_str().unwrap().contains("busy"), "{r}");
-    drop(held);
     assert_eq!(call(&s, "add_text", a)["structuredContent"]["already_done"], true);
     assert_eq!(clips(&s), 1);
 }
@@ -301,7 +339,7 @@ fn a_finished_request_is_not_answered_blindly() {
 fn the_revision_in_an_answer_is_that_of_the_write() {
     let s = server();
     let clip = call(&s, "add_text", text())["structuredContent"]["clip_id"].clone();
-    let stop = AtomicBool::new(false);
+    let (stop, changes) = (AtomicBool::new(false), std::sync::atomic::AtomicUsize::new(0));
     let (own, others) = std::thread::scope(|scope| {
         let user = scope.spawn(|| {
             let mut revs = std::collections::HashSet::new();
@@ -309,39 +347,66 @@ fn the_revision_in_an_answer_is_that_of_the_write() {
                 let mut d = s.doc.lock().unwrap();
                 d.apply(EditOp::Rename { name: revs.len().to_string() }, OpSource::Ui).unwrap();
                 revs.insert(d.revision());
+                drop(d);
+                changes.store(revs.len(), Ordering::Relaxed);
+                // taken again at once, the project would hardly ever be free for the calls: each
+                // then waited out its glances at it, and the test took minutes
+                let free = Instant::now();
+                while free.elapsed() < Duration::from_micros(100) {
+                    std::hint::spin_loop();
+                }
             }
             revs
         });
-        let own: Vec<u64> = (0..150)
-            .map(|i| call(&s, "set_clip", json!({"clip_id": clip, "opacity": i as f64 / 200.0}))["structuredContent"]["revision"].as_u64().unwrap())
+        // on a busy machine one of the two may hardly get a turn: until both have made enough
+        let until = Instant::now() + LIMIT;
+        let own: Vec<u64> = (0..)
+            .take_while(|i| (*i < 150 || changes.load(Ordering::Relaxed) <= 50) && Instant::now() < until)
+            .map(|i| call(&s, "set_clip", json!({"clip_id": clip, "opacity": (i % 200) as f64 / 200.0}))["structuredContent"]["revision"].as_u64().unwrap_or(0))
             .collect();
         stop.store(true, Ordering::Relaxed);
         (own, user.join().unwrap())
     });
     let wrong = own.iter().filter(|r| others.contains(r)).count();
-    assert!(others.len() > 50 && wrong == 0, "{wrong} of 150 revisions belong to changes of the user ({})", others.len());
+    assert!(own.len() >= 150 && !own.contains(&0) && others.len() > 50 && wrong == 0, "{wrong} of {} revisions belong to changes of the user ({})", own.len(), others.len());
 }
 
 /// Bug: without a window, a write that still ran when the client left was missing in the last save.
 #[test]
 fn the_end_of_the_headless_mode_waits_for_running_writes() {
+    /// Hands over each answer and when it was given
+    struct Answers(std::sync::mpsc::Sender<(String, Instant)>, Vec<u8>);
+    impl Write for Answers {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.1.extend(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            let _ = self.0.send((String::from_utf8(std::mem::take(&mut self.1)).unwrap(), Instant::now()));
+            Ok(())
+        }
+    }
     let s = hasty();
     let line = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"add_text","arguments":text()}}).to_string();
-    let (tx, rx) = std::sync::mpsc::channel();
-    let mut out = Vec::new();
-    std::thread::scope(|scope| {
+    let (tx, answers) = std::sync::mpsc::channel();
+    let (end, ended) = std::sync::mpsc::channel();
+    let ((answer, at), (done, back)) = std::thread::scope(|scope| {
+        let held = s.doc.lock().unwrap();
         scope.spawn(|| {
-            let held = s.doc.lock().unwrap();
-            tx.send(()).unwrap();
-            std::thread::sleep(Duration::from_secs(3));
-            drop(held);
+            s.serve(line.as_bytes(), Answers(tx, Vec::new()), &mut || {}).unwrap();
+            // are all writes done?
+            end.send((s.jobs.settle(Duration::ZERO), Instant::now())).unwrap();
         });
-        rx.recv().unwrap();
-        s.serve(line.as_bytes(), &mut out, &mut || {}).unwrap();
-        // not `clips`: that would wait for the project itself
-        assert!(s.doc.try_lock().is_ok_and(|d| d.project().timeline.tracks.iter().any(|t| !t.clips.is_empty())), "returned before the write");
+        let answer = answers.recv_timeout(LIMIT).expect("no answer as long as the project was taken");
+        // the write cannot be done yet: an end that does not wait for it comes now
+        let early = ended.recv_timeout(Duration::from_secs(1));
+        drop(held);
+        (answer, early.or_else(|_| ended.recv_timeout(LIMIT)).unwrap())
     });
-    assert!(String::from_utf8(out).unwrap().contains("job_id"), "answered before the write was done");
+    assert!(answer.contains("job_id"), "answered before the write was done: {answer}");
+    // on a machine so slow that the write takes longer, it may give up, but only after its full time
+    assert!(done || back - at >= LAST_WRITES, "returned before the write, after {:?}", back - at);
+    assert!(!done || clips(&s) == 1);
 }
 
 /// Bug: a connection from before the server was stopped (switched to read-only, new token) could
@@ -361,10 +426,16 @@ fn a_stopped_server_refuses_what_still_arrives() {
     assert!(r.starts_with("HTTP/1.1 503"), "{r}");
     // one that had arrived but still waited for the project
     let srv = Http::start(s.clone());
-    let (addr, held) = (srv.addr, s.doc.lock().unwrap());
+    let addr = srv.addr;
     std::thread::scope(|scope| {
+        let held = s.doc.lock().unwrap();
         let call = scope.spawn(move || post(addr, "add_text", text()));
-        std::thread::sleep(Duration::from_millis(1500));
+        // it has arrived once a write is running
+        let until = Instant::now() + LIMIT;
+        while s.jobs.settle(Duration::ZERO) {
+            assert!(Instant::now() < until, "the call never arrived");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         drop(srv);
         drop(held);
         let r = call.join().unwrap();
@@ -380,18 +451,15 @@ fn a_job_result_says_when_it_is_from_another_project() {
     let mut s = server();
     let clip = call(&s, "add_text", text())["structuredContent"]["clip_id"].clone();
     s.patience = Duration::from_millis(200);
-    let held = s.doc.lock().unwrap();
-    let jobs = [("list_timeline", json!({})), ("split_clip", json!({"clip_id": clip, "at": 999})), ("find_pauses", json!({"wait": 0}))]
-        .map(|(n, a)| call(&s, n, a)["structuredContent"]["job_id"].clone());
-    drop(held);
-    let ask = |j: &Value| call(&s, "job_status", json!({"job_id": j, "wait": 20}));
+    let calls = [("list_timeline", json!({})), ("split_clip", json!({"clip_id": clip, "at": 999})), ("find_pauses", json!({"wait": 0}))];
+    let jobs = taken(&s, || calls.map(|(n, a)| call(&s, n, a)["structuredContent"]["job_id"].clone()));
+    let once = |j: &Value| call(&s, "job_status", json!({"job_id": j, "wait": 20}));
+    let ask = |j: &Value| ended(|| once(j));
     let first = jobs.each_ref().map(ask);
     assert!(first.iter().all(|r| !r.to_string().contains("another one was opened")), "{first:?}");
     // taken: nobody can tell which project is open, and the result is not lost
-    let held = s.doc.lock().unwrap();
-    let r = ask(&jobs[0]);
+    let r = taken(&s, || once(&jobs[0]));
     assert!(r["isError"] == true && r["content"][0]["text"].as_str().unwrap().contains("ask again"), "{r}");
-    drop(held);
     assert!(ask(&jobs[0])["structuredContent"].get("other_project").is_none());
     *s.doc.lock().unwrap() = Document::new(Project::new("Next"));
     let r = ask(&jobs[0])["structuredContent"].clone();

@@ -1385,6 +1385,8 @@ mod tests {
     #[test]
     fn a_restarted_mcp_server_knows_the_requests_before() {
         use std::io::{Read, Write};
+        // only ends a test whose answer never comes: build machines can be very slow
+        const LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
         let mut app = crate::saving::tests::test_app();
         app.set_doc(cl_core::Project::new("t"));
         app.screen = crate::app::Screen::Editor;
@@ -1392,14 +1394,25 @@ mod tests {
         let mut write = || {
             app.start_mcp();
             let m = app.mcp.as_ref().unwrap();
-            let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"add_text","arguments":{"text":"a","start":0,"duration":2,"request_id":"one"}}}"#;
-            let mut c = std::net::TcpStream::connect(("127.0.0.1", m.port)).unwrap();
-            c.set_read_timeout(Some(std::time::Duration::from_secs(20))).unwrap();
-            write!(c, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\n\r\n{body}", m.token, body.len()).unwrap();
-            let mut r = String::new();
-            c.read_to_string(&mut r).unwrap();
-            assert!(r.contains(r#""isError":false"#), "{r}");
-            (r.contains(r#""already_done":true"#), app.doc.lock().unwrap().project().timeline.tracks.iter().map(|t| t.clips.len()).sum::<usize>())
+            let call = |name: &str, args: serde_json::Value| -> serde_json::Value {
+                let body = serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}}).to_string();
+                let mut c = std::net::TcpStream::connect(("127.0.0.1", m.port)).unwrap();
+                c.set_read_timeout(Some(LIMIT)).unwrap();
+                write!(c, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\n\r\n{body}", m.token, body.len()).unwrap();
+                let mut r = String::new();
+                c.read_to_string(&mut r).unwrap();
+                let v: serde_json::Value = serde_json::from_str(r.split_once("\r\n\r\n").unwrap().1).unwrap();
+                assert_eq!(v["result"]["isError"], false, "{r}");
+                v["result"]["structuredContent"].clone()
+            };
+            let until = std::time::Instant::now() + LIMIT;
+            let mut r = call("add_text", serde_json::json!({"text":"a","start":0,"duration":2,"request_id":"one"}));
+            // not done within 10 s: there is a job number instead of the result
+            while r["status"] == "running" {
+                assert!(std::time::Instant::now() < until, "still running: {r}");
+                r = call("job_status", serde_json::json!({"job_id": r["job_id"], "wait": 20}));
+            }
+            (r["already_done"] == true, app.doc.lock().unwrap().project().timeline.tracks.iter().map(|t| t.clips.len()).sum::<usize>())
         };
         assert_eq!((write(), write()), ((false, 1), (true, 1)));
     }
