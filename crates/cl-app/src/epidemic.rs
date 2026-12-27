@@ -25,6 +25,8 @@ pub enum View {
 }
 
 enum Msg {
+    /// A task could not even start (no key, not connected, sign-in expired)
+    NoClient(Error),
     Tracks {
         liked: bool,
         append: bool,
@@ -161,11 +163,7 @@ impl EsState {
             let before = cfg.tokens.clone();
             let msg = match Client::from_config(&mut cfg) {
                 Ok(c) => f(&c),
-                Err(e) => Msg::Tracks {
-                    liked: false,
-                    append: false,
-                    res: Err(e),
-                },
+                Err(e) => Msg::NoClient(e),
             };
             if cfg.tokens != before {
                 let _ = tx.send(Msg::Tokens(cfg.tokens.clone()));
@@ -270,6 +268,13 @@ impl App {
     pub fn poll_epidemic(&mut self, ctx: &egui::Context) {
         while let Ok(m) = self.es.rx.try_recv() {
             match m {
+                Msg::NoClient(e) => {
+                    self.es.busy = false;
+                    self.es.loading_track = None;
+                    if !self.es_note(&e) {
+                        self.es.error = Some(e.to_string());
+                    }
+                }
                 Msg::Tracks { liked, append, res } => {
                     self.es.busy = false;
                     match res {
@@ -953,6 +958,28 @@ fn used_tracks(p: &cl_core::Project, downloads: &BTreeMap<PathBuf, String>) -> V
 mod store_tests {
     use super::*;
     use std::cell::Cell;
+
+    /// Bug (review): without a usable account the row's hourglass stayed and blocked its buttons.
+    #[test]
+    fn a_task_without_a_client_ends_the_rows_hourglass() {
+        let ctx = egui::Context::default();
+        let mut app = crate::saving::tests::test_app();
+        (app.es.cfg.mode, app.es.cfg.api_key) = (AuthMode::ApiKey, String::new());
+        (app.es.busy, app.es.loading_track) = (true, Some("t1".into()));
+        // a search that fails has nothing to do with the track still loading
+        app.es.tx.send(Msg::Tracks { liked: false, append: false, res: Err("offline".to_string().into()) }).unwrap();
+        app.poll_epidemic(&ctx);
+        assert_eq!(app.es.loading_track.as_deref(), Some("t1"));
+        app.es.error = None;
+        app.es.spawn(&ctx, |_| unreachable!("no client"));
+        let t0 = std::time::Instant::now();
+        while app.es.error.is_none() {
+            assert!(t0.elapsed().as_secs() < 30, "no answer");
+            app.poll_epidemic(&ctx);
+            std::thread::yield_now();
+        }
+        assert_eq!((app.es.loading_track.as_deref(), app.es.busy), (None, false));
+    }
 
     /// Bug (review of 0.27.0): music inside a compound clip is in the export but was not reported.
     #[test]

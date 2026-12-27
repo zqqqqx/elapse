@@ -17,6 +17,25 @@ pub struct Export {
     /// Project file; tells same-named projects apart (older entries have none)
     #[serde(default)]
     pub project_path: Option<PathBuf>,
+    /// The files as written: `path` and its side files (name, bytes, modified in ns since 1970).
+    /// Older entries have none
+    #[serde(default)]
+    made: Vec<Stamp>,
+}
+
+pub type Stamp = (String, u64, u64);
+
+pub fn stamp(f: &Path) -> Option<Stamp> {
+    let m = std::fs::metadata(f).ok()?;
+    let at = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some((f.file_name()?.to_string_lossy().into_owned(), m.len(), at.as_nanos() as u64))
+}
+
+impl Export {
+    /// Is `f` still exactly the file this export wrote (not replaced, edited or added by hand)?
+    pub fn wrote(&self, f: &Path) -> bool {
+        f.parent() == self.path.parent() && stamp(f).is_some_and(|s| self.made.contains(&s))
+    }
 }
 
 /// Counts finished exports so that an open exports window reloads
@@ -34,33 +53,49 @@ fn save(v: &[Export]) {
     let _ = paths::write_atomic(&file(), serde_json::to_string_pretty(v).unwrap_or_default());
 }
 
+/// [`record_made`] for files as they are now; `sides`: subtitle and chapter files written with them
+#[cfg(test)]
+pub fn record_all(project: &str, project_path: Option<&Path>, paths: &[&Path], sides: &[&Path]) {
+    let made = paths.iter().map(|path| {
+        let own = sides.iter().filter(|s| ["srt", "vtt", "chapters.txt"].iter().any(|e| path.with_extension(e) == **s));
+        (path.to_path_buf(), std::iter::once(path).chain(own).filter_map(|f| stamp(f)).collect())
+    });
+    record_made(project, project_path, made.collect());
+}
+
 /// Record finished exports, e.g. all parts of a group with one load and one save
-/// (the same path replaces the old entry)
-pub fn record_all(project: &str, project_path: Option<&Path>, paths: &[&Path]) {
-    if paths.is_empty() {
+/// (the same path replaces the old entry): target and the files written for it
+pub fn record_made(project: &str, project_path: Option<&Path>, done: Vec<(PathBuf, Vec<Stamp>)>) {
+    if done.is_empty() {
         return;
     }
     let mut v = load();
-    v.retain(|e| !paths.contains(&e.path.as_path()));
+    v.retain(|e| !done.iter().any(|d| d.0 == e.path));
     let at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    v.extend(paths.iter().map(|path| Export { project: project.to_string(), path: path.to_path_buf(), at, project_path: project_path.map(Path::to_path_buf) }));
+    v.extend(done.into_iter().map(|(path, made)| Export { project: project.to_string(), path, at, project_path: project_path.map(Path::to_path_buf), made }));
     save(&v);
     RECORDED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Still existing exports of a project, newest first
-pub fn for_project(project: &str, project_path: Option<&Path>) -> Vec<Export> {
-    let mut v: Vec<Export> = load()
-        .into_iter()
-        .filter(|e| match (&e.project_path, project_path) {
+/// Recorded exports, also of files gone by now; of one project (name, file) or all
+pub fn all(of: Option<(&str, Option<&Path>)>) -> Vec<Export> {
+    let mut v = load();
+    if let Some((project, project_path)) = of {
+        v.retain(|e| match (&e.project_path, project_path) {
             (Some(a), Some(b)) => a == b,
             _ => e.project == project,
-        })
-        .filter(|e| e.path.is_file())
-        .collect();
+        });
+    }
+    v
+}
+
+/// Still existing exports of a project, newest first
+pub fn for_project(project: &str, project_path: Option<&Path>) -> Vec<Export> {
+    let mut v = all(Some((project, project_path)));
+    v.retain(|e| e.path.is_file());
     v.sort_by_key(|e| std::cmp::Reverse(e.at));
     v
 }
@@ -263,9 +298,9 @@ fn exports_are_listed_per_project_and_move_with_the_folder() {
     std::fs::write(a.join("Film.srt"), b"x").unwrap();
     std::fs::write(a.join("other.mp4"), b"x").unwrap();
     let (pa, pb) = (a.join("Film.cutline"), b.join("Film.cutline"));
-    record_all("Film", Some(&pa), &[&a.join("Film.mp4")]);
-    record_all("Film", Some(&pa), &[&a.join("Film.mp4")]);
-    record_all("Film", Some(&pa), &[&a.join("gone.mp4")]);
+    record_all("Film", Some(&pa), &[&a.join("Film.mp4")], &[&a.join("Film.srt")]);
+    record_all("Film", Some(&pa), &[&a.join("Film.mp4")], &[&a.join("Film.srt")]);
+    record_all("Film", Some(&pa), &[&a.join("gone.mp4")], &[]);
     assert_eq!(for_project("Film", Some(&pa)).len(), 1);
     assert!(for_project("Other", None).is_empty());
     // a same-named project elsewhere does not see the exports, an old entry without a path counts by name
@@ -273,6 +308,7 @@ fn exports_are_listed_per_project_and_move_with_the_folder() {
     assert_eq!(for_project("Film", None).len(), 1);
     assert_eq!(move_dir(&a, &b), 1);
     assert!(b.join("Film.mp4").is_file() && b.join("Film.srt").is_file());
+    assert!(for_project("Film", None)[0].wrote(&b.join("Film.srt")), "still known after the move");
     assert!(a.join("other.mp4").is_file(), "only known exports move");
     move_projects(&[(pa.clone(), pb.clone())]);
     assert_eq!(for_project("Film", Some(&pb))[0].path, b.join("Film.mp4"));

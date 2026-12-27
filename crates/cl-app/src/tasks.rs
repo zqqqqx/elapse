@@ -130,7 +130,7 @@ impl Tasks {
         ctx: &egui::Context,
         key: impl Into<String>,
         label: impl Into<String>,
-        f: impl FnOnce(&dyn Fn(f32), &AtomicBool) -> TaskDone + Send + 'static,
+        f: impl FnOnce(&dyn Fn(f32), &Arc<AtomicBool>) -> TaskDone + Send + 'static,
     ) {
         let key = key.into();
         if self.running(&key).is_some() {
@@ -181,8 +181,9 @@ impl Tasks {
         while let Ok((id, done)) = self.rx.try_recv() {
             if let Some(i) = self.list.iter().position(|t| t.id == id) {
                 let t = self.list.remove(i);
-                // stopped on request (the X, a new mark, a deleted clip): that is no error to show
-                if t.cancel.load(Ordering::Relaxed) && matches!(done, TaskDone::Failed(_)) {
+                // stopped on request (the X, a new mark, a deleted clip): that is no error to show,
+                // and captions finished all the same are not inserted (a new run may be on its way)
+                if t.cancel.load(Ordering::Relaxed) && matches!(done, TaskDone::Failed(_) | TaskDone::Captions { .. }) {
                     continue;
                 }
                 let global = matches!(done, TaskDone::Failed(_) | TaskDone::Model { .. } | TaskDone::Proxy { .. });
@@ -256,6 +257,31 @@ mod tests {
             std::thread::yield_now();
         }
         assert!(matches!(&got[..], [(k, TaskDone::Failed(e))] if k == "roto:2" && e == "broken"), "{}", got.len());
+    }
+
+    /// Bug (review): captions of a cancelled run that finished anyway went into the project, next to
+    /// those of the new run.
+    #[test]
+    fn captions_of_a_cancelled_run_are_dropped() {
+        let ctx = egui::Context::default();
+        let mut t = Tasks::default();
+        let (go, wait) = channel::<()>();
+        t.spawn(&ctx, "captions", "old", move |_, _| {
+            let _ = wait.recv();
+            TaskDone::Captions { segments: Vec::new(), offset: Time::ZERO, engine: "old" }
+        });
+        t.running("captions").unwrap().cancel();
+        t.retire("captions");
+        t.spawn(&ctx, "captions", "new", |_, _| TaskDone::Captions { segments: Vec::new(), offset: Time::ZERO, engine: "new" });
+        go.send(()).unwrap();
+        let mut got = Vec::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !t.list.is_empty() {
+            assert!(std::time::Instant::now() < deadline, "tasks did not end within 30 s");
+            got.extend(t.poll().into_iter().filter_map(|(_, d)| if let TaskDone::Captions { engine, .. } = d { Some(engine) } else { None }));
+            std::thread::yield_now();
+        }
+        assert_eq!(got, ["new"]);
     }
 
     #[test]

@@ -102,6 +102,53 @@ fn compound(p: &Project, clips: Vec<ClipId>) -> (Project, ClipId) {
     (p, id)
 }
 
+/// Bug: a background render paused for the player kept the only render slot, so an export that
+/// needed a compound waited as long as the pause lasted. A waiting export lets it run on.
+#[test]
+fn an_export_does_not_wait_for_a_paused_background_render() {
+    use std::sync::atomic::Ordering;
+    if !cl_media::test_tools() {
+        return;
+    }
+    static ASKED: AtomicBool = AtomicBool::new(false);
+    fn always(_: bool) -> bool {
+        ASKED.store(true, Ordering::Relaxed);
+        true
+    }
+    let mut p = Project::new("Paused");
+    (p.settings.width, p.settings.height) = (W, H);
+    let mut t = Track::new(TrackKind::Text);
+    let c = Clip::new(ClipContent::Text(TextStyle { text: "paused render".into(), ..Default::default() }), Time::ZERO, s(1.5));
+    let id = c.id;
+    t.clips.push(c);
+    p.timeline.tracks.push(t);
+    let mut d = Document::new(p);
+    d.apply(EditOp::CreateCompound { clips: vec![id], name: "C".into() }, OpSource::Ui).unwrap();
+    let p = d.project().clone();
+    let m = p.media(p.sequences[0].media).unwrap().clone();
+    let _ = std::fs::remove_file(&m.path);
+    let stop = AtomicBool::new(false);
+    let since = std::time::Instant::now();
+    let (background, export) = std::thread::scope(|sc| {
+        let a = sc.spawn(|| cl_export::render_compound(&p, m.id, &font, &stop, |_| {}, Some(always)));
+        while !ASKED.load(Ordering::Relaxed) && !a.is_finished() {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let b = sc.spawn(|| render_missing_compounds(&p, &font, &stop, None));
+        // a hang ends with an error instead of blocking the test run
+        while !(a.is_finished() && b.is_finished()) {
+            if since.elapsed().as_secs() > 120 {
+                stop.store(true, Ordering::Relaxed);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        (a.join().unwrap(), b.join().unwrap())
+    });
+    assert!(background.is_ok() && export.is_ok(), "after {:?}: {background:?}, {export:?}", since.elapsed());
+    assert!(m.path.is_file());
+    let _ = std::fs::remove_file(&m.path);
+}
+
 fn export(p: &Project, s: &ExportSettings, out: &Path) {
     let job = build(p, s, &font, out).unwrap();
     run(&job, Arc::new(AtomicBool::new(false)), |_| {}).unwrap();

@@ -29,6 +29,7 @@
 - FCPXML timelines that start at 01:00:00:00 no longer import behind an hour of black.
 - The zoom slider no longer disappears at some window widths.
 - An export never overwrites a file used in the project, no longer waits forever while proxies are paused, and its sound no longer ends a few milliseconds early.
+- Exports ask before they replace existing subtitle or chapter files that Elapse did not write itself.
 - Canceled captions really stop and can be started again at once.
 - An interrupted model download can be completed.
 - If a project cannot be deleted, Elapse tells you why.
@@ -59,6 +60,7 @@
 - FCPXML-Timelines mit Start bei 01:00:00:00 kommen nicht mehr mit einer Stunde Schwarz davor.
 - Der Zoom-Regler verschwindet nicht mehr bei manchen Fensterbreiten.
 - Ein Export überschreibt nie eine Datei, die im Projekt verwendet wird, wartet bei pausierten Proxys nicht mehr endlos, und sein Ton endet nicht mehr ein paar Millisekunden zu früh.
+- Exporte fragen nach, bevor sie vorhandene Untertitel- oder Kapiteldateien ersetzen, die Elapse nicht selbst geschrieben hat.
 - Abgebrochene Untertitel hören wirklich auf und lassen sich sofort neu starten.
 - Ein unterbrochener Modell-Download lässt sich abschließen.
 - Lässt sich ein Projekt nicht löschen, sagt Elapse dir den Grund.

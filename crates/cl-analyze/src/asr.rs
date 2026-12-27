@@ -90,6 +90,10 @@ pub fn transcribe(
             Err(e) => eprintln!("Parakeet failed, using Whisper: {e}"),
         }
     }
+    // cancelled: no fallback, Whisper runs to its end
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Canceled".into());
+    }
     let model = models
         .whisper()
         .ok_or("No speech recognition model installed (Settings → Models)")?;
@@ -606,6 +610,15 @@ pub fn parse_srt(text: &str) -> Vec<Segment> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Bug (review): a run cancelled in Parakeet went on with Whisper, which cannot be stopped.
+    #[test]
+    fn a_cancelled_run_does_not_start_whisper() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("ggml-base.bin"), b"no model").unwrap();
+        let r = transcribe(&Models::new(dir.path()), &dir.path().join("mix.wav"), 0.0, 1.0, &Options::default(), &|_| {}, &AtomicBool::new(true));
+        assert_eq!(r.err().as_deref(), Some("Canceled"));
+    }
 
     /// Compare with a reference: ELAPSE_MODELS (model folder), ELAPSE_WAV_DIR; writes words as JSON lines
     #[test]

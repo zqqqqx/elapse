@@ -787,16 +787,14 @@ impl App {
                             self.toast_err(paths::OPEN_ELSEWHERE);
                             return;
                         }
-                        let trash = paths::data_dir().join(cl_core::legacy::TRASH_DIR);
-                        let _ = std::fs::create_dir_all(&trash);
-                        let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-                        let fname = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-                        let target = trash.join(format!("{stamp}-{fname}"));
-                        if std::fs::rename(&path, &target).or_else(|_| std::fs::copy(&path, &target).and_then(|_| std::fs::remove_file(&path))).is_ok() {
-                            let _ = std::fs::remove_file(thumb_path(&path));
-                            self.settings.recent.retain(|r| r != &path);
-                            self.settings.save();
-                            self.toast("Project moved to trash");
+                        match trash_project(&path, &paths::data_dir().join(cl_core::legacy::TRASH_DIR)) {
+                            Ok(()) => {
+                                let _ = std::fs::remove_file(thumb_path(&path));
+                                self.settings.recent.retain(|r| r != &path);
+                                self.settings.save();
+                                self.toast("Project moved to trash");
+                            }
+                            Err(e) => self.toast_err(format!("Could not move the project to the trash: {e}")),
                         }
                     }
                     if ui.add(theme::secondary("Cancel")).clicked() {
@@ -810,6 +808,26 @@ impl App {
             }
         }
     }
+}
+
+/// Move a project file into the folder `trash`. On an error the project is where it was and no
+/// copy stays in the trash.
+fn trash_project(path: &Path, trash: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(trash)?;
+    let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let fname = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+    // two projects of the same name within a second: the second must not replace the first
+    let target = (stamp..).map(|n| trash.join(format!("{n}-{fname}"))).find(|t| !t.exists()).expect("a free name");
+    if std::fs::rename(path, &target).is_ok() {
+        return Ok(());
+    }
+    // another drive: copy, then remove
+    let r = std::fs::copy(path, &target).and_then(|_| std::fs::remove_file(path));
+    // the copy goes only while the project itself is certainly still there
+    if r.is_err() && path.is_file() {
+        let _ = std::fs::remove_file(&target);
+    }
+    r
 }
 
 /// Rename a project on disk: the name inside the file and, in the projects folder, the file
@@ -887,6 +905,70 @@ mod scan_tests {
         let e = scan_projects(dir.path(), &[], &cache);
         assert_eq!(e.len(), 1);
         assert_eq!(e[0].name, "Second version");
+    }
+
+    /// Bug (review): a project that could not be deleted stayed without a word, with a stray copy in
+    /// the trash.
+    #[test]
+    fn failed_delete_keeps_the_project_and_leaves_no_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let (f, trash) = (dir.path().join("Film.elapse"), dir.path().join("Trash"));
+        let in_trash = || std::fs::read_dir(&trash).map_or(0, |d| d.count());
+        std::fs::write(&f, "one").unwrap();
+        // another program has the file open: it can be read, but neither moved nor removed
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let open = std::fs::OpenOptions::new().read(true).share_mode(1).open(&f).unwrap();
+            assert!(trash_project(&f, &trash).is_err());
+            assert_eq!((std::fs::read_to_string(&f).unwrap().as_str(), in_trash()), ("one", 0));
+            drop(open);
+        }
+        // the trash cannot be created: an error, too
+        let blocked = dir.path().join("file");
+        std::fs::write(&blocked, "x").unwrap();
+        assert!(trash_project(&f, &blocked).is_err() && f.is_file());
+        // two of the same name right after each other: both are in the trash
+        trash_project(&f, &trash).unwrap();
+        std::fs::write(&f, "two").unwrap();
+        trash_project(&f, &trash).unwrap();
+        assert_eq!((f.exists(), in_trash()), (false, 2));
+    }
+
+    /// The start page says why a project was not deleted
+    #[test]
+    #[cfg(windows)]
+    fn failed_delete_shows_the_reason() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let ctx = egui::Context::default();
+        let mut app = crate::saving::tests::test_app_with(ctx.clone());
+        let f = app.dir().join("Film.elapse");
+        std::fs::write(&f, Project::new("Film").to_json()).unwrap();
+        let _open = std::fs::OpenOptions::new().read(true).share_mode(1).open(&f).unwrap();
+        app.home.confirm_delete = Some(f.clone());
+        let screen = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 800.0)));
+        let mut run = |events: Vec<egui::Event>| {
+            let mut at = None;
+            let out = ctx.run(egui::RawInput { screen_rect: screen, events, ..Default::default() }, |ctx| app.home_dialogs(ctx));
+            for c in &out.shapes {
+                if let egui::Shape::Text(t) = &c.shape {
+                    if t.galley.text() == crate::tr("Delete") {
+                        at = Some(t.galley.rect.translate(t.pos.to_vec2()).center());
+                    }
+                }
+            }
+            at
+        };
+        run(Vec::new());
+        run(Vec::new());
+        let pos = run(Vec::new()).expect("button „Delete“");
+        let click = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        run(vec![egui::Event::PointerMoved(pos)]);
+        run(vec![click(true)]);
+        run(vec![click(false)]);
+        let want = crate::tr("Could not move the project to the trash: {}").replace("{}", "");
+        assert!(app.toasts.iter().any(|t| t.2 && t.0.starts_with(&want) && t.0.len() > want.len()), "{:?}", app.toasts.iter().map(|t| &t.0).collect::<Vec<_>>());
+        assert!(f.is_file());
     }
 
     /// Bug: renaming on the start page ignored another window's lock (that window wrote the

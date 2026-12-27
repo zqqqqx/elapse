@@ -54,6 +54,8 @@ pub struct AppSettings {
     pub export_chapters: bool,
     /// Hint about chapters under 10 s (can be dismissed)
     pub chapter_hint: bool,
+    /// Choices of the last export started in the dialog
+    pub export_last: crate::export_ui::ExportChoices,
     /// The „Grafiktreiber veraltet" hint was already shown (it appears only once)
     pub driver_hint_shown: bool,
     pub mcp_enabled: bool,
@@ -165,6 +167,7 @@ impl Default for AppSettings {
             autosave: true,
             export_chapters: false,
             chapter_hint: true,
+            export_last: Default::default(),
             driver_hint_shown: false,
             mcp_enabled: false,
             mcp_port: 7316,

@@ -328,9 +328,15 @@ pub fn set_picture_missing(missing: bool) {
     PICTURE_MISSING.store(missing, Ordering::Relaxed);
 }
 
-pub(crate) fn pause_now(paused: bool) -> bool {
+/// Should background work pause for the player (argument: paused now)?
+pub(crate) fn pause_for_player(paused: bool) -> bool {
     let behind = BEHIND.load(Ordering::Relaxed) || PICTURE_MISSING.load(Ordering::Relaxed);
-    USER_PAUSED.load(Ordering::Relaxed) || want_pause(paused, PLAYING.load(Ordering::Relaxed), behind, idle())
+    want_pause(paused, PLAYING.load(Ordering::Relaxed), behind, idle())
+}
+
+/// The same for the proxy build, which the user can pause as well
+fn pause_now(paused: bool) -> bool {
+    USER_PAUSED.load(Ordering::Relaxed) || pause_for_player(paused)
 }
 
 // ------------------------------------------------------------------ Build
@@ -1233,6 +1239,8 @@ impl App {
         if let Some(t) = self.tasks.running("proxy") {
             t.cancel();
         }
+        // the button to resume goes with the row
+        ProxyState::set_paused(false);
     }
 
     /// Settings → Performance: proxies
@@ -2104,6 +2112,39 @@ mod tests {
         let r = build_with(&m, &out, &spec, Encoder::Software, None, &|_| cancel.store(true, Ordering::Relaxed), &cancel);
         assert_eq!(r.unwrap_err(), "Canceled");
         assert!(!out.exists() && !parts::tmp_of(&out).exists());
+    }
+
+    /// Bug: proxies paused, then cancelled: the pause stayed without a button to end it, and
+    /// compound renders obeyed it too – they never finished, and an export waited for them forever.
+    #[test]
+    fn paused_proxies_do_not_hold_compound_renders() {
+        if !cl_media::test_tools() {
+            return;
+        }
+        let ctx = egui::Context::default();
+        let mut app = crate::saving::tests::test_app_with(ctx.clone());
+        // the pause is process-wide: keep other proxy builds out
+        let _b = builds();
+        struct Unpause;
+        impl Drop for Unpause {
+            fn drop(&mut self) {
+                ProxyState::set_paused(false);
+            }
+        }
+        let _u = Unpause;
+        ProxyState::set_paused(true);
+        app.set_doc(crate::compound::tests::project());
+        app.screen = crate::app::Screen::Editor;
+        let clip = app.project.timeline.tracks[0].clips[0].id;
+        app.select_only(Some(clip));
+        app.create_compound();
+        let path = app.project.media[0].path.clone();
+        let _ = std::fs::remove_file(&path);
+        app.tick_compounds(&ctx);
+        crate::compound::tests::wait_render(&mut app, &path);
+        assert!(ProxyState::paused(), "rendered during the pause");
+        app.stop_proxies();
+        assert!(!ProxyState::paused(), "cancelling the proxies ends their pause");
     }
 
     fn median(v: &mut [f64]) -> f64 {

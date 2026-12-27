@@ -167,6 +167,70 @@ pub fn gcd(a: u32, b: u32) -> u32 {
     }
 }
 
+/// Choices of „File size“ (MB), „Resolution“ (shorter edge, 0 = project) and „Frame rate“
+const SIZES: [u32; 4] = [10, 25, 50, 100];
+const EDGES: [u32; 6] = [0, 480, 720, 1080, 1440, 2160];
+const RATES: [&str; 8] = ["23.976", "24", "25", "29.97", "30", "50", "59.94", "60"];
+
+/// What was chosen in the export dialog, kept in the settings for the next one. Choices, not
+/// results: `None` follows the project or the default. A value this version cannot read (newer
+/// version, edited by hand) counts as the default, the others stay.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ExportChoices {
+    #[serde(deserialize_with = "known")]
+    format: Option<Format>,
+    #[serde(deserialize_with = "known")]
+    codec: Option<Codec>,
+    #[serde(deserialize_with = "known")]
+    quality: Option<Quality>,
+    /// Only if another than the one „Hardware encoding“ preselects
+    #[serde(deserialize_with = "known")]
+    encoder: Option<Encoder>,
+    #[serde(deserialize_with = "known")]
+    target_mb: Option<u32>,
+    /// Shorter edge, and the project size it was chosen in
+    #[serde(deserialize_with = "known")]
+    edge: Option<(u32, (u32, u32))>,
+    /// Frame rate, and the project's when it was chosen
+    #[serde(deserialize_with = "known")]
+    fps: Option<(cl_core::Rational, cl_core::Rational)>,
+    #[serde(deserialize_with = "known")]
+    transparent: bool,
+    #[serde(deserialize_with = "known")]
+    no_audio: bool,
+    #[serde(deserialize_with = "known")]
+    loudness: Option<f32>,
+    #[serde(deserialize_with = "known")]
+    subtitles: bool,
+    /// Only if picked in the dialog
+    #[serde(deserialize_with = "known")]
+    folder: Option<PathBuf>,
+}
+
+fn known<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned + Default>(d: D) -> Result<T, D::Error> {
+    let v = <serde_json::Value as serde::Deserialize>::deserialize(d)?;
+    Ok(serde_json::from_value(v).unwrap_or_default())
+}
+
+impl ExportChoices {
+    /// The remembered shorter edge in a project of `size`: never upscales, unless chosen at this very size
+    fn edge_for(&self, size: (u32, u32)) -> u32 {
+        self.edge.filter(|(e, at)| EDGES.contains(e) && (*at == size || *e <= size.0.min(size.1))).map_or(0, |x| x.0)
+    }
+
+    /// The remembered frame rate in a project of `rate`: only if every n-th frame gives it exactly,
+    /// or if it was chosen at this very rate
+    fn fps_for(&self, rate: cl_core::Rational) -> cl_core::Rational {
+        let nth = |r: cl_core::Rational| {
+            let (a, b) = (rate.num as u64 * r.den as u64, rate.den as u64 * r.num as u64);
+            b > 0 && a % b == 0
+        };
+        let listed = |r| RATES.iter().any(|x| cl_core::Rational::parse(x) == Some(r));
+        self.fps.filter(|(r, at)| listed(*r) && (*at == rate || nth(*r))).map_or(rate, |x| x.0)
+    }
+}
+
 /// Maximum number of waiting exports. A snapshot is a full `Project` copy without media, measured
 /// ≈1.1 KB per clip (see `cl_core::Document`): 3000 clips ≈3.3 MB, 20 snapshots ≈66 MB.
 pub const QUEUE_MAX: usize = 20;
@@ -193,14 +257,69 @@ struct Queued {
     clean: bool,
     /// group of exports in several aspect ratios (0: alone)
     batch: u64,
+    /// Files of the user that may be replaced: the question named them
+    asked: Vec<PathBuf>,
 }
 
 /// One part of an export: range, target file and side files (subtitles, chapters) with text
 /// from queueing; these are written only after the part succeeded.
+#[derive(Clone)]
 struct Part {
     range: Option<(Time, Time)>,
     out: PathBuf,
     sidecars: Vec<(PathBuf, String)>,
+}
+
+impl Part {
+    /// Every file it writes, side files with their text
+    fn files(&self) -> impl Iterator<Item = (&Path, Option<&str>)> {
+        std::iter::once((self.out.as_path(), None)).chain(self.sidecars.iter().map(|(f, t)| (f.as_path(), Some(t.as_str()))))
+    }
+}
+
+/// Files `parts` would write over that are not provably from Elapse: of the project `of` only what
+/// an export to the same target wrote counts, without `of` what any export wrote. Side files that
+/// have the same text already are no loss.
+fn would_replace<'a>(parts: impl IntoIterator<Item = &'a Part>, of: Option<(&str, Option<&Path>)>) -> Vec<PathBuf> {
+    let (mut v, mut log) = (Vec::new(), None);
+    for x in parts {
+        for (f, text) in x.files() {
+            if !f.exists() || text.is_some_and(|t| std::fs::read(f).is_ok_and(|b| b == t.as_bytes())) {
+                continue;
+            }
+            let log = log.get_or_insert_with(|| crate::exports::all(of));
+            if !log.iter().any(|e| (of.is_none() || e.path == x.out) && e.wrote(f)) {
+                v.push(f.to_path_buf());
+            }
+        }
+    }
+    v
+}
+
+/// A finished part: its index, its files as written, side files that could not be written
+#[derive(Clone)]
+struct Written {
+    part: usize,
+    made: Vec<crate::exports::Stamp>,
+    failed: Vec<String>,
+}
+
+/// Right after a part succeeded: write its side files and note what the files are now, before
+/// anybody can change them. `asked`: see [`Queued::asked`]
+fn write_part(part: usize, x: &Part, asked: &[PathBuf]) -> Written {
+    let mut w = Written { part, made: crate::exports::stamp(&x.out).into_iter().collect(), failed: Vec::new() };
+    let theirs = would_replace([x], None);
+    for (f, txt) in &x.sidecars {
+        let r = match theirs.contains(f) && !asked.contains(f) {
+            true => Err(crate::tr("File already exists")),
+            false => std::fs::write(f, txt).map_err(|e| e.to_string()),
+        };
+        match r {
+            Ok(()) => w.made.extend(crate::exports::stamp(f)),
+            Err(e) => w.failed.push(format!("{} ({e})", f.display())),
+        }
+    }
+    w
 }
 
 impl Queued {
@@ -216,7 +335,7 @@ struct Running {
     finishing: Arc<AtomicBool>,
     /// running part (from 0) and finished parts
     part: Arc<std::sync::atomic::AtomicUsize>,
-    finished: Arc<Mutex<Vec<usize>>>,
+    finished: Arc<Mutex<Vec<Written>>>,
     /// known only after the job is built in the background (until then „Preparing …“):
     /// whether loudness is measured beforehand (first part of the progress), FFmpeg's preview file
     job: Arc<Mutex<Option<(bool, Option<PathBuf>)>>>,
@@ -231,8 +350,10 @@ struct Running {
 }
 
 impl Running {
-    /// Build and run the job in the background; reads only the snapshot, never the open project.
-    fn start(ctx: &egui::Context, src: Queued) -> Self {
+    /// Build and run the job in the background; reads only the snapshot. Of the open project `now` only
+    /// the media count: older parts imported since queueing are not removed.
+    fn start(ctx: &egui::Context, src: Queued, now: &Project) -> Self {
+        let now = src.clean.then(|| now.clone());
         let progress = Arc::new(Mutex::new(0.0));
         let finishing = Arc::new(AtomicBool::new(false));
         let fz = finishing.clone();
@@ -246,6 +367,7 @@ impl Running {
         let cw = compounds.clone();
         let (p, s2, fonts) = (src.project.clone(), src.settings.clone(), src.fonts.clone());
         let parts: Vec<(Option<(Time, Time)>, PathBuf)> = src.parts.iter().map(|x| (x.range, x.out.clone())).collect();
+        let (whole, asked) = (src.parts.clone(), src.asked.clone());
         let folder = src.group().then(|| src.out.clone());
         let clean = src.clean.then(|| (src.project.name.clone(), src.project_path.clone(), src.settings.format.extension()));
         // still on the UI thread: an aborted predecessor whose thread is still running sees
@@ -283,9 +405,9 @@ impl Running {
                     break;
                 }
                 if let (0, Some(d), Some((name, path, ext))) = (i, &folder, &clean) {
-                    let recorded: Vec<PathBuf> = crate::exports::for_project(name, path.as_deref()).into_iter().map(|e| e.path).collect();
+                    let recorded = crate::exports::for_project(name, path.as_deref());
                     let keep: Vec<PathBuf> = parts.iter().map(|x| x.1.clone()).collect();
-                    for f in stale_parts(d, ext, &keep, &recorded) {
+                    for f in stale_parts(d, ext, &keep, &recorded).iter().filter(|f| ![Some(&*p), now.as_ref()].into_iter().flatten().any(|p| hits_media(p, [f.as_path()]))) {
                         let _ = std::fs::remove_file(f);
                     }
                 }
@@ -309,7 +431,10 @@ impl Running {
                     r
                 });
                 match r {
-                    Ok(()) => fin.lock().unwrap().push(i),
+                    Ok(()) => {
+                        let w = write_part(i, &whole[i], &asked);
+                        fin.lock().unwrap().push(w);
+                    }
                     Err(e) => {
                         let stop = matches!(e, cl_export::ExportError::Cancelled);
                         first_err.get_or_insert(e.to_string());
@@ -479,6 +604,14 @@ pub struct ExportDialog {
     open: bool,
     name: String,
     folder: PathBuf,
+    /// `folder` was picked here or remembered (otherwise the project's)
+    folder_picked: bool,
+    /// The remembered folder has not answered yet (network drive offline or asleep)
+    folder_check: Option<std::sync::mpsc::Receiver<bool>>,
+    /// Choices of the last started export; set by the app before opening
+    pub last: ExportChoices,
+    /// An export was started: `last` is new and has to be saved
+    pub last_changed: bool,
     /// Project file the dialog was opened for (for the exports list)
     project_path: Option<PathBuf>,
     settings: Option<ExportSettings>,
@@ -521,6 +654,8 @@ pub struct ExportDialog {
     queue: std::collections::VecDeque<Queued>,
     last_output: Option<PathBuf>,
     error: Option<String>,
+    /// Messages of waiting exports that could not start (see `start_next`), for `poll`
+    refused: Vec<String>,
     /// Effects/filters the catalog does not know (dropped in the export)
     missing: Vec<String>,
     /// Media whose cutout mask is missing or not finished yet (exported without the cutout)
@@ -533,6 +668,11 @@ pub struct ExportDialog {
     exported: Option<(u64, PathBuf, ExportSettings)>,
     /// Target file exists: ask before starting
     confirm_overwrite: bool,
+    /// A target is one of the project's media: the question offers only another name
+    confirm_own: bool,
+    /// Files of the user the export would replace (see `would_replace`), and what the question lists
+    confirm_files: Vec<PathBuf>,
+    confirm_shown: Vec<PathBuf>,
     /// Question opened only in this frame: do not evaluate Enter/Esc yet
     /// (the Enter that triggered „Export“ is still pressed in the same frame)
     confirm_fresh: bool,
@@ -649,44 +789,17 @@ impl ExportDialog {
         self.last_output = None;
         self.name = p.name.clone();
         self.project_path = project_path.map(Path::to_path_buf);
-        if self.folder.as_os_str().is_empty() {
-            self.folder = project_path
-                .and_then(|pp| pp.parent().map(Path::to_path_buf))
-                .or_else(|| {
-                    std::env::var_os("USERPROFILE")
-                        .or_else(|| std::env::var_os("HOME"))
-                        .map(|h| PathBuf::from(h).join("Videos"))
-                })
-                .unwrap_or_else(|| PathBuf::from("."));
+        if self.split_count == 0 {
+            (self.split_count, self.split_secs, self.custom_mb) = (2, 60, 200);
         }
-        let mut s = ExportSettings::from_project(p);
-        s.range = self.range_avail;
-        if let Some(old) = &self.settings {
-            s.format = old.format;
-            s.codec = old.codec;
-            s.quality = old.quality;
-            s.include_audio = old.include_audio;
-            s.target_mb = old.target_mb;
-        }
-        // a choice made in the dialog applies only to this export
-        self.encoder_picked = false;
-        self.short_edge = 0;
-        // several ticked aspect ratios stay ticked like format and codec; a single one starts anew
+        // several ticked aspect ratios stay ticked for the session; a single one starts anew
         let several = (!self.also.is_empty()).then_some(self.aspect);
-        (self.aspect, self.framed) = (0, None);
-        self.platform = None;
-        if let Some(pl) = p.settings.platform.as_deref().and_then(platform) {
-            Self::apply_platform(&mut s, &mut self.short_edge, &mut self.custom_kbps, pl);
-            self.platform = Some(pl.id);
-            self.aspect = platform_aspect(pl, &p.settings);
-        }
+        let mut s = self.set_up(p, &self.last.clone());
+        s.range = self.range_avail;
         self.aspect = several.unwrap_or(self.aspect);
         self.settings = Some(s);
         if self.custom_kbps == 0 {
             self.custom_kbps = 12000;
-        }
-        if self.split_count == 0 {
-            (self.split_count, self.split_secs, self.custom_mb) = (2, 60, 200);
         }
         // hardware encoders in the background (probed once per session, shared with the proxies);
         // `None` until then: a start waits for the list (see `show`)
@@ -696,6 +809,165 @@ impl ExportDialog {
                 *slot.lock().unwrap() = Some(cl_export::available_encoders().to_vec());
             });
         }
+    }
+
+    /// Set the dialog to the choices `c`, as far as they fit this project and this computer; the
+    /// platform of the project wins
+    fn set_up(&mut self, p: &Project, c: &ExportChoices) -> ExportSettings {
+        self.folder_check = None;
+        let folder = c.folder.clone().filter(|d| self.dir_answers(d));
+        if folder.is_some() || self.folder_picked {
+            self.folder = folder.clone().unwrap_or_default();
+        }
+        self.folder_picked = folder.is_some();
+        if self.folder.as_os_str().is_empty() {
+            self.folder = self
+                .project_path
+                .as_deref()
+                .and_then(|pp| pp.parent().map(Path::to_path_buf))
+                .or_else(|| {
+                    std::env::var_os("USERPROFILE")
+                        .or_else(|| std::env::var_os("HOME"))
+                        .map(|h| PathBuf::from(h).join("Videos"))
+                })
+                .unwrap_or_else(|| PathBuf::from("."));
+        }
+        let mut s = ExportSettings::from_project(p);
+        s.format = c.format.unwrap_or(s.format);
+        s.codec = c.codec.unwrap_or(s.codec);
+        let fit = Codec::for_format(s.format);
+        if !fit.is_empty() && !fit.contains(&s.codec) {
+            s.codec = fit[0];
+        }
+        s.quality = c.quality.unwrap_or(s.quality);
+        if let Quality::Bitrate(k) = &mut s.quality {
+            *k = (*k).clamp(500, 200_000);
+            self.custom_kbps = *k;
+        }
+        s.target_mb = c.target_mb.map(|m| m.clamp(1, 100_000));
+        let custom = s.target_mb.filter(|m| !SIZES.contains(m));
+        self.size_custom = custom.is_some();
+        self.custom_mb = custom.unwrap_or(self.custom_mb);
+        s.fps = c.fps_for(s.fps);
+        self.short_edge = c.edge_for((s.width, s.height));
+        (s.transparent, s.include_audio) = (c.transparent, !c.no_audio);
+        s.loudness = c.loudness.filter(|l| [-14.0, -16.0].contains(l));
+        self.also_srt = c.subtitles;
+        // a remembered encoder: see `preselect`
+        self.encoder_picked = false;
+        (self.aspect, self.framed) = (0, None);
+        self.platform = None;
+        if let Some(pl) = p.settings.platform.as_deref().and_then(platform) {
+            Self::apply_platform(&mut s, &mut self.short_edge, &mut self.custom_kbps, pl);
+            s.target_mb = None;
+            self.platform = Some(pl.id);
+            self.aspect = platform_aspect(pl, &p.settings);
+        }
+        s
+    }
+
+    /// Is the folder there? Asked in the background: an offline network path can take half a minute.
+    /// Without a quick answer no; `show` takes the folder over if it turns up.
+    fn dir_answers(&mut self, d: &Path) -> bool {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let d = d.to_path_buf();
+        std::thread::spawn(move || {
+            #[cfg(test)]
+            if d.ends_with(SLOW_DIR) {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+            }
+            let _ = tx.send(d.is_dir());
+        });
+        rx.recv_timeout(std::time::Duration::from_millis(200)).unwrap_or_else(|_| {
+            self.folder_check = Some(rx);
+            false
+        })
+    }
+
+    /// Encoder until one is picked in the dialog: the remembered one if it works here, otherwise by
+    /// „Hardware encoding“
+    fn preselect(&self, found: &[Encoder]) -> Encoder {
+        let last = self.last.encoder.filter(|e| *e == Encoder::Software || found.contains(e));
+        last.unwrap_or_else(|| cl_export::export_default(found, &crate::proxy::encoder_pref()))
+    }
+
+    /// What is chosen in the dialog now
+    fn choices(&self, p: &Project, s: &ExportSettings) -> ExportChoices {
+        let found = self.encoders.lock().unwrap().clone().unwrap_or_default();
+        let (size, rate) = ((p.settings.width, p.settings.height), p.settings.fps);
+        ExportChoices {
+            format: Some(s.format),
+            codec: Some(s.codec),
+            quality: Some(s.quality),
+            encoder: Some(s.encoder).filter(|e| *e != cl_export::export_default(&found, &crate::proxy::encoder_pref())),
+            target_mb: s.target_mb,
+            edge: (self.short_edge > 0).then_some((self.short_edge, size)),
+            fps: ((s.fps.as_f64() - rate.as_f64()).abs() > 1e-3).then_some((s.fps, rate)),
+            transparent: s.transparent && s.alpha_possible(),
+            no_audio: !s.include_audio,
+            loudness: s.loudness,
+            subtitles: self.also_srt,
+            folder: self.folder_picked.then(|| self.folder.clone()),
+        }
+    }
+
+    /// Does the dialog show something else than without remembered choices?
+    fn differs(&self, p: &Project, s: &ExportSettings) -> bool {
+        let mut d = Self::default();
+        let fresh = d.set_up(p, &Default::default());
+        self.choices(p, s) != d.choices(p, &fresh)
+    }
+
+    /// Choices to keep for the next export. The earlier choice stays where the dialog still shows
+    /// what it opened with (maybe a fallback, because the choice does not fit here) or what comes
+    /// from the platform (belongs to this project).
+    fn remember(&self, p: &Project, s: &ExportSettings) -> ExportChoices {
+        fn own<T: PartialEq + Clone>(now: &mut T, given: &T, last: &T) {
+            if now == given {
+                *now = last.clone();
+            }
+        }
+        let (mut c, last) = (self.choices(p, s), &self.last);
+        if !self.encoder_picked {
+            c.encoder = last.encoder;
+        }
+        if !self.folder_picked {
+            c.folder = last.folder.clone();
+        }
+        let mut d = Self::default();
+        let opened = d.set_up(p, &ExportChoices { folder: None, ..last.clone() });
+        let opened = d.choices(p, &opened);
+        let mut quality = c.quality;
+        let preset = self.platform.and_then(platform).map(|pl| {
+            let (mut d, mut ps) = (Self::default(), ExportSettings::from_project(p));
+            Self::apply_platform(&mut ps, &mut d.short_edge, &mut d.custom_kbps, pl);
+            let mut c = d.choices(p, &ps);
+            // what it does not set is no value of its own
+            c.target_mb = opened.target_mb;
+            if pl.fps.is_none() {
+                c.fps = opened.fps;
+            }
+            // its bitrate depends on the frame rate the dialog had when it was picked
+            for fps in [30, 60] {
+                ps.fps = cl_core::Rational::new(fps, 1);
+                Self::apply_platform(&mut ps, &mut d.short_edge, &mut d.custom_kbps, pl);
+                own(&mut quality, &Some(ps.quality), &last.quality);
+            }
+            c
+        });
+        c.quality = quality;
+        for of in std::iter::once(opened).chain(preset) {
+            if (c.format, c.codec) == (of.format, of.codec) {
+                (c.format, c.codec) = (last.format, last.codec);
+            }
+            own(&mut c.quality, &of.quality, &last.quality);
+            own(&mut c.target_mb, &of.target_mb, &last.target_mb);
+            own(&mut c.edge, &of.edge, &last.edge);
+            own(&mut c.fps, &of.fps, &last.fps);
+            own(&mut c.transparent, &of.transparent, &last.transparent);
+            own(&mut c.loudness, &of.loudness, &last.loudness);
+        }
+        c
     }
 
     fn apply_platform(s: &mut ExportSettings, short_edge: &mut u32, custom_kbps: &mut u32, pl: &Platform) {
@@ -846,7 +1118,7 @@ impl ExportDialog {
             && self
                 .exported
                 .as_ref()
-                .is_some_and(|(r, f, used)| *r == self.rev && f.is_file() && *f == self.output_path(&self.name, s.format) && used == s)
+                .is_some_and(|(r, f, used)| *r == self.rev && used == s && *f == self.output_path(&self.name, s.format) && f.is_file())
     }
 
     fn output_path(&self, name: &str, f: Format) -> PathBuf {
@@ -883,6 +1155,19 @@ impl ExportDialog {
         (dir, parts)
     }
 
+    /// [`Self::targets_for`] with the side files of each part
+    fn parts_for(&self, p: &Project, s: &ExportSettings, name: &str) -> (PathBuf, Vec<Part>) {
+        let (out, parts) = self.targets_for(p, s, name);
+        let part = |(range, f): (_, PathBuf)| Part { sidecars: sidecars(p, &ExportSettings { range, ..s.clone() }, self.also_srt, &f), range, out: f };
+        (out, parts.into_iter().map(part).collect())
+    }
+
+    /// Side files a running or waiting export writes too, with another text
+    fn sides_waiting(&self, parts: &[Part]) -> Vec<PathBuf> {
+        let theirs = || self.running.iter().map(|r| &r.src).chain(&self.queue).flat_map(|q| &q.parts).flat_map(|x| &x.sidecars);
+        parts.iter().flat_map(|x| &x.sidecars).filter(|(f, t)| theirs().any(|(g, u)| t != u && same_target(f, g))).map(|x| x.0.clone()).collect()
+    }
+
     /// Longest part (seconds) and number of parts (1 without splitting); the target size applies per part
     fn longest_part(&self, p: &Project, s: &ExportSettings) -> (f64, usize) {
         let (_, parts) = self.targets(p, s);
@@ -908,7 +1193,7 @@ impl ExportDialog {
                     if ui.selectable_label(s.target_mb.is_none(), crate::tr("Automatic")).clicked() {
                         (s.target_mb, self.size_custom) = (None, false);
                     }
-                    for m in [10, 25, 50, 100] {
+                    for m in SIZES {
                         if ui.selectable_label(s.target_mb == Some(m) && !self.size_custom, crate::tr(format!("At most {m} MB"))).clicked() {
                             (s.target_mb, self.size_custom) = (Some(m), false);
                         }
@@ -963,7 +1248,7 @@ impl ExportDialog {
     /// Target already taken: one of the files already exists, or a running or waiting
     /// export writes there (`out` = file or folder of the parts)
     fn taken(&self, out: &Path, files: &[(Option<(Time, Time)>, PathBuf)]) -> bool {
-        files.iter().any(|f| f.1.exists()) || self.running.as_ref().is_some_and(|r| r.src.out == out) || self.queue.iter().any(|q| q.out == out)
+        files.iter().any(|f| f.1.exists()) || self.running.iter().map(|r| &r.src).chain(&self.queue).any(|q| same_target(&q.out, out))
     }
 
     /// Running export for the exports list: name (with parts "Name · Part 3 of 6") and progress
@@ -999,20 +1284,31 @@ impl ExportDialog {
         }
     }
 
-    /// Start the front waiting export if none is running
-    fn start_next(&mut self, ctx: &egui::Context) {
-        if self.running.is_none() {
-            if let Some(q) = self.queue.pop_front() {
-                self.last_output = Some(q.out.clone());
-                self.running = Some(Running::start(ctx, q));
+    /// Start the front waiting export if none is running. One whose target became media of the open
+    /// project `p` since it was queued is refused, also if a file of the user turned up there.
+    fn start_next(&mut self, ctx: &egui::Context, p: &Project) {
+        while self.running.is_none() {
+            let Some(q) = self.queue.pop_front() else { return };
+            let why = match hits_media(p, q.parts.iter().map(|x| x.out.as_path())) {
+                true => Some((q.out.clone(), OWN_MEDIA)),
+                false => would_replace(&q.parts, None).into_iter().find(|f| !q.asked.contains(f)).map(|f| (f, "File already exists")),
+            };
+            if let Some((f, why)) = why {
+                let e = format!("{}: {}", f.file_name().unwrap_or_default().to_string_lossy(), crate::tr(why));
+                self.refused.push(format!("{} {e}", icon::WARNING_CIRCLE));
+                self.error = Some(e);
+                continue;
             }
+            self.last_output = Some(q.out.clone());
+            self.running = Some(Running::start(ctx, q, p));
         }
     }
 
     /// Follow the running export (every frame, also on the start page and with the dialog
     /// closed) and then start the next waiting one. Returns a message for a toast
-    /// when an export has finished, on success with the project snapshot it comes from.
-    pub fn poll(&mut self, ctx: &egui::Context) -> Option<(String, Option<Arc<Project>>)> {
+    /// when an export has finished, on success with the project snapshot it comes from. `p`: the
+    /// open project.
+    pub fn poll(&mut self, ctx: &egui::Context, p: &Project) -> Option<(String, Option<Arc<Project>>)> {
         let mut toast = None;
         let finished = self.running.as_ref().map(|r| {
             let cancelled = r.cancel.load(Ordering::Relaxed);
@@ -1033,15 +1329,15 @@ impl ExportDialog {
                 let res = res.map_err(|e| (!cancelled).then_some(e));
                 log::info!(target: "export", "{} after {secs:.1} s: {} · {} of {} parts · {:?}", match res { Ok(()) => "done", Err(None) => "canceled", Err(Some(_)) => "Error" }, src.out.display(), done.len(), src.parts.len(), (s.width, s.height, s.fps, s.format, s.codec, s.quality, s.encoder, s.include_audio, s.target_mb));
                 // finished parts (even if others failed or it was cancelled afterwards):
-                // write side files, assigned to the project the export comes from (not
-                // the currently open one), under the project name, not the (changeable) file name
-                let mut failed = Vec::new();
-                let mut outs = Vec::new();
-                for x in done.iter().filter_map(|&i| src.parts.get(i)) {
-                    failed.extend(x.sidecars.iter().filter_map(|(f, txt)| std::fs::write(f, txt).err().map(|e| format!("{} ({e})", f.display()))));
-                    outs.push(x.out.as_path());
+                // assigned to the project the export comes from (not the currently open one),
+                // under the project name, not the (changeable) file name
+                let count = done.len();
+                let (mut failed, mut made) = (Vec::new(), Vec::new());
+                for w in done {
+                    failed.extend(w.failed);
+                    made.push((src.parts[w.part].out.clone(), w.made));
                 }
-                crate::exports::record_all(&src.project.name, src.project_path.as_deref(), &outs);
+                crate::exports::record_made(&src.project.name, src.project_path.as_deref(), made);
                 let group = src.group().then_some(src.parts.len());
                 match res {
                     Ok(()) => {
@@ -1063,7 +1359,7 @@ impl ExportDialog {
                     Err(Some(e)) => {
                         // group: how many parts finished, plus the first error
                         let e = match group {
-                            Some(n) => format!("{}: {e}", crate::tr(format!("{} of {n} parts finished", done.len()))),
+                            Some(n) => format!("{}: {e}", crate::tr(format!("{} of {n} parts finished", count))),
                             None => e,
                         };
                         // with the dialog closed the error would not be seen otherwise (the queue keeps running)
@@ -1080,7 +1376,14 @@ impl ExportDialog {
             None => {}
         }
         // failure or cancel do not stop the queue
-        self.start_next(ctx);
+        self.start_next(ctx, p);
+        // one message per frame
+        if toast.is_none() && !self.refused.is_empty() {
+            toast = Some((self.refused.remove(0), None));
+        }
+        if !self.refused.is_empty() {
+            ctx.request_repaint();
+        }
         toast
     }
 
@@ -1110,12 +1413,24 @@ impl ExportDialog {
         let Some(mut s) = self.settings.clone() else {
             return toast;
         };
+        if let Some(rx) = &self.folder_check {
+            match rx.try_recv() {
+                Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(200)),
+                there => {
+                    self.folder_check = None;
+                    // not under an open question, and never over a folder picked meanwhile
+                    if let (Ok(true), Some(d), false) = (there, &self.last.folder, self.folder_picked || self.confirm_overwrite) {
+                        (self.folder, self.folder_picked) = (d.clone(), true);
+                    }
+                }
+            }
+        }
         s.chapters = self.chapters;
         s.chapter_name = crate::tr("Chapter");
-        // preselection by „Hardware encoding“ until something is chosen in the dialog (detection in the background)
+        // preselection until something is chosen in the dialog (detection in the background)
         if !self.encoder_picked {
             let found = self.encoders.lock().unwrap().clone().unwrap_or_default();
-            s.encoder = cl_export::export_default(&found, &crate::proxy::encoder_pref());
+            s.encoder = self.preselect(&found);
         }
         toast = self.follow(ctx, p);
         // preview from the rebuilt snapshot (choice from the last frame)
@@ -1217,7 +1532,7 @@ impl ExportDialog {
                                 });
                                 if theme::icon_button(ui, icon::FOLDER_OPEN, "Choose folder", true, false).clicked() {
                                     if let Some(d) = crate::dialog().set_directory(&self.folder).pick_folder() {
-                                        self.folder = d;
+                                        (self.folder, self.folder_picked) = (d, true);
                                     }
                                 }
                             });
@@ -1290,7 +1605,7 @@ impl ExportDialog {
                                     let (pw, ph) = canvas.unwrap_or((p.settings.width, p.settings.height));
                                     let label = |e: u32| res_label(e, (pw, ph));
                                     egui::ComboBox::from_id_salt("exp-res").selected_text(crate::tr(label(self.short_edge))).width(200.0).show_ui(ui, |ui| {
-                                        for e in [0, 480, 720, 1080, 1440, 2160] {
+                                        for e in EDGES {
                                             ui.selectable_value(&mut self.short_edge, e, crate::tr(label(e)));
                                         }
                                     });
@@ -1337,7 +1652,7 @@ impl ExportDialog {
                                     }
                                     theme::row(ui, "Frame rate", |ui| {
                                         egui::ComboBox::from_id_salt("exp-fps").selected_text(crate::tr(format!("{} fps", theme::dec(s.fps.as_f64(), 3)))).width(200.0).show_ui(ui, |ui| {
-                                            for f in ["23.976", "24", "25", "29.97", "30", "50", "59.94", "60"] {
+                                            for f in RATES {
                                                 let r = cl_core::Rational::parse(f).unwrap();
                                                 ui.selectable_value(&mut s.fps, r, crate::tr(format!("{f} fps")));
                                             }
@@ -1454,6 +1769,15 @@ impl ExportDialog {
                 }
                 ui.separator();
                 ui.horizontal(|ui| {
+                    if self.differs(p, &s)
+                        && ui.add(theme::ghost(format!("{}  Defaults", icon::ARROW_COUNTER_CLOCKWISE))).on_hover_text(crate::tr("Back to the default export settings")).clicked()
+                    {
+                        // name and range stay; kept for the next time only once an export starts
+                        self.last = Default::default();
+                        (self.also, self.split_on) = (Vec::new(), false);
+                        s = ExportSettings { range: s.range, ..self.set_up(p, &Default::default()) };
+                        ui.ctx().request_repaint();
+                    }
                     if let Some(out) = &self.last_output {
                         if self.running.is_none() && out.exists() && self.exported.as_ref().is_none_or(|(r, f, used)| *r != self.rev || f != out || *used != s)
                             && ui.add(theme::secondary(format!("{}  Show in Explorer", icon::FOLDER_OPEN))).clicked() {
@@ -1504,10 +1828,25 @@ impl ExportDialog {
         }
         // one target (file or parts folder) per ticked shape
         let targets: Vec<_> = self.shapes(p, &s).iter().map(|(_, name)| self.targets_for(p, &s, name)).collect();
-        let mut clean = false;
+        let (mut clean, mut ask, mut asked) = (false, false, Vec::new());
         start &= self.focus_job.is_none();
+        let own = || hits_media(p, targets.iter().flat_map(|(_, f)| f.iter().map(|f| f.1.as_path())));
+        if start {
+            // never over the project's own media, not even with „Export again“
+            self.confirm_own = own();
+            // nor over other files of the user, side files included
+            let parts: Vec<Part> = self.shapes(p, &s).iter().flat_map(|(_, name)| self.parts_for(p, &s, name).1).collect();
+            self.confirm_files = would_replace(&parts, Some((&p.name, self.project_path.as_deref())));
+            // every target if one of them is taken, otherwise only the side files in the way
+            let all = self.confirm_own || targets.iter().any(|(o, f)| self.taken(o, f));
+            self.confirm_shown = targets.iter().filter(|_| all).map(|t| t.0.clone()).collect();
+            let mut sides: Vec<PathBuf> = self.confirm_files.iter().filter(|f| !parts.iter().any(|x| x.out == **f)).cloned().collect();
+            sides.extend(self.sides_waiting(&parts).into_iter().filter(|f| !self.confirm_files.contains(f)));
+            ask = !sides.is_empty() || !self.confirm_files.is_empty();
+            self.confirm_shown.extend(sides);
+        }
         // with parts or several shapes: one question for the whole group
-        if start && !overwrite && targets.iter().any(|(o, f)| self.taken(o, f)) {
+        if start && (self.confirm_own || ask || !overwrite && targets.iter().any(|(o, f)| self.taken(o, f))) {
             self.confirm_overwrite = true;
             self.confirm_fresh = true;
             start = false;
@@ -1517,10 +1856,10 @@ impl ExportDialog {
             let mut choice = None;
             let split = self.split(&s).is_some();
             let (exists, old) = *self.overwrite_facts.get_or_insert_with(|| {
-                let exists = targets.iter().any(|(_, parts)| parts.iter().any(|f| f.1.exists()));
+                let exists = !self.confirm_files.is_empty() || targets.iter().any(|(_, parts)| parts.iter().any(|f| f.1.exists()));
                 // parts of an earlier run that no longer exist this time (e.g. "Part 06" of 6, now 4)
-                let recorded: Vec<PathBuf> = match split {
-                    true => crate::exports::for_project(&p.name, self.project_path.as_deref()).into_iter().map(|e| e.path).collect(),
+                let recorded = match split {
+                    true => crate::exports::for_project(&p.name, self.project_path.as_deref()),
                     false => Vec::new(),
                 };
                 let old = targets
@@ -1528,14 +1867,17 @@ impl ExportDialog {
                     .filter(|_| split)
                     .map(|(out, parts)| {
                         let keep: Vec<PathBuf> = parts.iter().map(|f| f.1.clone()).collect();
-                        stale_parts(out, s.format.extension(), &keep, &recorded).iter().filter(|f| f.extension().is_some_and(|e| e == s.format.extension())).count()
+                        stale_parts(out, s.format.extension(), &keep, &recorded).iter().filter(|f| f.extension().is_some_and(|e| e == s.format.extension()) && !hits_media(p, [f.as_path()])).count()
                     })
                     .sum();
                 (exists, old)
             });
             let m = crate::dialog::modal(ctx, "export-overwrite").show(ctx, |ui| {
                 ui.set_width(380.0);
-                let t = match (exists, targets.iter().map(|t| t.1.len()).sum::<usize>() > 1) {
+                // only side files in the way: as many as listed
+                let videos: usize = targets.iter().filter(|t| self.confirm_shown.contains(&t.0)).map(|t| t.1.len()).sum();
+                let t = match (exists, videos.max(self.confirm_shown.len()) > 1) {
+                    _ if self.confirm_own => "File is part of the project",
                     (false, _) => "Name already in the queue",
                     (true, false) => "File already exists",
                     (true, true) => "Files already exist",
@@ -1543,17 +1885,23 @@ impl ExportDialog {
                 if crate::dialog::title(ui, t) {
                     choice = Some(2);
                 }
-                for (file, _) in &targets {
+                const LIST: usize = 8;
+                for file in self.confirm_shown.iter().take(LIST) {
                     ui.label(RichText::new(crate::paths::shown(file)).small().color(theme::TEXT_DIM()));
                 }
-                if old > 0 {
+                if self.confirm_shown.len() > LIST {
+                    ui.label(RichText::new(format!("+ {}", self.confirm_shown.len() - LIST)).small().color(theme::TEXT_DIM()));
+                }
+                if self.confirm_own {
+                    ui.label(crate::tr(OWN_MEDIA));
+                } else if old > 0 {
                     ui.label(RichText::new(crate::tr(format!("{old} older parts will be removed when overwriting"))).small().color(theme::TEXT_DIM()));
                 }
                 crate::dialog::footer(ui, |ui| {
                     if ui.add(theme::primary("Different name")).clicked() {
                         choice = Some(1);
                     }
-                    if ui.add(theme::danger("Overwrite")).clicked() {
+                    if !self.confirm_own && ui.add(theme::danger("Overwrite")).clicked() {
                         choice = Some(0);
                     }
                     if ui.add(theme::secondary("Cancel")).clicked() {
@@ -1570,11 +1918,17 @@ impl ExportDialog {
             } else if choice.is_none() && m.should_close() {
                 choice = Some(2);
             }
+            // became one of the project's media while the question was open (an agent edits too)
+            if choice == Some(0) && own() {
+                (self.confirm_own, choice) = (true, None);
+                self.confirm_shown = targets.iter().map(|t| t.0.clone()).collect();
+            }
             match choice {
                 Some(0) => {
                     // removed only by the export itself before its first part (also parts of a
                     // still running or waiting export that do not exist yet)
                     clean = self.split(&s).is_some();
+                    asked = std::mem::take(&mut self.confirm_files);
                     start = true;
                 }
                 Some(1) => {
@@ -1584,8 +1938,11 @@ impl ExportDialog {
                     for n in 2.. {
                         self.name = format!("{base} ({n})");
                         let free = self.shapes(p, &s).iter().all(|(_, name)| {
-                            let (o, f) = self.targets_for(p, &s, name);
+                            let ((o, f), (_, parts)) = (self.targets_for(p, &s, name), self.parts_for(p, &s, name));
                             !self.taken(&o, &f)
+                                && !hits_media(p, f.iter().map(|f| f.1.as_path()))
+                                && !parts.iter().flat_map(|x| &x.sidecars).any(|x| x.0.exists())
+                                && self.sides_waiting(&parts).is_empty()
                         });
                         if free {
                             break;
@@ -1608,9 +1965,12 @@ impl ExportDialog {
             // the start of a session), otherwise the export would silently use the software encoder
             if !self.encoder_picked && self.encoders.lock().unwrap().is_none() {
                 let found = cl_export::available_encoders().to_vec();
-                s.encoder = cl_export::export_default(&found, &crate::proxy::encoder_pref());
+                s.encoder = self.preselect(&found);
                 *self.encoders.lock().unwrap() = Some(found);
             }
+            self.last = self.remember(p, &s);
+            self.last_changed = true;
+            self.folder_check = None;
             let batch = match shapes.len() {
                 1 => 0,
                 _ => {
@@ -1629,11 +1989,7 @@ impl ExportDialog {
                     (s.width, s.height) = self.frame_size(p, aspect);
                 }
                 // anew after „Different name“
-                let (out, parts) = self.targets_for(p, &s, &name);
-                let parts = parts
-                    .into_iter()
-                    .map(|(range, f)| Part { sidecars: sidecars(p, &ExportSettings { range, ..s.clone() }, self.also_srt, &f), range, out: f })
-                    .collect();
+                let (out, parts) = self.parts_for(p, &s, &name);
                 self.queue.push_back(Queued {
                     project,
                     project_path: self.project_path.clone(),
@@ -1644,9 +2000,10 @@ impl ExportDialog {
                     rev: self.rev,
                     clean,
                     batch,
+                    asked: asked.clone(),
                 });
             }
-            self.start_next(ctx);
+            self.start_next(ctx, p);
         }
         toast
     }
@@ -1665,12 +2022,52 @@ pub(crate) fn file_safe(name: &str) -> String {
     crate::paths::fit_name(&s)
 }
 
+/// Shown when a file to write is one of the project's own media
+const OWN_MEDIA: &str = "This file is part of the project and is never overwritten. Choose another name.";
+
+/// Is one of `files` a media file of the project (also one used only inside compound clips)?
+/// Writing there would destroy the user's footage. Compared like the MCP export: resolved paths
+/// also match another case, short (8.3) names, relative paths and links.
+pub(crate) fn hits_media<'a>(p: &Project, files: impl IntoIterator<Item = &'a Path>) -> bool {
+    let mut media: Option<std::collections::HashSet<PathBuf>> = None;
+    files.into_iter().any(|f| {
+        p.media.iter().any(|m| m.path == f)
+            || f.canonicalize().is_ok_and(|f| media.get_or_insert_with(|| p.media.iter().filter_map(|m| m.path.canonicalize().ok()).collect()).contains(&f))
+    })
+}
+
+/// Do two targets name the same file or folder, even if it does not exist yet? Folders compared as
+/// in [`hits_media`], names without case where the file system ignores it.
+fn same_target(a: &Path, b: &Path) -> bool {
+    let name = |f: &Path| {
+        let n = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        if cfg!(any(windows, target_os = "macos")) { n.to_lowercase() } else { n }
+    };
+    let dir = |f: &Path| f.parent().and_then(|d| d.canonicalize().ok());
+    a == b || name(a) == name(b) && (a.parent() == b.parent() || dir(a).is_some_and(|d| dir(b) == Some(d)))
+}
+
+/// Folder name that answers late in tests, like a network drive waking up
+#[cfg(test)]
+const SLOW_DIR: &str = "slow-network-folder";
+
+impl crate::app::App {
+    /// `out` is one of the project's media: say so and return `true` (nothing may be written there)
+    pub(crate) fn refuse_own_media(&mut self, out: &Path) -> bool {
+        let own = hits_media(&self.project, [out]);
+        if own {
+            self.toast_err(OWN_MEDIA);
+        }
+        own
+    }
+}
+
 /// Files of an earlier part group in the parts folder `dir` that do not belong to the new parts `keep`.
 /// Only exactly this group's pattern: `Name – Teil NN`, `Name – Part NN` or
 /// `Name – NN[ Marker]` (Name = folder name) with the format's extension or as a side file
-/// (.srt, .vtt, .chapters.txt), and only parts Cutline wrote itself (`recorded`,
-/// from the exports list) together with their side files; nothing else.
-fn stale_parts(dir: &Path, ext: &str, keep: &[PathBuf], recorded: &[PathBuf]) -> Vec<PathBuf> {
+/// (.srt, .vtt, .chapters.txt), and only files still exactly as an export wrote them (`recorded`,
+/// from the exports list); anything replaced, edited or added by hand stays.
+fn stale_parts(dir: &Path, ext: &str, keep: &[PathBuf], recorded: &[crate::exports::Export]) -> Vec<PathBuf> {
     let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
     let Some(name) = dir.file_name() else { return Vec::new() };
     let ends = [format!(".{ext}"), ".srt".into(), ".vtt".into(), ".chapters.txt".into()];
@@ -1678,7 +2075,8 @@ fn stale_parts(dir: &Path, ext: &str, keep: &[PathBuf], recorded: &[PathBuf]) ->
     let nr = |t: &str| t.len() >= 2 && t.bytes().all(|b| b.is_ascii_digit());
     let ours = |n: &str| {
         let Some(base) = ends.iter().find_map(|e| n.strip_suffix(e.as_str())) else { return false };
-        let Some(rest) = base.strip_prefix(&prefix).filter(|_| recorded.contains(&dir.join(format!("{base}.{ext}")))) else {
+        let part = dir.join(format!("{base}.{ext}"));
+        let Some(rest) = base.strip_prefix(&prefix).filter(|_| recorded.iter().any(|e| e.path == part && e.wrote(&part) && e.wrote(&dir.join(n)))) else {
             return false;
         };
         match rest.split_once(' ') {
@@ -2256,6 +2654,7 @@ fn queued(p: &Project, out: &Path) -> Queued {
         rev: 0,
         clean: false,
         batch: 0,
+        asked: Vec::new(),
     }
 }
 
@@ -2348,7 +2747,7 @@ fn sidecars_follow_range_and_wait_for_success() {
         let out = dir.path().join("a.mp4");
         let parts = vec![Part { range: s.range, out: out.clone(), sidecars: v.clone() }];
         // finished is reported per part
-        r.finished.lock().unwrap().extend(ok.then_some(0));
+        r.finished.lock().unwrap().extend(ok.then(|| write_part(0, &parts[0], &[])));
         d.running = Some(Running { src: Queued { parts, settings: s.clone(), out, ..r.src }, ..r });
         frame(&mut d, &ctx, &p, false);
         assert_eq!(v.iter().all(|(f, _)| f.is_file()), ok);
@@ -2601,7 +3000,7 @@ fn cancel_stops_the_whole_group_without_half_files() {
     d.cancel_current();
     drain(&mut d, &ctx, &long);
     assert!(d.error.is_none(), "{:?}", d.error);
-    assert_eq!(*done.lock().unwrap(), [0]);
+    assert_eq!(done.lock().unwrap().iter().map(|w| w.part).collect::<Vec<_>>(), [0]);
     let names: Vec<String> = std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect();
     assert_eq!(names, ["Film – 01.mp4"], "no half file, nothing after the cancelled part");
     // exports list: the finished part only
@@ -2650,8 +3049,8 @@ fn export_dialog_shows_all_settings_when_there_is_room() {
 
 #[test]
 fn overwriting_a_group_finds_only_its_own_older_parts() {
-    let dir = tempfile::tempdir().unwrap();
-    let d = &dir.path().join("Film");
+    let home = TestHome::new();
+    let d = &home.dir.path().join("Film");
     std::fs::create_dir(d).unwrap();
     // "Teil" is the word of versions up to 0.19.3: its parts count too
     let files = [
@@ -2669,7 +3068,10 @@ fn overwriting_a_group_finds_only_its_own_older_parts() {
     std::fs::create_dir(d.join("Film – Part 11.mp4")).unwrap();
     let keep: Vec<PathBuf> = (1..=4).map(|i| d.join(format!("Film – Part 0{i}.mp4"))).collect();
     // exports list: all videos except the two foreign ones
-    let recorded: Vec<PathBuf> = files.iter().filter(|f| f.ends_with(".mp4") && !["Film – 2023 Summer.mp4", "Film – Part 12.mp4"].contains(f)).map(|f| d.join(f)).collect();
+    let videos: Vec<PathBuf> = files.iter().filter(|f| f.ends_with(".mp4") && !["Film – 2023 Summer.mp4", "Film – Part 12.mp4"].contains(f)).map(|f| d.join(f)).collect();
+    let sides = ["srt", "vtt", "chapters.txt"].map(|e| d.join(format!("Film – Part 06.{e}")));
+    crate::exports::record_all("Film", None, &videos.iter().map(|f| f.as_path()).collect::<Vec<_>>(), &sides.each_ref().map(|f| f.as_path()));
+    let recorded = crate::exports::for_project("Film", None);
     let stale: Vec<String> = stale_parts(d, "mp4", &keep, &recorded).iter().map(|f| f.file_name().unwrap().to_string_lossy().to_string()).collect();
     assert_eq!(
         stale,
@@ -2678,6 +3080,12 @@ fn overwriting_a_group_finds_only_its_own_older_parts() {
     // side file of a remaining part stays
     std::fs::write(d.join("Film – Part 01.srt"), b"x").unwrap();
     assert!(!stale_parts(d, "mp4", &keep, &recorded).iter().any(|f| f.ends_with("Film – Part 01.srt")));
+    // entries of older versions do not say what the file was: nothing is certain, all stay
+    let old = std::fs::read_to_string(crate::paths::data_dir().join("exports.json")).unwrap();
+    let mut old: Vec<serde_json::Value> = serde_json::from_str(&old).unwrap();
+    old.iter_mut().for_each(|e| drop(e.as_object_mut().unwrap().remove("made")));
+    let old: Vec<crate::exports::Export> = serde_json::from_value(old.into()).unwrap();
+    assert!(old.len() == recorded.len() && stale_parts(d, "mp4", &keep, &old).is_empty());
     // without folder: nothing
     assert!(stale_parts(&d.join("missing"), "mp4", &keep, &recorded).is_empty());
 }
@@ -2700,7 +3108,7 @@ fn overwrite_removes_old_parts_when_its_export_starts() {
         std::fs::write(folder.join(f), b"x").unwrap();
     }
     let pp = dir.path().join("p.cutline");
-    crate::exports::record_all("Film", Some(&pp), &[&folder.join("Film – Part 03.mp4")]);
+    crate::exports::record_all("Film", Some(&pp), &[&folder.join("Film – Part 03.mp4")], &[&folder.join("Film – Part 03.srt")]);
     // another export is running: the overwriting one waits, nothing removed yet
     d.running = Some(running(None));
     let (out, parts) = d.targets(&p, d.settings.as_ref().unwrap());
@@ -2763,7 +3171,7 @@ fn overwrite_prompt_checks_the_disk_once() {
     for f in ["Film – Part 01.mp4", "Film – Part 03.mp4"] {
         std::fs::write(folder.join(f), b"x").unwrap();
     }
-    crate::exports::record_all("Film", Some(&dir.path().join("p.cutline")), &[&folder.join("Film – Part 03.mp4")]);
+    crate::exports::record_all("Film", Some(&dir.path().join("p.cutline")), &[&folder.join("Film – Part 03.mp4")], &[]);
     frame(&mut d, &ctx, &p, true);
     assert!(d.confirm_overwrite);
     assert_eq!(d.overwrite_facts, Some((true, 1)));
@@ -3293,7 +3701,7 @@ fn frame_toast(d: &mut ExportDialog, ctx: &egui::Context, p: &Project, enter: bo
     };
     let mut toast = None;
     let _ = ctx.run(egui::RawInput { events, ..Default::default() }, |ctx| {
-        d.poll(ctx);
+        d.poll(ctx, p);
         toast = d.show(ctx, p, &HashMap::new(), None, 0);
     });
     toast
@@ -3755,4 +4163,657 @@ fn export_from_inside_a_compound_uses_the_projects_range() {
     (app.range_in, app.range_out) = (Some(s(0.2)), Some(s(0.5)));
     app.open_export();
     assert_eq!(app.export.range_avail, None);
+}
+
+#[cfg(test)]
+fn media_at(path: impl Into<PathBuf>) -> cl_core::MediaRef {
+    cl_core::MediaRef { id: cl_core::MediaId::new(), path: path.into(), kind: cl_core::MediaKind::Video, duration: Time::from_secs_f64(9.0), width: 1920, height: 1080, fps: None, has_audio: true, audio_streams: 1, video_codec: None, audio_codec: None, has_alpha: false }
+}
+
+/// Every spelling of a path finds the project's media, also media only used inside a compound clip
+#[test]
+fn project_media_are_recognized_in_every_spelling() {
+    use cl_core::{Clip, ClipContent, Document, EditOp, MediaKind, OpSource, Track, TrackKind};
+    let dir = tempfile::tempdir().unwrap();
+    let film = dir.path().join("Summer holiday 2026.mp4");
+    std::fs::write(&film, b"footage").unwrap();
+    std::fs::write(dir.path().join("other.mp4"), b"x").unwrap();
+    std::fs::create_dir(dir.path().join("sub")).unwrap();
+    let mut p = Project::new("t");
+    let m = media_at(&film);
+    let c = Clip::new(ClipContent::Media { media: m.id, kind: MediaKind::Video }, Time::ZERO, Time::from_secs_f64(2.0));
+    let clip = c.id;
+    let mut t = Track::new(TrackKind::Video);
+    t.clips.push(c);
+    p.media = vec![m, media_at(Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join("main.rs")), media_at(dir.path().join("offline.mp4"))];
+    p.timeline.tracks = vec![t];
+    let mut doc = Document::new(p);
+    doc.apply(EditOp::CreateCompound { clips: vec![clip], name: "C".into() }, OpSource::Ui).unwrap();
+    let p = doc.project().closed().into_owned();
+    assert!(!p.timeline.tracks.iter().flat_map(|t| &t.clips).any(|c| c.id == clip), "only inside the compound");
+    let hit = |f: &Path| hits_media(&p, [f]);
+    assert!(hit(&film) && hit(&dir.path().join("sub").join("..").join("Summer holiday 2026.mp4")));
+    assert!(hit(Path::new("src/main.rs")), "relative path");
+    assert!(hit(&dir.path().join("offline.mp4")), "missing file of the project");
+    assert!(!hit(&dir.path().join("other.mp4")) && !hit(&dir.path().join("new.mp4")));
+    if cfg!(windows) {
+        assert!(hit(&dir.path().join("SUMMER HOLIDAY 2026.MP4")), "other case");
+        // short name; volumes without short names answer with the long one
+        let out = std::process::Command::new("cmd").args(["/C", "for", "%I", "in", "(Summer*.mp4)", "do", "@echo", "%~sI"]).current_dir(dir.path()).output().unwrap();
+        let short = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+        assert!(short.is_file() && hit(&short), "{short:?}");
+    }
+}
+
+/// Bug (review): „Overwrite“ replaced the user's own footage when the target was a media file of
+/// the project. Every kind of target gets only another name offered; other files still can be replaced.
+#[test]
+fn export_never_replaces_project_media() {
+    let ctx = egui::Context::default();
+    // (ticked shapes, format, parts, file that is media)
+    let cases: [(&[usize], Format, bool, &str); 5] = [
+        (&[0], Format::Mp4, false, "Film.mp4"),
+        (&[0], Format::Mp4, false, "FILM.MP4"),
+        (&[0, 2], Format::Mp4, false, "Film 9x16.mp4"),
+        (&[0], Format::Wav, false, "Film.wav"),
+        (&[0], Format::Mp4, true, "Film/Film – Part 02.mp4"),
+    ];
+    for (ticked, format, split, file) in cases {
+        if file == "FILM.MP4" && !cfg!(windows) {
+            continue;
+        }
+        for own in [true, false] {
+            // the parts are named in the interface language
+            let _lock = crate::paths::test_lock();
+            let dir = tempfile::tempdir().unwrap();
+            let mut p = wide_project();
+            let file = dir.path().join(file.replace("Part", &crate::tr("Part")));
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, b"footage").unwrap();
+            if own {
+                p.media.push(media_at(&file));
+            }
+            let mut d = shapes_dialog(&p, dir.path(), ticked);
+            d.settings.as_mut().unwrap().format = format;
+            (d.split_on, d.split_by, d.split_count) = (split, 0, 3);
+            frame(&mut d, &ctx, &p, true);
+            assert!(d.confirm_overwrite && d.queue.is_empty(), "{file:?}");
+            let out = ctx.run(egui::RawInput::default(), |ctx| drop(d.show(ctx, &p, &HashMap::new(), None, 0)));
+            let text = drawn_text(&out.shapes);
+            let shown = |s: &str| text.lines().any(|l| l == crate::tr(s));
+            assert_eq!((shown("Overwrite"), shown("File is part of the project")), (!own, own), "{file:?}: {text}");
+            assert!(shown("Different name"));
+            // Enter: another name for all of them
+            frame(&mut d, &ctx, &p, true);
+            assert!(!d.confirm_overwrite && !d.queue.is_empty(), "{file:?}");
+            assert!(d.queue.iter().flat_map(|q| &q.parts).all(|x| !x.out.exists()), "{file:?}");
+        }
+    }
+}
+
+/// Bug (review): overwriting a group removed an older part although the project uses it as media.
+#[test]
+fn older_parts_used_as_media_are_not_removed() {
+    if !cl_media::test_tools() {
+        return;
+    }
+    let home = TestHome::new();
+    let dir = &home.dir;
+    let ctx = egui::Context::default();
+    let mut p = text_project("Film", "one", 2.0);
+    let folder = dir.path().join("Film");
+    std::fs::create_dir(&folder).unwrap();
+    let (used, old) = (folder.join("Film – Part 03.mp4"), folder.join("Film – Part 04.mp4"));
+    for f in [&used, &old] {
+        std::fs::write(f, b"footage").unwrap();
+    }
+    p.media.push(media_at(&used));
+    let pp = dir.path().join("p.cutline");
+    crate::exports::record_all("Film", Some(&pp), &[&used, &old], &[]);
+    let mut d = split_dialog(&p, dir.path(), 2);
+    let (out, parts) = d.targets(&p, d.settings.as_ref().unwrap());
+    let parts = parts.into_iter().map(|(range, out)| Part { range, out, sidecars: Vec::new() }).collect();
+    d.queue.push_back(Queued { parts, project_path: Some(pp), clean: true, ..queued(&p, &out) });
+    drain(&mut d, &ctx, &p);
+    assert_eq!(d.error, None);
+    assert!(used.is_file() && !old.exists());
+}
+
+/// Thumbnail and subtitle files are refused over media of the project with a message
+#[test]
+fn thumbnail_is_never_saved_over_project_media() {
+    let mut app = crate::saving::tests::test_app();
+    let pic = app.dir().join("cover.png");
+    std::fs::write(&pic, b"picture").unwrap();
+    let mut p = Project::new("t");
+    p.media.push(media_at(&pic));
+    app.project = p;
+    assert!(!app.thumb_save(&egui::Context::default(), pic.clone()));
+    assert!(app.toasts.iter().any(|t| t.2 && t.0 == crate::tr(OWN_MEDIA)));
+    assert_eq!(std::fs::read(&pic).unwrap(), b"picture");
+    let other = app.dir().join("new.png");
+    assert!(!app.refuse_own_media(&other));
+}
+
+/// Dialog of `p` with the remembered choices `last`; only the software encoder works here
+#[cfg(test)]
+fn remembering(p: &Project, last: &ExportChoices) -> ExportDialog {
+    let mut d = ExportDialog { last: last.clone(), ..Default::default() };
+    *d.encoders.lock().unwrap() = Some(vec![Encoder::Software]);
+    d.open_for(p, None, 0, None);
+    d
+}
+
+#[cfg(test)]
+fn sized(w: u32, h: u32, fps: &str) -> Project {
+    let mut p = Project::new("t");
+    (p.settings.width, p.settings.height, p.settings.fps) = (w, h, cl_core::Rational::parse(fps).unwrap());
+    p
+}
+
+/// Choices through the settings file into the dialog of another project
+#[test]
+fn export_choices_survive_a_restart() {
+    let home = TestHome::new();
+    let p = sized(1920, 1080, "60");
+    let mut d = remembering(&p, &Default::default());
+    let mut s = d.settings.clone().unwrap();
+    assert!(!d.differs(&p, &s));
+    (s.format, s.codec, s.quality, s.target_mb) = (Format::WebM, Codec::Vp9, Quality::Bitrate(4321), Some(77));
+    (s.fps, s.include_audio, s.transparent, s.loudness) = (cl_core::Rational::new(30, 1), false, true, Some(-16.0));
+    (s.encoder, d.encoder_picked) = (Encoder::Nvenc, true);
+    (d.short_edge, d.also_srt) = (720, true);
+    (d.folder, d.folder_picked) = (home.dir.path().to_path_buf(), true);
+    let mut set = crate::settings::AppSettings::default();
+    set.export_last = d.remember(&p, &s);
+    set.save();
+    let last = crate::settings::AppSettings::load().export_last;
+    assert_eq!(last, set.export_last);
+
+    let other = sized(1080, 1920, "60");
+    let mut d = remembering(&other, &last);
+    let s2 = d.settings.clone().unwrap();
+    assert_eq!((s2.format, s2.codec, s2.quality, s2.target_mb), (Format::WebM, Codec::Vp9, Quality::Bitrate(4321), Some(77)));
+    assert_eq!((s2.fps, s2.include_audio, s2.transparent, s2.loudness), (s.fps, false, true, Some(-16.0)));
+    assert_eq!((d.short_edge, d.also_srt, d.size_custom, d.custom_mb, d.custom_kbps), (720, true, true, 77, 4321));
+    assert_eq!(d.folder, home.dir.path());
+    assert!(d.differs(&other, &s2));
+    // the encoder where it works, otherwise the usual preselection; the choice itself stays
+    assert_eq!(d.preselect(&[Encoder::Nvenc, Encoder::Software]), Encoder::Nvenc);
+    assert_eq!(d.preselect(&[Encoder::Software]), Encoder::Software);
+    frame(&mut d, &egui::Context::default(), &other, false);
+    let shown = d.settings.clone().unwrap();
+    assert_eq!(shown.encoder, Encoder::Software);
+    assert_eq!(d.remember(&other, &shown).encoder, Some(Encoder::Nvenc));
+    // folder gone: the project's
+    let gone = ExportChoices { folder: Some(home.dir.path().join("gone")), ..last };
+    let mut d = ExportDialog { last: gone, ..Default::default() };
+    d.open_for(&other, Some(&home.dir.path().join("p.elapse")), 0, None);
+    assert_eq!(d.folder, home.dir.path());
+    assert!(!d.folder_picked);
+}
+
+/// „Project“ follows the next project; no upscaling and no uneven frame rate there
+#[test]
+fn remembered_size_and_rate_fit_the_next_project() {
+    let of = |made: &Project, edge: u32, fps: &str, next: &Project| {
+        let mut d = remembering(made, &Default::default());
+        let mut s = d.settings.clone().unwrap();
+        (d.short_edge, s.fps) = (edge, cl_core::Rational::parse(fps).unwrap());
+        let mut d = remembering(next, &d.remember(made, &s));
+        frame(&mut d, &egui::Context::default(), next, false);
+        let s = d.settings.unwrap();
+        (s.width, s.height, theme::dec(s.fps.as_f64(), 2))
+    };
+    let (hd, uhd, tall, pal, ntsc) = (sized(1920, 1080, "30"), sized(3840, 2160, "60"), sized(1080, 1920, "60"), sized(1280, 720, "25"), sized(1920, 1080, "59.94"));
+    let want = |w, h, f: &str| (w, h, f.to_string());
+    let dec = |f: f64| theme::dec(f, 2);
+    assert_eq!(of(&hd, 0, "30", &uhd), want(3840, 2160, &dec(60.0)), "project");
+    assert_eq!(of(&uhd, 1080, "30", &tall), want(1080, 1920, &dec(30.0)), "smaller and every second frame");
+    assert_eq!(of(&uhd, 2160, "30", &pal), want(1280, 720, &dec(25.0)), "neither upscaled nor 30 out of 25");
+    assert_eq!(of(&uhd, 720, "29.97", &ntsc), want(1280, 720, &dec(29.97)));
+    assert_eq!(of(&hd, 720, "24", &ntsc), want(1280, 720, &dec(59.94)));
+    // chosen on purpose in a project like this one: the same again, but not in another shape
+    assert_eq!(of(&hd, 2160, "60", &hd), want(3840, 2160, &dec(60.0)));
+    assert_eq!(of(&hd, 2160, "60", &sized(1080, 1920, "30")).0, 1080);
+}
+
+/// Damaged or foreign values fall back one by one; old files have none
+#[test]
+fn odd_export_choices_fall_back_one_by_one() {
+    let read = |json: &str| serde_json::from_str::<crate::settings::AppSettings>(json).unwrap().export_last;
+    assert_eq!(read(r#"{"lang":"en"}"#), ExportChoices::default());
+    let c = read(
+        r#"{"export_last":{"format":"WebM","codec":"H264","quality":"Ultra","encoder":"Vulkan","target_mb":-3,
+            "edge":[777,[1920,1080]],"fps":[{"num":30,"den":0},{"num":30,"den":1}],"no_audio":"yes",
+            "loudness":99,"subtitles":true,"folder":5,"new":[1]}}"#,
+    );
+    let d = remembering(&sized(1920, 1080, "30"), &c);
+    let s = d.settings.clone().unwrap();
+    assert_eq!((s.format, s.codec, s.quality), (Format::WebM, Codec::Vp9, Quality::Recommended), "H.264 does not go into WebM");
+    assert_eq!((s.target_mb, d.short_edge, s.fps, s.include_audio, s.loudness), (None, 0, cl_core::Rational::new(30, 1), true, None));
+    assert!(d.also_srt && !d.folder_picked && d.last.encoder.is_none());
+    let huge = ExportChoices { quality: Some(Quality::Bitrate(u32::MAX)), target_mb: Some(0), ..Default::default() };
+    let s = remembering(&sized(1920, 1080, "30"), &huge).settings.unwrap();
+    assert_eq!((s.quality, s.target_mb), (Quality::Bitrate(200_000), Some(1)));
+}
+
+/// The project's platform wins over the remembered choices, and its values are not remembered
+#[test]
+fn the_projects_platform_wins_and_stays_with_the_project() {
+    let mut p = sized(1920, 1080, "30");
+    p.settings.platform = Some("youtube-1080".into());
+    let last = ExportChoices { format: Some(Format::Mov), codec: Some(Codec::ProRes), quality: Some(Quality::Lower), target_mb: Some(10), edge: Some((720, (1920, 1080))), subtitles: true, ..Default::default() };
+    let mut d = remembering(&p, &last);
+    let mut s = d.settings.clone().unwrap();
+    assert_eq!((s.format, s.codec, s.quality, s.target_mb), (Format::Mp4, Codec::H264, Quality::Bitrate(8000), None));
+    assert_eq!((s.loudness, d.short_edge, d.also_srt), (Some(-14.0), 1080, true));
+    assert_eq!(d.remember(&p, &s), last, "nothing of the platform");
+    // changed by hand: that is a choice
+    s.quality = Quality::Higher;
+    d.also_srt = false;
+    assert_eq!(d.remember(&p, &s), ExportChoices { quality: Some(Quality::Higher), subtitles: false, ..last });
+}
+
+/// Saved when an export starts or is queued, not on closing the dialog; „Defaults“ leads back. An
+/// export through MCP neither uses nor changes the choices.
+#[test]
+fn only_a_started_export_saves_the_choices() {
+    let ctx = egui::Context::default();
+    let mut app = crate::saving::tests::test_app_with(ctx.clone());
+    let dir = tempfile::tempdir().unwrap();
+    app.set_doc(text_project("Film", "one", 1.0));
+    app.screen = crate::app::Screen::Editor;
+    *app.export.encoders.lock().unwrap() = Some(vec![Encoder::Software]);
+    app.settings.save();
+    let file = crate::paths::data_dir().join("settings.json");
+    let saved = || serde_json::from_str::<crate::settings::AppSettings>(&std::fs::read_to_string(&file).unwrap()).unwrap().export_last;
+    let mut clock = 0.0;
+    let mut run = |app: &mut crate::app::App, events: Vec<egui::Event>| {
+        clock += 0.1;
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1500.0, 900.0))), time: Some(clock), events, ..Default::default() };
+        ctx.run(raw, |ctx| eframe::App::update(&mut *app, ctx, &mut eframe::Frame::_new_kittest()))
+    };
+    let key = |key| vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }];
+    let webm = |app: &mut crate::app::App| {
+        app.export.folder = dir.path().to_path_buf();
+        app.open_export();
+        let s = app.export.settings.as_mut().unwrap();
+        (s.format, s.codec) = (Format::WebM, Codec::Vp9);
+    };
+    // cancelled: nothing kept, not even for this session
+    webm(&mut app);
+    run(&mut app, vec![]);
+    run(&mut app, key(egui::Key::Escape));
+    assert!(!app.export.open);
+    assert_eq!((saved(), &app.settings.export_last), (Default::default(), &Default::default()));
+    app.open_export();
+    assert_eq!(app.export.settings.as_ref().unwrap().format, Format::Mp4);
+    // queued behind a running one: kept
+    webm(&mut app);
+    app.export.running = Some(running(None));
+    run(&mut app, vec![]);
+    run(&mut app, key(egui::Key::Enter));
+    assert_eq!(app.export.queue.len(), 1);
+    assert_eq!((saved().format, saved().codec), (Some(Format::WebM), Some(Codec::Vp9)));
+    app.export.queue.clear();
+    app.export.running = None;
+    app.export.open = false;
+    app.open_export();
+    assert_eq!(app.export.settings.as_ref().unwrap().format, Format::WebM);
+
+    // back to the defaults: a click, saved only with the next export
+    let find = |out: &egui::FullOutput| {
+        fn walk(s: &egui::Shape) -> Option<egui::Pos2> {
+            match s {
+                egui::Shape::Text(t) if t.galley.text().ends_with("Defaults") => Some(t.galley.rect.translate(t.pos.to_vec2()).center()),
+                egui::Shape::Vec(v) => v.iter().find_map(walk),
+                _ => None,
+            }
+        }
+        out.shapes.iter().find_map(|c| walk(&c.shape))
+    };
+    run(&mut app, vec![]);
+    run(&mut app, vec![]);
+    let at = find(&run(&mut app, vec![])).expect("Defaults shown");
+    let click = |pressed| vec![egui::Event::PointerMoved(at), egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }];
+    run(&mut app, click(true));
+    run(&mut app, click(false));
+    run(&mut app, vec![]);
+    assert_eq!(app.export.settings.as_ref().unwrap().format, Format::Mp4);
+    assert!(find(&run(&mut app, vec![])).is_none(), "nothing differs any more");
+    assert_eq!(saved().format, Some(Format::WebM));
+    app.export.open = false;
+
+    if !cl_media::test_tools() {
+        return;
+    }
+    let before = saved();
+    let srv = cl_mcp::McpServer::new(app.doc.clone(), None);
+    let out = dir.path().join("agent.mp4");
+    let r = srv.handle(serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"export","arguments":{"path":out}}})).unwrap();
+    assert_eq!(r["result"]["isError"], false, "{r}");
+    wait_until("export through MCP", 120, || cl_media::probe(&out).is_ok_and(|m| m.video_codec.as_deref() == Some("h264")));
+    run(&mut app, vec![]);
+    assert_eq!(saved(), before);
+    assert_eq!(app.settings.export_last.format, Some(Format::WebM));
+}
+
+/// Bug (review): the fallback in a project the choice does not fit was saved in its place
+#[test]
+fn a_fallback_does_not_replace_the_choice() {
+    let (uhd, small) = (sized(3840, 2160, "60"), sized(1280, 720, "25"));
+    let mut d = remembering(&uhd, &Default::default());
+    let mut s = d.settings.clone().unwrap();
+    (d.short_edge, s.fps) = (1080, cl_core::Rational::new(30, 1));
+    let last = d.remember(&uhd, &s);
+    // exported in between from a project neither fits
+    let d = remembering(&small, &last);
+    let s = d.settings.clone().unwrap();
+    assert_eq!((d.short_edge, s.fps), (0, small.settings.fps));
+    let last = d.remember(&small, &s);
+    let mut d = remembering(&uhd, &last);
+    let mut s = d.settings.clone().unwrap();
+    assert_eq!((d.short_edge, s.fps), (1080, cl_core::Rational::new(30, 1)));
+    // set back to the project's where it fits: cleared
+    (d.short_edge, s.fps) = (0, uhd.settings.fps);
+    let last = d.remember(&uhd, &s);
+    assert_eq!((last.edge, last.fps), (None, None));
+}
+
+/// Bug (review): a folder on an unplugged drive was forgotten with the next export. A path that
+/// does not answer never holds up the window; the folder comes in as soon as it does.
+#[test]
+fn a_missing_folder_is_kept_and_a_slow_one_does_not_block() {
+    let (ctx, dir, p) = (egui::Context::default(), tempfile::tempdir().unwrap(), sized(1920, 1080, "30"));
+    let gone = dir.path().join("gone");
+    let d = remembering(&p, &ExportChoices { folder: Some(gone.clone()), ..Default::default() });
+    assert!(d.folder != gone);
+    let s = d.settings.clone().unwrap();
+    assert_eq!(d.remember(&p, &s).folder, Some(gone));
+    // another one picked: that one
+    let d = ExportDialog { folder: dir.path().into(), folder_picked: true, ..d };
+    assert_eq!(d.remember(&p, &s).folder.as_deref(), Some(dir.path()));
+
+    let slow = dir.path().join(SLOW_DIR);
+    std::fs::create_dir(&slow).unwrap();
+    let last = ExportChoices { folder: Some(slow.clone()), ..Default::default() };
+    let mut d = remembering(&p, &last);
+    assert!(d.folder != slow, "waited for the folder");
+    wait_until("slow folder", 30, || d.folder == slow || {
+        frame(&mut d, &ctx, &p, false);
+        false
+    });
+    assert!(d.folder_picked);
+}
+
+/// Bug (review): `Film` and `film` waiting in the queue are the same file on Windows
+#[test]
+fn queued_targets_match_in_every_spelling() {
+    let (dir, p) = (tempfile::tempdir().unwrap(), text_project("film", "one", 1.0));
+    std::fs::create_dir(dir.path().join("sub")).unwrap();
+    let mut d = ExportDialog::default();
+    d.queue.push_back(queued(&p, &dir.path().join("Film.mp4")));
+    assert!(d.taken(&dir.path().join("Film.mp4"), &[]));
+    assert!(d.taken(&dir.path().join("sub").join("..").join("Film.mp4"), &[]));
+    assert!(!d.taken(&dir.path().join("Film 2.mp4"), &[]) && !d.taken(&dir.path().join("sub").join("Film.mp4"), &[]));
+    assert_eq!(d.taken(&dir.path().join("film.mp4"), &[]), cfg!(any(windows, target_os = "macos")));
+    // the running one counts too
+    d.running = Some(Running { src: d.queue.pop_front().unwrap(), ..running(None) });
+    assert!(d.taken(&dir.path().join("sub").join("..").join("Film.mp4"), &[]));
+}
+
+/// Bug (review): a file whose overwriting was confirmed, imported while the export waited, was
+/// replaced. The export fails with the message, the next one runs; older parts imported meanwhile stay.
+#[test]
+fn files_imported_while_the_export_waits_are_not_replaced() {
+    if !cl_media::test_tools() {
+        return;
+    }
+    let home = TestHome::new();
+    let dir = &home.dir;
+    let ctx = egui::Context::default();
+    let p = text_project("Film", "one", 2.0);
+    let film = dir.path().join("Film.mp4");
+    let folder = dir.path().join("Film");
+    std::fs::create_dir(&folder).unwrap();
+    let old = folder.join("Film – Part 03.mp4");
+    for f in [&film, &old] {
+        std::fs::write(f, b"footage").unwrap();
+    }
+    let pp = dir.path().join("p.cutline");
+    crate::exports::record_all("Film", Some(&pp), &[&old], &[]);
+    let mut d = split_dialog(&p, dir.path(), 2);
+    let (out, parts) = d.targets(&p, d.settings.as_ref().unwrap());
+    let parts = parts.into_iter().map(|(range, out)| Part { range, out, sidecars: Vec::new() }).collect();
+    d.queue.push_back(queued(&p, &film));
+    d.queue.push_back(Queued { parts, project_path: Some(pp), clean: true, ..queued(&p, &out) });
+    // the one before it ends in the same frame: its message must not hide the refusal
+    d.running = Some(running(Some(Err("broken".into()))));
+    d.open = false;
+    let mut now = p.clone();
+    now.media.extend([media_at(&film), media_at(&old)]);
+    let mut said = Vec::new();
+    wait_until("export and queue", 120, || (d.running.is_none() && d.queue.is_empty() && d.refused.is_empty()) || {
+        let _ = ctx.run(Default::default(), |ctx| said.extend(d.poll(ctx, &now).map(|t| t.0)));
+        false
+    });
+    assert!(said.iter().any(|t| t.contains("Film.mp4") && t.contains(OWN_MEDIA)), "{said:?}");
+    assert!(said.iter().any(|t| t.contains("broken")), "{said:?}");
+    for f in [&film, &old] {
+        assert_eq!(std::fs::read(f).unwrap(), b"footage", "{}", f.display());
+    }
+    assert!(folder.join("Film – Part 02.mp4").is_file(), "the next one ran");
+}
+
+/// Bug (review): the cleanup of older parts went by name only and took hand-made files with it
+#[test]
+fn cleanup_of_older_parts_spares_files_made_by_hand() {
+    if !cl_media::test_tools() {
+        return;
+    }
+    let home = TestHome::new();
+    let dir = &home.dir;
+    let ctx = egui::Context::default();
+    let p = text_project("Film", "one", 5.0);
+    let mut d = split_dialog(&p, dir.path(), 5);
+    d.also_srt = true;
+    frame(&mut d, &ctx, &p, true);
+    drain(&mut d, &ctx, &p);
+    assert_eq!(d.error, None);
+    let folder = dir.path().join("Film");
+    let f = |n: &str| folder.join(format!("Film – Part {n}"));
+    // subtitles corrected by hand, another film under the name of a part, chapters added
+    let size = std::fs::metadata(f("03.srt")).unwrap().len() as usize;
+    std::fs::write(f("03.srt"), vec![b'x'; size]).unwrap();
+    std::fs::write(f("04.mp4"), b"holiday").unwrap();
+    std::fs::write(f("05.chapters.txt"), b"0:00 mine").unwrap();
+    let (out, parts) = split_dialog(&p, dir.path(), 2).targets(&p, d.settings.as_ref().unwrap());
+    let parts = parts.into_iter().map(|(range, out)| Part { range, out, sidecars: Vec::new() }).collect();
+    d.queue.push_back(Queued { parts, project_path: Some(dir.path().join("p.cutline")), clean: true, ..queued(&p, &out) });
+    drain(&mut d, &ctx, &p);
+    assert_eq!(d.error, None);
+    let left: Vec<&str> = ["03.mp4", "03.srt", "03.vtt", "04.mp4", "04.srt", "05.mp4", "05.srt", "05.vtt", "05.chapters.txt"].into_iter().filter(|n| f(n).is_file()).collect();
+    assert_eq!(left, ["03.srt", "04.mp4", "04.srt", "05.chapters.txt"]);
+}
+
+/// Bug (review): the bitrate a platform sets at the dialog's frame rate was saved as an own choice
+#[test]
+fn a_platform_bitrate_is_never_remembered() {
+    let p = sized(1920, 1080, "60");
+    let thirty = cl_core::Rational::new(30, 1);
+    let last = ExportChoices { fps: Some((thirty, p.settings.fps)), quality: Some(Quality::Higher), target_mb: Some(10), ..Default::default() };
+    let mut d = remembering(&p, &last);
+    let mut s = d.settings.clone().unwrap();
+    d.pick_platform(&mut s, &p, platform("youtube-1080").unwrap());
+    assert_eq!((s.fps, s.quality), (thirty, Quality::Bitrate(8000)));
+    let c = d.remember(&p, &s);
+    assert_eq!((c.quality, c.fps, c.target_mb), (last.quality, last.fps, last.target_mb));
+    // rate and file size set back after picking: choices, the bitrate is still the platform's
+    (s.fps, s.target_mb) = (p.settings.fps, None);
+    let c = d.remember(&p, &s);
+    assert_eq!((c.quality, c.fps, c.target_mb), (last.quality, None, None));
+    s.quality = Quality::Bitrate(9000);
+    assert_eq!(d.remember(&p, &s).quality, Some(Quality::Bitrate(9000)));
+}
+
+/// Click on the text `label` of the dialog
+#[cfg(test)]
+fn click_on(d: &mut ExportDialog, ctx: &egui::Context, p: &Project, label: &str) {
+    fn walk(s: &egui::Shape, label: &str) -> Option<egui::Pos2> {
+        match s {
+            egui::Shape::Text(t) if t.galley.text().ends_with(label) => Some(t.galley.rect.translate(t.pos.to_vec2()).center()),
+            egui::Shape::Vec(v) => v.iter().find_map(|s| walk(s, label)),
+            _ => None,
+        }
+    }
+    let mut run = |events| ctx.run(egui::RawInput { events, ..Default::default() }, |ctx| drop(d.show(ctx, p, &HashMap::new(), None, 0)));
+    run(Vec::new());
+    let out = run(Vec::new());
+    let at = out.shapes.iter().rev().find_map(|c| walk(&c.shape, &crate::tr(label))).unwrap_or_else(|| panic!("{label} not shown"));
+    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    run(vec![egui::Event::PointerMoved(at)]);
+    run(vec![button(true)]);
+    run(vec![button(false)]);
+}
+
+/// Bug (review): with subtitles or chapters on, an existing `Film.srt`, `.vtt` or `.chapters.txt` was
+/// replaced without a question if there was no `Film.mp4`
+#[test]
+fn side_files_are_never_replaced_without_asking() {
+    let ctx = egui::Context::default();
+    let _home = TestHome::new();
+    // (ticked shapes, parts, file already there)
+    let cases: [(&[usize], bool, &str); 5] = [(&[0], false, "Film.srt"), (&[0], false, "Film.vtt"), (&[0], false, "Film.chapters.txt"), (&[0, 2], false, "Film 9x16.srt"), (&[0], true, "Film/Film – Part 02.srt")];
+    for (ticked, split, name) in cases {
+        for overwrite in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut p = wide_project();
+            p.timeline.markers = vec![cl_core::Marker { id: 1, at: Time::from_secs_f64(1.0), duration: Time::ZERO, name: "M".into(), note: String::new(), color: 0 }];
+            let file = dir.path().join(name.replace("Part", &crate::tr("Part")));
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, b"by hand").unwrap();
+            let mut d = shapes_dialog(&p, dir.path(), ticked);
+            (d.also_srt, d.chapters, d.split_on, d.split_by, d.split_count) = (true, true, split, 0, 3);
+            frame(&mut d, &ctx, &p, true);
+            assert!(d.confirm_overwrite && d.queue.is_empty(), "{name}");
+            let out = ctx.run(egui::RawInput::default(), |ctx| drop(d.show(ctx, &p, &HashMap::new(), None, 0)));
+            let text = drawn_text(&out.shapes);
+            assert!(text.contains(&crate::paths::shown(&file)) && text.lines().any(|l| l == crate::tr("File already exists")), "{name}: {text}");
+            if overwrite {
+                click_on(&mut d, &ctx, &p, "Overwrite");
+                assert_eq!(d.queue.len(), ticked.len());
+                assert!(d.queue.iter().all(|q| q.asked == [file.clone()]), "{name}");
+            } else {
+                // Enter: another name, free for every file
+                frame(&mut d, &ctx, &p, true);
+                assert!(!d.queue.is_empty());
+                assert!(d.queue.iter().flat_map(|q| &q.parts).flat_map(Part::files).all(|(f, _)| !f.exists()), "{name}");
+            }
+            assert!(!d.confirm_overwrite);
+            assert_eq!(std::fs::read(&file).unwrap(), b"by hand");
+        }
+    }
+}
+
+/// No second question for side files this export wrote itself; edited since: asked, also with
+/// „Export again“. Another export in the queue that writes other subtitles there: asked too.
+#[test]
+fn own_side_files_need_no_question_until_edited() {
+    if !cl_media::test_tools() {
+        return;
+    }
+    let home = TestHome::new();
+    let dir = &home.dir;
+    let (ctx, mut p) = (egui::Context::default(), text_project("Film", "one", 1.0));
+    let mut d = ExportDialog::default();
+    *d.encoders.lock().unwrap() = Some(vec![Encoder::Software]);
+    d.open_for(&p, Some(&dir.path().join("p.cutline")), 0, None);
+    d.folder = dir.path().to_path_buf();
+    d.also_srt = true;
+    frame(&mut d, &ctx, &p, true);
+    drain(&mut d, &ctx, &p);
+    let (film, srt) = (dir.path().join("Film.mp4"), dir.path().join("Film.srt"));
+    assert!(film.is_file() && srt.is_file());
+    // unchanged: „Export again“ starts at once
+    click_on(&mut d, &ctx, &p, "Export again");
+    assert!(d.running.is_some() && !d.confirm_overwrite);
+    drain(&mut d, &ctx, &p);
+    assert_eq!(d.error, None);
+    // the video deleted, other subtitles now: ours, no question
+    std::fs::remove_file(&film).unwrap();
+    p = text_project("Film", "two", 1.0);
+    frame(&mut d, &ctx, &p, true);
+    assert!(d.running.is_some() && !d.confirm_overwrite);
+    drain(&mut d, &ctx, &p);
+    assert!(std::fs::read_to_string(&srt).unwrap().contains("two"));
+    // edited by hand
+    std::fs::write(&srt, b"by hand").unwrap();
+    click_on(&mut d, &ctx, &p, "Export again");
+    assert!(d.confirm_overwrite && d.running.is_none());
+    assert_eq!(d.confirm_files, std::slice::from_ref(&srt));
+    click_on(&mut d, &ctx, &p, "Overwrite");
+    drain(&mut d, &ctx, &p);
+    assert_eq!(d.error, None);
+    assert!(std::fs::read_to_string(&srt).unwrap().contains("two"));
+
+    // MP4 waits; WebM with the same subtitles fits beside it, with others it asks
+    std::fs::remove_file(&film).unwrap();
+    std::fs::remove_file(&srt).unwrap();
+    d.running = Some(running(None));
+    frame(&mut d, &ctx, &p, true);
+    d.settings.as_mut().unwrap().format = Format::WebM;
+    frame(&mut d, &ctx, &p, true);
+    assert_eq!((d.queue.len(), d.confirm_overwrite), (2, false));
+    d.queue.pop_back();
+    p = text_project("Film", "three", 1.0);
+    frame(&mut d, &ctx, &p, true);
+    assert_eq!((d.queue.len(), d.confirm_overwrite), (1, true));
+}
+
+/// A side file that turns up while the export waits is not replaced: checked again at the start, and
+/// once more when it is written
+#[test]
+fn side_files_that_turn_up_later_stay() {
+    let home = TestHome::new();
+    let srt = home.dir.path().join("Film.srt");
+    let (ctx, p) = (egui::Context::default(), text_project("Film", "one", 1.0));
+    let part = Part { range: None, out: home.dir.path().join("Film.mp4"), sidecars: vec![(srt.clone(), "1".into())] };
+    let mut d = ExportDialog::default();
+    d.queue.push_back(Queued { parts: vec![part.clone()], ..queued(&p, &part.out) });
+    std::fs::write(&srt, b"by hand").unwrap();
+    d.start_next(&ctx, &p);
+    assert!(d.running.is_none() && d.queue.is_empty());
+    assert!(d.refused.len() == 1 && d.refused[0].contains("Film.srt") && d.refused[0].contains("File already exists"), "{:?}", d.refused);
+    let w = write_part(0, &part, &[]);
+    assert!(w.failed.len() == 1 && w.failed[0].contains("Film.srt"));
+    assert_eq!(std::fs::read(&srt).unwrap(), b"by hand");
+    // confirmed: replaced
+    assert!(write_part(0, &part, std::slice::from_ref(&srt)).failed.is_empty());
+    assert_eq!(std::fs::read(&srt).unwrap(), b"1");
+}
+
+/// Bug (review): the files were recorded only when the whole export ended. One saved over part 1
+/// meanwhile counted as ours.
+#[test]
+fn a_part_replaced_while_the_next_one_renders_is_not_ours() {
+    if !cl_media::test_tools() {
+        return;
+    }
+    let home = TestHome::new();
+    let dir = &home.dir;
+    let (ctx, p) = (egui::Context::default(), text_project("Film", "one", 2.0));
+    let mut d = split_dialog(&p, dir.path(), 2);
+    d.also_srt = true;
+    frame(&mut d, &ctx, &p, true);
+    let finished = d.running.as_ref().unwrap().finished.clone();
+    wait_until("part 1", 60, || !finished.lock().unwrap().is_empty());
+    let f = |n: &str| dir.path().join("Film").join(format!("Film – Part {n}"));
+    std::fs::write(f("01.mp4"), b"holiday").unwrap();
+    std::fs::write(f("01.srt"), b"by hand").unwrap();
+    drain(&mut d, &ctx, &p);
+    assert_eq!(d.error, None);
+    let log = crate::exports::for_project("Film", Some(&dir.path().join("p.cutline")));
+    let ours = |n: &str| log.iter().any(|e| e.wrote(&f(n)));
+    assert_eq!(["01.mp4", "01.srt", "01.vtt", "02.mp4", "02.srt"].map(ours), [false, false, true, true, true]);
 }

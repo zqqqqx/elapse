@@ -519,6 +519,11 @@ fn split_sha(url: &str) -> (&str, Option<&str>) {
     }
 }
 
+/// Is `file` the one `url` names (`…#sha256=<hex>`)? Without a checksum: no.
+pub fn sha_matches(url: &str, file: &Path) -> bool {
+    split_sha(url).1.is_some_and(|want| std::fs::read(file).is_ok_and(|b| sha256_hex(&b).eq_ignore_ascii_case(want)))
+}
+
 /// At most this much is unpacked from an archive (update, runtimes for models).
 const MAX_UNPACKED: u64 = 4 << 30;
 

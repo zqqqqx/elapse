@@ -184,6 +184,7 @@ impl App {
     pub fn open_export(&mut self) {
         let (whole, _, range) = self.root_view();
         let whole = whole.into_owned();
+        self.export.last = self.settings.export_last.clone();
         self.export.open_for(&whole, self.project_path.as_deref(), self.revision, range);
     }
 
@@ -237,7 +238,7 @@ impl App {
         self.tasks.spawn(ctx, key.clone(), "Rendering compound clip", move |progress, cancel| {
             let t0 = std::time::Instant::now();
             let resolver = move |fam: Option<&str>| fam.and_then(|f| fonts.get(f).cloned());
-            let r = cl_export::render_compound(&p, media, &resolver, cancel, progress, Some(crate::proxy::pause_now));
+            let r = cl_export::render_compound(&p, media, &resolver, cancel, progress, Some(crate::proxy::pause_for_player));
             let r = crate::applog::outcome("compound", &format!("render of {secs:.1} s"), t0, r);
             // stopped on purpose (edited, undone, another project): no result, no message
             if cancel.load(std::sync::atomic::Ordering::Relaxed) || matches!(r, Err(cl_export::ExportError::Cancelled)) {
@@ -307,7 +308,7 @@ impl App {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use cl_core::*;
     use std::collections::HashMap;
 
@@ -316,7 +317,7 @@ mod tests {
     }
 
     /// 320×180: texts on two tracks (0–1 s and 0.5–1.5 s)
-    fn project() -> Project {
+    pub(crate) fn project() -> Project {
         let mut p = Project::new("C");
         (p.settings.width, p.settings.height) = (320, 180);
         for (at, txt) in [(0.0, "A"), (0.5, "B")] {
@@ -403,16 +404,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         app.tick_compounds(&ctx);
         assert!(app.tasks.running(&format!("compound:{}", path.display())).is_some());
-        let t0 = std::time::Instant::now();
-        while !app.presence.get(&path) {
-            assert!(t0.elapsed().as_secs() < 60, "render did not finish");
-            for (_, d) in app.tasks.poll() {
-                if let crate::tasks::TaskDone::Run(f) = d {
-                    f(&mut app);
-                }
-            }
-            std::thread::sleep(std::time::Duration::from_millis(30));
-        }
+        wait_render(&mut app, &path);
         assert!(path.is_file());
         // a cleared cache renders again; undoing the compound stops that render
         // Windows: the thumbnail/waveform FFmpeg started by `compound_done` may still hold the file
@@ -513,6 +505,20 @@ mod tests {
                 crate::tasks::TaskDone::Failed(e) => app.toast_err(e),
                 _ => {}
             }
+        }
+    }
+
+    /// Wait until the background render `path` is there. An error it reports fails at once; it counts
+    /// as hung only after 300 s (2–11 s alone, over 60 s seen on an overloaded machine).
+    pub(crate) fn wait_render(app: &mut crate::app::App, path: &std::path::Path) {
+        let t0 = std::time::Instant::now();
+        while !app.presence.get(path) {
+            poll(app);
+            let errors: Vec<&String> = app.toasts.iter().filter(|t| t.2).map(|t| &t.0).collect();
+            assert!(errors.is_empty(), "render failed: {errors:?}");
+            let running = app.tasks.running(&format!("compound:{}", path.display())).is_some();
+            assert!(t0.elapsed().as_secs() < 300, "render did not finish in 300 s (task still running: {running})");
+            std::thread::sleep(std::time::Duration::from_millis(30));
         }
     }
 

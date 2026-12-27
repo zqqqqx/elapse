@@ -622,6 +622,9 @@ impl App {
         else {
             return;
         };
+        if self.refuse_own_media(&out) {
+            return;
+        }
         // the video's thumbnail: the whole project at its own playhead, also from inside a compound
         let (p, t) = {
             let (p, t, _) = self.root_view();

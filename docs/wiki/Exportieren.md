@@ -30,6 +30,12 @@ Passt das Seitenverhältnis des Projekts nicht zur Plattform, warnt dich Elapse 
 | **Encoder** | *Software (beste Qualität)* ist vorgewählt. Ein Hardware-Encoder ist viel schneller und bei gleicher Qualität etwas größer. |
 | **Lautheit** | Bringt den Ton auf den Pegel, den Streaming-Plattformen erwarten. |
 
+Elapse merkt sich deine Wahl: Sobald ein Export gestartet oder eingereiht ist, öffnet sich das nächste Exportfenster mit denselben Einstellungen für Format, Codec, Qualität, Dateigröße, Auflösung, Bildrate, Encoder, Ton und Untertitel und mit dem Ordner, den du gewählt hast – in jedem Projekt und auch nach einem Neustart. **Standard** unten links stellt die Standardeinstellungen wieder her; der Knopf erscheint nur, wenn etwas abweicht.
+
+- Name, Bereich und ein einzelnes Seitenverhältnis gehören zu einem Export und werden nicht behalten. **In Teile aufteilen** und mehrere eingeschaltete Formen bleiben nur, bis du Elapse schließt.
+- Eine im Projekt gespeicherte Plattform hat in diesem Projekt Vorrang.
+- Passt eine Auflösung oder Bildrate nicht zum nächsten Projekt, gilt wieder *Projekt*; so wird nichts versehentlich vergrößert. Fehlt ein Encoder auf diesem Computer, nimmt Elapse den üblichen, statt eines nicht erreichbaren Ordners den des Projekts. Deine Wahl bleibt erhalten und gilt wieder, wo sie passt.
+
 **Transparentes Video:** ProRes 4444 in MOV oder VP9 in WebM behalten die Transparenz – für Overlays, Bauchbinden und Stream-Alerts.
 
 **Untertitel:** Sie werden so ins Bild eingebrannt, wie du sie im Player siehst, und auf Wunsch zusätzlich als SRT- und VTT-Dateien neben dem Video gespeichert.

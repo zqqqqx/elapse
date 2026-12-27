@@ -3884,7 +3884,7 @@ impl eframe::App for App {
         self.poll_epidemic(ctx);
         self.poll_stock();
         // exports keep running on the start page too, the next waiting one starts by itself
-        if let Some((msg, done)) = self.export.poll(ctx) {
+        if let Some((msg, done)) = self.export.poll(ctx, &self.project) {
             // a successful export with Epidemic music is reported (terms of use) – for the
             // project it comes from; `poll` gives the project only for a finished export (also in parts)
             if let Some(p) = done {
@@ -4080,6 +4080,10 @@ impl eframe::App for App {
         let whole: &Project = closed.as_deref().unwrap_or(&self.project);
         if let Some(msg) = self.export.show(ctx, whole, &fonts_owned, tex, self.revision) {
             self.toast(msg);
+        }
+        if std::mem::take(&mut self.export.last_changed) && self.settings.export_last != self.export.last {
+            self.settings.export_last = self.export.last.clone();
+            self.settings.save();
         }
         if let Some(id) = self.export.take_picked_platform() {
             if let Some(s) = &mut self.aspect_fit {

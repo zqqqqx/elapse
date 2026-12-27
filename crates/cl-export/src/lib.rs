@@ -1086,13 +1086,33 @@ pub fn compound_settings(inner: &Project, m: &MediaRef) -> ExportSettings {
 /// One compound render at a time in the process (background and export share the work)
 static RENDERING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Exports (and agents) waiting for the running render: until they have it, it does not pause
+static WAITED_FOR: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// One entry in [`WAITED_FOR`], gone on drop
+struct Waiting;
+
+impl Waiting {
+    fn new() -> Self {
+        WAITED_FOR.fetch_add(1, Ordering::Relaxed);
+        Waiting
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        WAITED_FOR.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 /// Render the compound of `media` to its path (the project with the sequence's timeline). A second
 /// caller waits for a running render (`cancel` ends the wait) and finds the file done. `pause`:
-/// background render, see [`Job::pause`].
+/// background render, see [`Job::pause`]; it does not pause while a caller without `pause` waits.
 pub fn render_compound(p: &Project, media: MediaId, fonts: FontResolver, cancel: &AtomicBool, progress: impl FnMut(f32), pause: Option<fn(bool) -> bool>) -> Result<()> {
     let (Some(seq), Some(m)) = (p.compound_of(media), p.media(media)) else {
         return Err(ExportError::MissingMedia(vec![media.to_string()]));
     };
+    let waiting = pause.is_none().then(Waiting::new);
     let _one = loop {
         if cancel.load(Ordering::Relaxed) {
             return Err(ExportError::Cancelled);
@@ -1103,6 +1123,7 @@ pub fn render_compound(p: &Project, media: MediaId, fonts: FontResolver, cancel:
             Err(std::sync::TryLockError::WouldBlock) => std::thread::sleep(std::time::Duration::from_millis(50)),
         }
     };
+    drop(waiting);
     if m.path.is_file() {
         return Ok(());
     }
@@ -1831,11 +1852,11 @@ fn without_preview(job: &Job, args: &[String]) -> Option<Vec<String>> {
 }
 
 /// Background job: pause FFmpeg while `pause` says so (its argument: paused now), until `done`.
-/// A cancel resumes it, so the reader sees the next line and ends it.
+/// A cancel resumes it, so the reader sees the next line and ends it; so does a waiting export.
 fn hold_while(child: &Child, pause: fn(bool) -> bool, cancel: &AtomicBool, done: &AtomicBool) {
     let mut paused = false;
     while !done.load(Ordering::Relaxed) {
-        let want = !cancel.load(Ordering::Relaxed) && pause(paused);
+        let want = !cancel.load(Ordering::Relaxed) && pause(paused) && WAITED_FOR.load(Ordering::Relaxed) == 0;
         if want != paused && cl_media::suspend(child, want) {
             paused = want;
         }

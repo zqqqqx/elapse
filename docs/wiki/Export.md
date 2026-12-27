@@ -30,6 +30,12 @@ If the project's aspect ratio does not match the platform, Elapse warns you befo
 | **Encoder** | *Software (best quality)* is preselected. A hardware encoder is much faster and slightly larger at the same quality. |
 | **Loudness** | Brings the sound to the level streaming platforms expect. |
 
+Elapse remembers what you chose: once an export is started or queued, the next export window opens with the same format, codec, quality, file size, resolution, frame rate, encoder, sound and subtitle options, and the folder you picked – in every project and after a restart. **Defaults** at the bottom left brings back the standard settings; it appears only when something differs.
+
+- Name, range and a single aspect ratio belong to one export and are not kept. **Split into parts** and several switched-on shapes stay only until you close Elapse.
+- A platform saved in the project comes first in that project.
+- A resolution or frame rate that does not suit the next project falls back to *Project*, so nothing is enlarged by accident. An encoder that is missing on this computer is replaced by the usual one, a folder that cannot be reached by the project's. Your choice stays and returns where it fits again.
+
 **Transparent video:** ProRes 4444 in MOV or VP9 in WebM keep transparency – for overlays, lower thirds and stream alerts.
 
 **Captions:** burned into the picture as you see them in the player, and optionally saved next to the video as SRT and VTT files.

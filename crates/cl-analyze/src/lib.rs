@@ -182,8 +182,9 @@ impl Models {
             cands.push(d.join(name));
         }
         cands.push(self.dir.join(name));
-        if let Ok(rd) = std::fs::read_dir(self.dir.join("ort")) {
-            for e in rd.flatten() {
+        // the downloaded ZIP is removed last: still there, the unpacked files may be incomplete
+        if !self.dir.join("onnxruntime.zip").is_file() {
+            for e in std::fs::read_dir(self.dir.join("ort")).into_iter().flatten().flatten() {
                 cands.push(e.path().join("lib").join(name));
             }
         }

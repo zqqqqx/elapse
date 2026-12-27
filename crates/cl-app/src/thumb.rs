@@ -334,9 +334,13 @@ impl App {
         self.save_last_used();
     }
 
-    /// Render the thumbnail with the current settings to `out` (in the background)
-    pub fn thumb_save(&mut self, ctx: &egui::Context, out: PathBuf) {
-        let (Some(want), Some(w)) = (self.thumb_want(), self.thumb.as_ref()) else { return };
+    /// Render the thumbnail with the current settings to `out` (in the background).
+    /// `false`: refused, `out` is one of the project's media.
+    pub fn thumb_save(&mut self, ctx: &egui::Context, out: PathBuf) -> bool {
+        if self.refuse_own_media(&out) {
+            return false;
+        }
+        let (Some(want), Some(w)) = (self.thumb_want(), self.thumb.as_ref()) else { return true };
         let (src, fonts, models, dir) = (self.project.closed().into_owned(), self.font_files(), self.thumb_models(), w.dir.clone());
         self.tasks.spawn(ctx, "thumb:save", "Creating thumbnail …", move |_, cancel| {
             match render(&src, &want, &fonts, models.as_ref(), dir.path(), &out, cancel) {
@@ -347,6 +351,7 @@ impl App {
                 Err(e) => TaskDone::Failed(e),
             }
         });
+        true
     }
 
     /// Re-render the preview when the state has changed and has been quiet for 0.25 s; the last
@@ -500,8 +505,7 @@ impl App {
                 .add_filter("PNG", &["png"])
                 .save_file()
             {
-                self.thumb_save(ctx, out);
-                open = false;
+                open &= !self.thumb_save(ctx, out);
             }
         }
         if !open {

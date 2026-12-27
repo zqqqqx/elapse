@@ -3,7 +3,9 @@
 //! scene detection, audio tools, voice filters, beats and model management.
 
 use std::hash::{Hash, Hasher};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 use cl_core::*;
 use eframe::egui::{self, vec2, Color32, Rect, RichText, Stroke};
@@ -468,6 +470,8 @@ impl App {
             self.need_models(&["onnxruntime"]);
             return;
         }
+        // a run cancelled a moment ago must not block this one
+        self.tasks.retire("captions");
         let models = self.models();
         let pre = self.caption_preset();
         let opt = cl_analyze::asr::Options {
@@ -524,29 +528,12 @@ impl App {
                     "captions",
                     "Recognizing speech …",
                     move |p, cancel| {
-                        // mix the audio of the whole timeline
-                        let dir = std::env::temp_dir()
-                            .join(format!("cutline-asr-{}", std::process::id()));
-                        let _ = std::fs::create_dir_all(&dir);
-                        let wav = dir.join("mix.wav");
-                        let mut s = cl_export::ExportSettings::from_project(&project);
-                        s.format = cl_export::Format::Wav;
-                        let none = |_: Option<&str>| None;
-                        let res = cl_export::build(&project, &s, &none, &wav)
-                            .map_err(|e| e.to_string())
-                            .and_then(|job| {
-                                cl_export::run(
-                                    &job,
-                                    std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                                    |x| p(x * 0.1),
-                                )
-                                .map_err(|e| e.to_string())
-                            })
-                            .and_then(|_| {
+                        let res = caption_mix(&project, cancel, |x| p(x * 0.1))
+                            .and_then(|dir| {
                                 let dur = project.duration().as_secs_f64();
                                 cl_analyze::asr::transcribe(
                                     &models,
-                                    &wav,
+                                    &dir.path().join(MIX_WAV),
                                     0.0,
                                     dur,
                                     &opt,
@@ -554,7 +541,6 @@ impl App {
                                     cancel,
                                 )
                             });
-                        let _ = std::fs::remove_dir_all(&dir);
                         match res {
                             Ok((eng, segs)) => TaskDone::Captions {
                                 segments: segs,
@@ -1114,6 +1100,8 @@ impl App {
                 ui.add_space(6.0);
                 ui.label(RichText::new(crate::tr("Style")).small().color(theme::TEXT_DIM()));
                 self.caption_preset_picker(ui);
+                // cancelled: the button is back at once, also while the old run still ends
+                self.tasks.retire("captions");
                 if !task_bar(ui, self, "captions")
                     && ui
                         .add_sized(
@@ -1157,6 +1145,7 @@ impl App {
                     .add_filter("WebVTT", &["vtt"])
                     .set_file_name(format!("{}.srt", self.project.name))
                     .save_file()
+                    .filter(|f| !self.refuse_own_media(f))
                 {
                     match std::fs::write(&f, cl_export::subtitles_for(&self.root_view().0, &f)) {
                         Ok(()) => self.toast("Captions saved"),
@@ -1692,31 +1681,58 @@ impl App {
             move |p, cancel| {
                 let n = files.len() as f32;
                 for (i, (rel, url)) in files.iter().enumerate() {
-                    let dest = dir.join(rel);
-                    if dest.is_file() {
-                        continue;
-                    }
-                    let r = cl_update::download_to(
-                        url,
-                        &dest,
-                        |d, t| p((i as f32 + if t > 0 { d as f32 / t as f32 } else { 0.0 }) / n),
-                        cancel,
-                    );
-                    if let Err(e) = r {
-                        return TaskDone::Failed(format!("Download: {e}"));
-                    }
-                    if rel.ends_with(".zip") {
-                        let r = cl_update::extract_zip(&dest, &dir.join("ort"));
-                        let _ = std::fs::remove_file(&dest);
-                        if let Err(e) = r {
-                            return TaskDone::Failed(e);
-                        }
+                    let progress = |d, t| p((i as f32 + if t > 0 { d as f32 / t as f32 } else { 0.0 }) / n);
+                    if let Err(e) = install_model_file(&dir, rel, url, progress, cancel) {
+                        return TaskDone::Failed(e);
                     }
                 }
                 TaskDone::Model { id }
             },
         );
     }
+}
+
+/// Load one file of a model package into `dir`. A ZIP (ONNX Runtime) is unpacked beside `ort` and
+/// takes its place only when complete. The ZIP goes last: while it is there, the install is
+/// unfinished (see `Models::ort_dll`) and goes on with it if its checksum is right.
+fn install_model_file(dir: &Path, rel: &str, url: &str, progress: impl FnMut(u64, u64), cancel: &AtomicBool) -> std::result::Result<(), String> {
+    let dest = dir.join(rel);
+    let zip = rel.ends_with(".zip");
+    if !zip && dest.is_file() {
+        return Ok(());
+    }
+    if !(zip && cl_update::sha_matches(url, &dest)) {
+        cl_update::download_to(url, &dest, progress, cancel).map_err(|e| format!("Download: {e}"))?;
+    }
+    if zip {
+        let (part, ort) = (dir.join("ort.part"), dir.join("ort"));
+        let io = |e: std::io::Error| e.to_string();
+        if part.exists() {
+            std::fs::remove_dir_all(&part).map_err(io)?;
+        }
+        cl_update::extract_zip(&dest, &part)?;
+        if ort.exists() {
+            std::fs::remove_dir_all(&ort).map_err(io)?;
+        }
+        std::fs::rename(&part, &ort).map_err(io)?;
+        std::fs::remove_file(&dest).map_err(io)?;
+    }
+    Ok(())
+}
+
+/// File in the folder of [`caption_mix`]
+const MIX_WAV: &str = "mix.wav";
+
+/// Audio of the whole timeline as a WAV for the speech recognition, in a folder of its own that goes
+/// away on drop: a cancelled run that still ends must not take the file of the next one. The name
+/// carries the process id for the cleanup after a crash (`update::cleanup_temp`).
+fn caption_mix(project: &Project, cancel: &Arc<AtomicBool>, progress: impl FnMut(f32)) -> std::result::Result<tempfile::TempDir, String> {
+    let dir = tempfile::Builder::new().prefix(&format!("elapse-asr-{}-", std::process::id())).tempdir().map_err(|e| e.to_string())?;
+    let mut s = cl_export::ExportSettings::from_project(project);
+    s.format = cl_export::Format::Wav;
+    let job = cl_export::build(project, &s, &|_| None, &dir.path().join(MIX_WAV)).map_err(|e| e.to_string())?;
+    cl_export::run(&job, cancel.clone(), progress).map_err(|e| e.to_string())?;
+    Ok(dir)
 }
 
 /// Audio tools for clips and voiceover: noise, sound, audio filters, voice filters.
@@ -1894,6 +1910,90 @@ mod tests {
         }
         for other in [[0xe0, 0x20, 0x20], [0xff; 3], [0; 3]] {
             assert_eq!(click(other), 0.5, "{other:?}");
+        }
+    }
+
+    /// Bug (review): an install of ONNX Runtime interrupted while unpacking could never be finished
+    /// (the ZIP was there, so unpacking was skipped too), and its half-written library counted.
+    #[test]
+    fn interrupted_runtime_install_is_finished_from_the_checked_zip() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let name = if cfg!(windows) { "onnxruntime.dll" } else if cfg!(target_os = "macos") { "libonnxruntime.dylib" } else { "libonnxruntime.so" };
+        let zip = d.join("onnxruntime.zip");
+        let mut w = zip::ZipWriter::new(std::fs::File::create(&zip).unwrap());
+        w.start_file(format!("onnxruntime-1/lib/{name}"), zip::write::SimpleFileOptions::default()).unwrap();
+        std::io::Write::write_all(&mut w, b"whole library").unwrap();
+        w.finish().unwrap();
+        // nobody listens there: a download fails
+        let url = format!("http://127.0.0.1:9/ort.zip#sha256={}", cl_update::sha256_hex(&std::fs::read(&zip).unwrap()));
+        let lib = d.join("ort").join("onnxruntime-1").join("lib").join(name);
+        std::fs::create_dir_all(lib.parent().unwrap()).unwrap();
+        std::fs::write(&lib, b"whole").unwrap();
+        let models = cl_analyze::Models::new(d);
+        let found = || models.ort_dll().filter(|f| f.starts_with(d));
+        let install = || install_model_file(d, "onnxruntime.zip", &url, |_, _| {}, &AtomicBool::new(false));
+        assert_eq!(found(), None, "half-written library counts as installed");
+        assert_eq!(install(), Ok(()));
+        assert_eq!(found().as_ref(), Some(&lib));
+        assert_eq!(std::fs::read(&lib).unwrap(), b"whole library");
+        assert!(!zip.exists() && !d.join("ort.part").exists());
+        // a damaged leftover ZIP is not unpacked but loaded again (here: fails), the library stays
+        std::fs::write(&zip, b"PK damaged").unwrap();
+        assert!(install().unwrap_err().starts_with("Download: "));
+        assert_eq!(std::fs::read(&lib).unwrap(), b"whole library");
+    }
+
+    fn text_project(secs: f64) -> Project {
+        let mut p = Project::new("Captions");
+        let mut t = Track::new(TrackKind::Text);
+        t.clips.push(Clip::new(ClipContent::Text(Default::default()), Time::ZERO, Time::from_secs_f64(secs)));
+        p.timeline.tracks.push(t);
+        p
+    }
+
+    /// Bug (review): cancelling captions did not reach FFmpeg, the whole timeline was mixed anyway.
+    #[test]
+    fn cancel_stops_the_mix_for_captions() {
+        if !cl_media::test_tools() {
+            return;
+        }
+        let p = text_project(2.0);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (a, b) = (caption_mix(&p, &cancel, |_| {}).unwrap(), caption_mix(&p, &cancel, |_| {}).unwrap());
+        assert!(a.path().join(MIX_WAV).is_file() && b.path().join(MIX_WAV).is_file());
+        assert_ne!(a.path(), b.path(), "each run has its own folder");
+        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(caption_mix(&p, &cancel, |_| {}).err().as_deref(), Some("Canceled"));
+    }
+
+    /// Bug (review): after a cancel a new start did nothing until the old run had really ended.
+    #[test]
+    fn captions_start_again_right_after_a_cancel() {
+        let ctx = egui::Context::default();
+        let mut app = crate::saving::tests::test_app();
+        std::fs::create_dir_all(crate::paths::models_dir()).unwrap();
+        std::fs::write(crate::paths::models_dir().join("ggml-base.bin"), b"no model").unwrap();
+        app.project = text_project(1.0);
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        app.tasks.spawn(&ctx, "captions", "old", move |_, _| {
+            let _ = wait.recv();
+            TaskDone::Failed("Canceled".into())
+        });
+        let old = app.tasks.running("captions").unwrap().id;
+        app.start_captions(&ctx, None);
+        assert_eq!(app.tasks.running("captions").unwrap().id, old, "still running: no second one");
+        app.tasks.running("captions").unwrap().cancel();
+        app.start_captions(&ctx, None);
+        let new = app.tasks.running("captions").expect("new run");
+        assert_ne!(new.id, old);
+        new.cancel();
+        go.send(()).unwrap();
+        let t0 = std::time::Instant::now();
+        while !app.tasks.list.is_empty() {
+            assert!(t0.elapsed().as_secs() < 60, "runs did not end");
+            app.poll_tasks();
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
 

@@ -314,9 +314,9 @@ pub fn startup_cleanup() {
 
 /// Work folders of audio preview, export, Whisper and thumbnail are only left behind after a crash or a
 /// forced quit. Only own folders unchanged for longer than `age` are removed – running instances do
-/// not use their folders that long. Export folders carry the process id (`elapse-export-<pid>-…`,
-/// can be GBs): removed at once when that process is gone, never while it runs. Versions up to
-/// 0.28 named them `cutline-…`.
+/// not use their folders that long. Export and caption folders carry the process id
+/// (`elapse-export-<pid>-…`, `elapse-asr-<pid>-…`, can be GBs): removed at once when that process is
+/// gone, never while it runs. Versions up to 0.28 named them `cutline-…`, up to 0.30 `cutline-asr-<pid>`.
 fn cleanup_temp(dir: &std::path::Path, age: std::time::Duration) {
     const OWN: [&str; 8] = [
         "elapse-audio-", "elapse-export-", "elapse-whisper-", "elapse-thumb",
@@ -325,11 +325,11 @@ fn cleanup_temp(dir: &std::path::Path, age: std::time::Duration) {
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         let own = OWN.iter().any(|p| name.starts_with(p));
-        let pid = name
-            .strip_prefix("elapse-export-")
-            .or_else(|| name.strip_prefix("cutline-export-"))
-            .and_then(|r| r.split_once('-'))
-            .and_then(|(n, _)| n.parse::<u32>().ok());
+        let pid = ["elapse-export-", "cutline-export-", "elapse-asr-", "cutline-asr-"]
+            .iter()
+            .find_map(|p| name.strip_prefix(p))
+            .and_then(|r| r.split('-').next())
+            .and_then(|n| n.parse::<u32>().ok());
         if let Some(pid) = pid {
             if !crate::paths::pid_alive(pid) && e.path().is_dir() {
                 let _ = std::fs::remove_dir_all(e.path());
@@ -368,6 +368,24 @@ mod temp_tests {
         let mut left: Vec<String> = std::fs::read_dir(t.path()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         left.sort();
         assert_eq!(left, ["cutline-export-datei", "cutline-models", "other"]);
+    }
+
+    /// Bug (review): the audio mix of a caption run cut off by a crash stayed in %TEMP% for good.
+    #[test]
+    fn cleanup_temp_removes_caption_dirs_of_ended_processes_only() {
+        let t = tempfile::tempdir().unwrap();
+        let mut child = if cfg!(windows) { std::process::Command::new("cmd").args(["/C", "exit"]).spawn() } else { std::process::Command::new("true").spawn() }.unwrap();
+        let (me, dead) = (std::process::id(), child.id());
+        child.wait().unwrap();
+        let dirs = |pid: u32| [format!("cutline-asr-{pid}"), format!("elapse-asr-{pid}-AbC123")];
+        for d in dirs(me).iter().chain(&dirs(dead)) {
+            std::fs::create_dir(t.path().join(d)).unwrap();
+            std::fs::write(t.path().join(d).join("mix.wav"), "x").unwrap();
+            crate::paths::set_age(&t.path().join(d), 7200);
+        }
+        super::cleanup_temp(t.path(), std::time::Duration::from_secs(3600));
+        assert!(dirs(dead).iter().all(|d| !t.path().join(d).exists()), "left by an ended process");
+        assert!(dirs(me).iter().all(|d| t.path().join(d).join("mix.wav").exists()), "in use by a running one");
     }
 
     #[test]

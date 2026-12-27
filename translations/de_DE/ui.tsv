@@ -95,6 +95,7 @@ Delete project?	Projekt löschen?
 “{}” will be moved to the Elapse trash. Your media files stay untouched.	„{}“ wird in den Elapse-Papierkorb verschoben. Deine Medien-Dateien bleiben unverändert.
 Trash	Papierkorb
 Project moved to trash	Projekt in den Papierkorb verschoben
+Could not move the project to the trash: {}	Projekt konnte nicht in den Papierkorb verschoben werden: {}
 Elapse project	Elapse-Projekt
 Project saved: {}	Projekt gespeichert: {}
 Missing fonts: {}	Fehlende Schriften: {}
@@ -1542,6 +1543,10 @@ Switch project to 9:16	Projekt auf 9:16 umstellen
 File already exists	Datei existiert bereits
 Overwrite	Überschreiben
 Different name	Anderen Namen
+Defaults	Standard
+Back to the default export settings	Zurück zu den Standardeinstellungen für den Export
+File is part of the project	Datei gehört zum Projekt
+This file is part of the project and is never overwritten. Choose another name.	Diese Datei gehört zum Projekt und wird nie überschrieben. Wähle einen anderen Namen.
 {} clips on other tracks removed as well (move everything)	{} Clips auf anderen Spuren mit entfernt (Alles mitziehen)
 Intro title	Intro-Titel
 End card	Endkarte
