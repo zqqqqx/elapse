@@ -8,6 +8,24 @@
 ### English
 
 **New**
+
+**Improved**
+
+**Fixed**
+
+### Deutsch
+
+**Neu**
+
+**Verbessert**
+
+**Behoben**
+
+## 0.31.0 – 2026-12-27
+
+### English
+
+**New**
 - **Cut out any color.** Besides green and blue screens, **Smart → Cutout → Color** now removes white, black, red or any other color, without taking skin or half the picture along. Muted and pale green screens work better, transparent images stay transparent, and the eyedropper picks the right color on clips with a filter or adjustments. **Spill** can be set for green and blue screens only, where it has an effect.
 - **Crop with one click.** Select a video or image and click **Crop** above the timeline. You can give it a shortcut, too.
 - **Side buttons of the mouse.** Hold back or forward to scroll the timeline, or assign the buttons to other actions in **Settings → Keyboard shortcuts**.
@@ -17,7 +35,7 @@
 - **Export remembers your choices.** Resolution, frame rate, format and the other settings of your last export are set the next time, as far as they fit the project.
 - **Clearer timeline.** A small gap separates clips that touch, and the waveform grows with taller video tracks.
 - **Agents work more reliably.** Checking cuts shows the serious problems first, and the film strip is right even with very short clips.
-- **The connection to agents is more robust.** For long tasks the agent gets a job number and fetches the result later, and a repeated request is carried out only once. Canceling an agent's job also stops the export or cut it started. Once you switch to “Read only” or turn the interface off, no late changes come in.
+- **The connection to agents is more robust.** For long tasks the agent gets a job number and fetches the result later, and a repeated request is carried out only once. Answers are sent in one piece. Canceling an agent's job also stops the export or cut it started. Once you switch to “Read only” or turn the interface off, no late changes come in.
 
 **Fixed**
 - **The preview matches the export.** Effects look the same in both, and 4K and 720p exports now look like Full HD, text shadows included. Several effects on top of each other all count, and photos, reversed clips and clips with a speed curve no longer flash up without their filter at a cut. Pictures with transparency, fading texts and cross-fades are no longer too bright in the preview, and a transition played again no longer starts with its old end picture.
@@ -49,7 +67,7 @@
 - **Der Export merkt sich deine Auswahl.** Auflösung, Bildrate, Format und die übrigen Einstellungen deines letzten Exports sind beim nächsten Mal schon gesetzt, soweit sie zum Projekt passen.
 - **Übersichtlichere Zeitleiste.** Eine kleine Lücke trennt Clips, die sich berühren, und die Wellenform wächst mit höheren Videospuren.
 - **Agenten arbeiten zuverlässiger.** Die Schnittprüfung zeigt ernste Probleme zuerst, und der Filmstreifen stimmt auch bei sehr kurzen Clips.
-- **Die Verbindung zu Agenten ist robuster.** Für lange Aufgaben bekommt der Agent eine Auftragsnummer und holt das Ergebnis später ab, und eine wiederholte Anfrage wird nur einmal ausgeführt. Brichst du den Auftrag eines Agenten ab, stoppt auch der Export oder Schnitt, den er gestartet hat. Sobald du auf „Nur lesen“ stellst oder die Schnittstelle ausschaltest, kommen keine späten Änderungen mehr an.
+- **Die Verbindung zu Agenten ist robuster.** Für lange Aufgaben bekommt der Agent eine Auftragsnummer und holt das Ergebnis später ab, und eine wiederholte Anfrage wird nur einmal ausgeführt. Antworten werden in einem Stück gesendet. Brichst du den Auftrag eines Agenten ab, stoppt auch der Export oder Schnitt, den er gestartet hat. Sobald du auf „Nur lesen“ stellst oder die Schnittstelle ausschaltest, kommen keine späten Änderungen mehr an.
 
 **Behoben**
 - **Die Vorschau entspricht dem Export.** Effekte sehen in beiden gleich aus, und 4K- und 720p-Exporte sehen jetzt aus wie Full HD, auch bei Textschatten. Mehrere Effekte übereinander zählen alle, und Fotos, rückwärts laufende Clips und Clips mit Tempokurve blitzen an einem Schnitt nicht mehr ohne ihren Filter auf. Bilder mit Transparenz, ein- und ausblendende Texte und Überblendungen sind in der Vorschau nicht mehr zu hell, und ein erneut abgespielter Übergang beginnt nicht mehr mit seinem alten Endbild.
