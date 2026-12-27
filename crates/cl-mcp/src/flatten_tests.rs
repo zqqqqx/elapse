@@ -440,12 +440,14 @@ fn compound_clips_go_in_and_an_open_one_is_refused() {
     assert_same(&was, &finished(&r.project(), r.dir.path()));
 }
 
-/// Starts the job and changes something while it renders
+/// Starts the job and changes something before it is done
 fn meanwhile(r: &Rig, f: impl FnOnce(u64)) -> Result<Value, String> {
+    let held = r.s.jobs.hold();
     let j = raw(&r.s, "flatten", json!({"from": 1.0, "to": 3.0, "wait": 0}));
     let v = answer(&j);
     assert_eq!(v["status"], "running", "{v}");
     f(v["job_id"].as_u64().unwrap());
+    drop(held);
     done(&r.s, j)
 }
 

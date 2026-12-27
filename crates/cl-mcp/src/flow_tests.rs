@@ -228,10 +228,12 @@ fn a_job_stays_visible_until_it_is_done() {
     let Some(r) = rig() else { return };
     let s = &r.s;
     let seq = s.activity.since(0).last().unwrap().seq;
+    let held = s.jobs.hold();
     let j = raw(s, "export", json!({"path": r.dir.path().join("a.mp4"), "wait": 0}));
     let v: Value = serde_json::from_str(j["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(v["status"], "running", "{v}");
     assert!(s.activity.since(seq).iter().any(|e| e.kind == activity::Kind::Export && e.ended.is_none()));
+    drop(held);
     ok(s, "job_status", json!({"job_id": v["job_id"]}));
     // the callback comes right after the result
     let until = std::time::Instant::now() + crate::tests::LIMIT;
@@ -1484,22 +1486,16 @@ fn a_broken_compound_does_not_hide_the_other_scenes() {
     std::fs::remove_file(&gone).unwrap();
     let v = ok(&s, "find_scenes", json!({}));
     assert!(v["scenes"].as_array().unwrap().len() == 48 && v["unreadable"] == json!(["Broken scene"]), "{v}");
-    // canceling still ends it
-    let v = ok_now(&s, "find_scenes", json!({"wait": 0}));
-    ok_now(&s, "cancel_job", json!({"job_id": v["job_id"]}));
-    let e = loop {
-        let r = raw(&s, "job_status", json!({"job_id": v["job_id"]}));
-        if r["isError"] == true {
-            break r["content"][0]["text"].as_str().unwrap().to_string();
-        }
-        assert!(r["content"][0]["text"].as_str().unwrap().contains("running"), "{r}");
-    };
-    assert_eq!(e, "Canceled");
-}
-fn ok_now(s: &McpServer, name: &str, args: Value) -> Value {
-    let r = raw(s, name, args);
-    assert_eq!(r["isError"], false, "{r}");
-    serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap()
+    // canceling still ends it, and is not taken for a clip that cannot be rendered. Canceled from its
+    // first moment on, like every job of a canceled one: later it could be done already.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _outer = jobs::Job::start("outer", move |job| {
+        job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        tx.send(raw(&s, "find_scenes", json!({"wait": 25}))).unwrap();
+        Err("Canceled".into())
+    }).unwrap();
+    let r = rx.recv_timeout(std::time::Duration::from_secs(60)).unwrap();
+    assert!(r["isError"] == true && r["content"][0]["text"] == "Canceled", "{r}");
 }
 
 /// Bug: after the export the whole file was read once more without any progress and without an end.

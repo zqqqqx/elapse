@@ -2978,7 +2978,8 @@ fn cancel_stops_the_whole_group_without_half_files() {
     let home = TestHome::new();
     let dir = &home.dir;
     let ctx = egui::Context::default();
-    let p = text_project("Film", "one", 8.0);
+    // an hour: no part is finished before the cancel lands, however late it comes
+    let p = text_project("Film", "one", 3600.0);
     let folder = dir.path().join("Film");
     // cancelled at once (during preparation): `poll` reports right away, the thread cleans up only
     // afterwards. A new export started at once into the same folder must not be hit by this cleanup

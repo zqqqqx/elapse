@@ -123,11 +123,26 @@ impl Default for State {
 }
 
 #[derive(Default)]
-pub struct Jobs(Mutex<State>);
+pub struct Jobs(Mutex<State>, #[cfg(test)] Arc<Mutex<()>>);
 
 impl Jobs {
+    /// Jobs of [`Self::run`] do not begin as long as this is held: what a test does while one runs
+    /// must not depend on how fast it is.
+    #[cfg(test)]
+    pub fn hold(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.1.lock().unwrap()
+    }
+
     /// Run `f` in the background; answer with its result if it is done within `wait` seconds.
     pub fn run(&self, what: &'static str, wait: f64, f: impl FnOnce(&Job) -> Result<Out, String> + Send + 'static) -> Result<Out, ToolErr> {
+        #[cfg(test)]
+        let f = {
+            let hold = self.1.clone();
+            move |job: &Job| {
+                drop(hold.lock());
+                f(job)
+            }
+        };
         let job = Job::start(what, f)?;
         self.number(&job);
         self.answer(&job, Duration::from_secs_f64(wait.clamp(0.0, MAX_WAIT)), true)
