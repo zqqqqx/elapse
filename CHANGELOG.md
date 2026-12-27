@@ -16,7 +16,8 @@
 **Improved**
 - **Export remembers your choices.** Resolution, frame rate, format and the other settings of your last export are set the next time, as far as they fit the project.
 - **Clearer timeline.** A small gap separates clips that touch, and the waveform grows with taller video tracks.
-- **Agents work more reliably.** Checking cuts shows the serious problems first, the film strip is right even with very short clips, and a lost answer no longer leads to the same change twice.
+- **Agents work more reliably.** Checking cuts shows the serious problems first, and the film strip is right even with very short clips.
+- **The connection to agents is more robust.** Long calls return a job number, and a repeated call with the same `request_id` is done only once. Canceling an agent's job also stops the export or cut it started. Once you switch to read-only or off, no late changes come in.
 
 **Fixed**
 - **The preview matches the export.** Filters and effects are there from the first frame after a cut, several on top of each other all count, and blur, other effects and text shadows have the same strength in every size.
@@ -41,7 +42,8 @@
 **Verbessert**
 - **Der Export merkt sich deine Auswahl.** Auflösung, Bildrate, Format und die übrigen Einstellungen deines letzten Exports sind beim nächsten Mal schon gesetzt, soweit sie zum Projekt passen.
 - **Übersichtlichere Zeitleiste.** Eine kleine Lücke trennt Clips, die sich berühren, und die Wellenform wächst mit höheren Videospuren.
-- **Agenten arbeiten zuverlässiger.** Die Schnittprüfung zeigt ernste Probleme zuerst, der Filmstreifen stimmt auch bei sehr kurzen Clips, und eine verlorene Antwort führt nicht mehr dazu, dass dieselbe Änderung zweimal passiert.
+- **Agenten arbeiten zuverlässiger.** Die Schnittprüfung zeigt ernste Probleme zuerst, und der Filmstreifen stimmt auch bei sehr kurzen Clips.
+- **Die Verbindung zu Agenten ist robuster.** Lange Aufrufe liefern eine Auftragsnummer, und ein wiederholter Aufruf mit derselben `request_id` wird nur einmal ausgeführt. Brichst du den Auftrag eines Agenten ab, stoppt auch der Export oder Schnitt, den er gestartet hat. Sobald du auf Nur-Lesen oder Aus stellst, kommen keine späten Änderungen mehr an.
 
 **Behoben**
 - **Die Vorschau entspricht dem Export.** Filter und Effekte sind ab dem ersten Bild nach einem Schnitt da, mehrere übereinander zählen alle, und Unschärfe, andere Effekte und Textschatten sind in jeder Größe gleich stark.
