@@ -1797,8 +1797,11 @@ pub(crate) fn audio_part(
         graph.push(format!("anullsrc=r=48000:cl=stereo,atrim=0:{dur},aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[afull]"));
         let ins: String = labels.iter().map(|l| format!("[{l}]")).chain(["[afull]".to_string()]).collect();
         let limit = if o.limiter { format!("{},", limiter()) } else { String::new() };
+        // time from the sample count: up to at least FFmpeg 9.1 amix can lose its timestamps when the first
+        // input ends (a matter of timing), and atrim then drops the 239 samples the limiter held back.
+        // Rounded: asetpts cuts off, and a time one sample low is a jump to the limiter (same loss)
         graph.push(format!(
-            "{ins}amix=inputs={}:normalize=0:duration=longest,{limit}apad=whole_dur={dur},atrim=0:{dur},aformat=sample_fmts=fltp:channel_layouts=stereo[aout]",
+            "{ins}amix=inputs={}:normalize=0:duration=longest,asetpts=round(N/SR/TB),{limit}apad=whole_dur={dur},atrim=0:{dur},aformat=sample_fmts=fltp:channel_layouts=stereo[aout]",
             labels.len() + 1,
         ));
     }
@@ -1816,6 +1819,48 @@ pub(crate) const LIMIT_DB: f64 = -1.5;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Bug: exports were now and then 239 samples (5 ms) short at the end. `amix` lost its timestamps
+    /// for the rest of the mix if another clip delivered sound just as the first one ran out. With
+    /// both clips on one input (`shared`) that happens every time, otherwise only by chance.
+    #[test]
+    fn mix_keeps_its_time_after_the_first_clip_ends() {
+        if !cl_media::test_tools() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("tone.wav");
+        let o = cl_media::ffmpeg_command().unwrap().args(["-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=440:r=48000:d=9", "-ac", "2"]).arg(&src).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let m = cl_media::probe(&src).unwrap();
+        // first: a whole number of FFmpeg's frames (1024 or more samples), the end shows only with the
+        // next one. Second: a cut at 29.97 fps, where n/48000·48000 comes out just below n; rounded
+        // down, the limiter saw a jump and the end was lost every time.
+        for (first, all) in [(40_960, 144_000), (192_192, 384_384)] {
+            let mut p = Project::new("Mix");
+            for samples in [first, all] {
+                let mut t = Track::new(TrackKind::Audio);
+                t.clips.push(Clip::new(ClipContent::Media { media: m.id, kind: MediaKind::Audio }, Time::ZERO, Time::from_secs_f64(samples as f64 / 48_000.0)));
+                p.timeline.tracks.push(t);
+            }
+            p.media.push(m.clone());
+            let end = p.duration();
+            for limiter in [true, false] {
+                let what = format!("{first} of {all}, limiter {limiter}");
+                let (mut inputs, mut n, mut graph) = (Vec::new(), 0, Vec::new());
+                let out = audio_part(&p, Time::ZERO, end, &mut inputs, &mut n, &mut graph, AudioOpts { wait_probe: true, limiter, shared: true, ..Default::default() });
+                graph.push(format!("[{out}]ashowinfo[o]"));
+                let o = cl_media::ffmpeg_command().unwrap().args(["-v", "info", "-nostdin"]).args(&inputs).args(["-filter_complex", &graph.join(";"), "-map", "[o]", "-f", "f32le", "-"]).output().unwrap();
+                let log = String::from_utf8_lossy(&o.stderr);
+                assert!(o.status.success(), "{log}");
+                assert_eq!(o.stdout.len() / 8, all, "samples, {what}");
+                assert!(!log.contains("pts:NOPTS"), "sound without a time, {what}");
+                // the last 5 ms are the clip's, not padding: the tone (1/8) spread to two channels
+                let peak = o.stdout[(all - 239) * 8..].chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]).abs()).fold(0.0, f32::max);
+                assert!((peak - 0.125 / 2f32.sqrt()).abs() < 1e-3, "end, {what}: {peak}");
+            }
+        }
+    }
 
     /// The filters on flat 8-bit RGB colours with the real FFmpeg: per channel what `Blend::mix` says
     /// (opaque sprite, and the mode's neutral colour as the export's empty sprite frame gives it).
