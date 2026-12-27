@@ -6,6 +6,7 @@
 use std::hash::{Hash, Hasher};
 
 use cl_core::*;
+use cl_fx::ElementFx;
 use eframe::egui::{self, pos2, vec2, Color32, Rect, RichText};
 
 use crate::app::{App, DragAsset};
@@ -42,14 +43,18 @@ pub struct ShaderPreview {
     cpu: std::collections::HashMap<ClipId, (u64, std::sync::Arc<cl_media::RgbaFrame>)>,
     /// blends in the background (blending costs 10–150 ms per frame on the CPU)
     mixer: Option<Mixer>,
-    /// requested blend (at most one) and the finished one not yet taken over
-    pending: Option<u64>,
+    /// requested blend (at most one) with its transition, `None` once that was left: the result is
+    /// dropped then; and the finished one not yet taken over
+    pending: Option<(u64, Option<(ClipId, ClipId)>)>,
     ready: Option<MixDone>,
     /// besides the clips with a transition: keep these frames too (versions with effect elements)
     wanted: Vec<ClipId>,
+    /// likewise frames delivered only once, maybe long before their transition (photos)
+    keep: Vec<ClipId>,
     tex: Option<egui::TextureHandle>,
-    /// blended versions with the effect elements on top: (texture, mask, strength)
-    fx: Vec<(egui::TextureHandle, Option<Mask>, f32)>,
+    /// blended versions with masked effect elements (numbers as in [`fx_versions`]), and the elements
+    fx: Vec<(u32, egui::TextureHandle)>,
+    softs: Vec<(Option<Mask>, f32)>,
     /// last blended: all inputs (frames, position, area, progress)
     last: Option<u64>,
     /// currently shown instead of A and B: (A, B)
@@ -106,59 +111,64 @@ impl ShaderPreview {
     }
 }
 
-/// Blend job for the background thread: frame pairs (clips, then versions with effect elements)
-/// with position, area and progress.
+/// Blend job for the background thread: frame pairs (one per version, see [`fx_versions`]) with
+/// position, area and progress.
 struct MixJob {
     id: u64,
     pair: (ClipId, ClipId),
     plan: cl_fx::catalog::TransitionPlan,
     frames: Vec<(std::sync::Arc<cl_media::RgbaFrame>, std::sync::Arc<cl_media::RgbaFrame>)>,
-    /// per frame pair from the second on: mask and strength of the effect element
-    sets: Vec<(Option<Mask>, f32)>,
+    /// number of the version per frame pair, and the soft effect elements
+    sets: Vec<u32>,
+    softs: Vec<(Option<Mask>, f32)>,
     ev: (Evaluated, Evaluated),
     size: (u32, u32),
     proj: (f32, f32),
     p: f32,
 }
 
-/// Finished blend: blended frame (unmasked elements included), then per masked element
-/// its blended version. Empty if blending failed.
+/// Finished blend: blended frame (unmasked elements included), then its versions with the masked
+/// elements `softs`. Empty if blending failed.
 struct MixDone {
     id: u64,
     pair: (ClipId, ClipId),
-    images: Vec<egui::ColorImage>,
-    masked: Vec<(Option<Mask>, f32)>,
+    images: Vec<(u32, egui::ColorImage)>,
+    softs: Vec<(Option<Mask>, f32)>,
     secs: f64,
 }
 
 fn run_mix(j: MixJob) -> MixDone {
     let t0 = std::time::Instant::now();
-    let (cw, ch) = j.size;
-    let mixed: Option<Vec<Vec<u8>>> = j
-        .frames
-        .iter()
-        .map(|(fa, fb)| mix_layers(&j.plan, (fa, &j.ev.0), (fb, &j.ev.1), (cw, ch), j.proj, j.p))
-        .collect();
-    let (mut images, mut masked) = (Vec::new(), Vec::new());
-    if let Some(mixed) = mixed {
-        // include unmasked elements in the blended frame, masked ones are drawn in the shape by `draw_layers`
-        let mut it = mixed.into_iter();
-        let mut base = it.next().unwrap_or_default();
-        let mut rest = Vec::new();
-        for (img, x) in it.zip(&j.sets) {
-            if x.0.is_none() {
-                fold_fx(&mut base, &img, x.1);
-            } else {
-                rest.push(img);
-                masked.push(*x);
+    let (images, softs) = mix_versions(&j).unwrap_or_default();
+    let (width, height) = j.size;
+    let images = images.into_iter().map(|(set, data)| (set, crate::preview::to_color_image(&cl_media::RgbaFrame { width, height, data }))).collect();
+    MixDone { id: j.id, pair: j.pair, images, softs, secs: t0.elapsed().as_secs_f64() }
+}
+
+/// Blend all versions of a job. Unmasked elements are folded in here; left are the versions with the
+/// masked elements, which are drawn in their shape (see [`fx_paint`]).
+#[allow(clippy::type_complexity)]
+fn mix_versions(j: &MixJob) -> Option<(Vec<(u32, Vec<u8>)>, Vec<(Option<Mask>, f32)>)> {
+    let mut imgs = Vec::new();
+    for (set, (fa, fb)) in j.sets.iter().zip(&j.frames) {
+        imgs.push((*set, mix_layers(&j.plan, (fa, &j.ev.0), (fb, &j.ev.1), j.size, j.proj, j.p)?));
+    }
+    let mut softs = j.softs.clone();
+    // from the last one: the numbers of the remaining elements move down
+    for i in (0..softs.len().min(MAX_SOFT)).rev().filter(|i| j.softs[*i].0.is_none()) {
+        let k = softs.remove(i).1;
+        let (with, mut rest): (Vec<_>, Vec<_>) = imgs.into_iter().partition(|x| has(x.0, i));
+        for (set, img) in with {
+            if let Some(base) = rest.iter_mut().find(|x| x.0 == set ^ (1 << i)) {
+                fold_fx(&mut base.1, &img, k);
             }
         }
-        images = std::iter::once(base)
-            .chain(rest)
-            .map(|img| egui::ColorImage::from_rgba_unmultiplied([cw as usize, ch as usize], &img))
-            .collect();
+        for x in &mut rest {
+            x.0 = (x.0 & ((1 << i) - 1)) | ((x.0 >> (i + 1)) << i);
+        }
+        imgs = rest;
     }
-    MixDone { id: j.id, pair: j.pair, images, masked, secs: t0.elapsed().as_secs_f64() }
+    Some((imgs, softs))
 }
 
 /// Background thread for transition blends (the result appears one frame later).
@@ -231,27 +241,77 @@ fn fold_fx(base: &mut [u8], fx: &[u8], k: f32) {
     }
 }
 
-/// Draw version `fx` (effect/filter element) over the frame `base` at the corners `corners`,
-/// with mask only in the shape (inverted: everywhere except the shape), only in the visible part `shown`
-/// (crop; otherwise equal to `corners`).
-#[allow(clippy::too_many_arguments)]
-fn draw_fx(content: &egui::Painter, base: egui::TextureId, fx: egui::TextureId, corners: [egui::Pos2; 4], shown: [egui::Pos2; 4], mask: &Option<Mask>, alpha: f32, canvas: Rect) {
-    let Some(mk) = mask else {
-        crate::fx_mask::draw_textured(content, fx, corners, &shown, alpha);
-        return;
+/// Does version `set` (see [`fx_versions`]) contain the soft element `i`?
+fn has(set: u32, i: usize) -> bool {
+    (set >> i) & 1 == 1
+}
+
+/// How the versions `sets` of a picture (see [`fx_versions`]) are laid over each other so the result
+/// equals the export's chain: (version, area on screen, opacity) in drawing order. `softs`: mask and
+/// strength of the soft elements now, `shown`: visible part of the picture, `alpha`: its opacity.
+// shortcut: inside the mask of an element a translucent picture still covers more than its opacity; exact
+// only with the lower version cut out there, or the versions put together offscreen
+fn fx_paint(softs: &[(Option<Mask>, f32)], sets: &[u32], canvas: Rect, shown: &[egui::Pos2], alpha: f32) -> Vec<(u32, Vec<egui::Pos2>, f32)> {
+    let softs = &softs[..softs.len().min(MAX_SOFT)];
+    // every combination there: each version gets its exact share; otherwise the elements lie singly over each other
+    let full = softs.len() <= 2 && sets.len() == 1 << softs.len();
+    let shapes: Vec<_> = softs.iter().map(|(m, _)| m.as_ref().map(|m| crate::fx_mask::polygons(m, canvas))).collect();
+    // versions with their opacity inside the shapes `inside` and outside all others
+    let shares = |inside: u32| {
+        let k = |i: usize| match &shapes[i] {
+            Some((_, inverted)) if has(inside, i) == *inverted => 0.0,
+            _ => softs[i].1,
+        };
+        let (mut sum, mut out) = (0.0, Vec::new());
+        for &set in sets {
+            let w: f32 = (0..softs.len()).map(|i| if has(set, i) { k(i) } else if full { 1.0 - k(i) } else { 1.0 }).product();
+            sum += w;
+            if w > 0.001 {
+                out.push((set, if full { w / sum } else { w }));
+            }
+        }
+        out
     };
-    let (polys, inverted) = crate::fx_mask::polygons(mk, canvas);
-    let polys = polys.iter().map(|p| crate::fx_mask::clip_convex(p, &shown));
-    if inverted {
-        // everything except the shape: effect fully, original in the shape on top
-        crate::fx_mask::draw_textured(content, fx, corners, &shown, alpha);
-        for poly in polys {
-            crate::fx_mask::draw_textured(content, base, corners, &poly, alpha);
+    let base = shares(0);
+    let mut out: Vec<_> = base.iter().map(|(set, a)| (*set, shown.to_vec(), *a)).collect();
+    let mut paint = |inside: u32, area: &[egui::Pos2]| {
+        let mut v = shares(inside);
+        // already drawn there: only what comes on top (a translucent picture is not laid down twice)
+        if inside.count_ones() == 1 && v.starts_with(&base) {
+            v.drain(..base.len());
         }
-    } else {
-        for poly in polys {
-            crate::fx_mask::draw_textured(content, fx, corners, &poly, alpha);
+        let area = crate::fx_mask::clip_convex(area, shown);
+        if area.len() >= 3 {
+            out.extend(v.into_iter().map(|(set, a)| (set, area.clone(), a)));
         }
+    };
+    for (i, (polys, _)) in shapes.iter().enumerate().filter_map(|(i, s)| Some((i, s.as_ref()?))) {
+        polys.iter().for_each(|p| paint(1 << i, p));
+    }
+    if let (true, [Some((a, _)), Some((b, _))]) = (full, &shapes[..]) {
+        for (p, q) in a.iter().flat_map(|p| b.iter().map(move |q| (p, q))) {
+            paint(3, &crate::fx_mask::clip_convex(p, q));
+        }
+    }
+    // together the versions cover `alpha`, each with its share. Bug (0.30.0): each was laid down with the
+    // full opacity, so at 50 % a clip and its half effect covered more than half
+    let masked = shapes.iter().any(Option::is_some);
+    let mut below = 1.0;
+    for (.., a) in out.iter_mut().rev() {
+        let share = *a * below;
+        let open = 1.0 - alpha * (1.0 - below);
+        *a = if masked { alpha * *a } else if open > 1e-6 { alpha * share / open } else { 0.0 };
+        below -= share;
+    }
+    out
+}
+
+/// Draw the versions `tex` of a picture (number 0 always there) at the corners `corners`.
+fn draw_versions(content: &egui::Painter, softs: &[(Option<Mask>, f32)], tex: &[(u32, egui::TextureId)], corners: [egui::Pos2; 4], shown: [egui::Pos2; 4], alpha: f32, canvas: Rect) {
+    let sets: Vec<u32> = tex.iter().map(|x| x.0).collect();
+    for (set, area, a) in fx_paint(softs, &sets, canvas, &shown, alpha) {
+        let Some((_, t)) = tex.iter().find(|x| x.0 == set) else { continue };
+        crate::fx_mask::draw_textured(content, *t, corners, &area, a);
     }
 }
 
@@ -290,13 +350,13 @@ pub(crate) fn place_on_canvas(src: &cl_media::RgbaFrame, ev: &Evaluated, cw: u32
         for o in line.chunks_exact_mut(4) {
             if u >= u0 && v >= v0 && u < u1 && v < v1 {
                 let i = ((v as u32 * src.width + u as u32) * 4) as usize;
-                // like the overlay on the transparent area in the export: colour outside the mask
-                // (and at opacity < 1) turns to black instead of showing through when blending
-                let a = (src.data[i + 3] as f32 * alpha).round() as u32;
-                for (k, ok) in o[..3].iter_mut().enumerate() {
-                    *ok = ((src.data[i + k] as u32 * a + 127) / 255) as u8;
+                // like the overlay on the transparent area in the export: colour outside the mask turns to
+                // black instead of showing through when blending. Bug (0.30.0): half-transparent pixels
+                // were darkened too, and once more when drawn
+                let a = (src.data[i + 3] as f32 * alpha).round() as u8;
+                if a > 0 {
+                    o.copy_from_slice(&[src.data[i], src.data[i + 1], src.data[i + 2], a]);
                 }
-                o[3] = a as u8;
             }
             u += c / fit;
             v += s / fit;
@@ -441,16 +501,18 @@ fn layers_in(project: &Project, live: Option<&Clip>, t: Time) -> Vec<Layer> {
     out
 }
 
-/// A layer for which the preview needs a frame: clip (or its version with an
-/// effect element), medium, position in time, possibly start place (open ahead) and – for versions
-/// with element – (base clip, mask, strength).
+/// A layer for which the preview needs a frame: clip (or its version with the effect elements
+/// `chain`), medium, position in time, possibly start place (open ahead); `overlay`: version drawn now.
 pub(crate) struct Need {
     pub id: ClipId,
     pub clip: Clip,
     pub media: MediaRef,
     pub layer: Layer,
     pub prefetch: Option<Time>,
-    pub overlay: Option<(ClipId, Option<Mask>, f32)>,
+    pub overlay: bool,
+    pub chain: Vec<ElementFx>,
+    /// version from before an edit (see [`FxOverlay::bridge`]): its fingerprint is not remembered
+    pub bridge: bool,
 }
 
 /// What the preview needs at `now` (shared by app and measurement test): all visible media
@@ -459,7 +521,8 @@ pub(crate) struct Need {
 /// hitches at cuts and no filter is missing there).
 /// `adjust` changes the clip before the request (eyedropper: see [`before_key`]).
 pub(crate) fn needs(project: &Project, layers: &[Layer], now: Time, playing: bool, adjust: impl Fn(&mut Clip)) -> Vec<Need> {
-    const AHEAD: f64 = 1.5;
+    let ahead = Time::from_secs_f64(1.5);
+    let canvas = project_rect(project);
     let mut out = Vec::new();
     for l in layers {
         let mut c = l.clip.clone();
@@ -470,21 +533,15 @@ pub(crate) fn needs(project: &Project, layers: &[Layer], now: Time, playing: boo
         let Some(m) = project.media(*media) else {
             continue;
         };
-        out.push(Need { id: c.id, clip: c.clone(), media: m.clone(), layer: l.clone(), prefetch: None, overlay: None });
-        for e in fx_elements_over(project, c.id) {
-            let active = e.contains(now);
-            let soon = playing && e.start > now && (e.start - now).as_secs_f64() <= AHEAD && e.start < c.end();
-            if !active && !soon {
-                continue;
+        out.push(Need { id: c.id, clip: c.clone(), media: m.clone(), layer: l.clone(), prefetch: None, overlay: false, chain: Vec::new(), bridge: false });
+        let over = fx_elements_over(project, c.id);
+        for (_, id, chain) in fx_versions(c.id, &active(&over, now), canvas) {
+            if id != c.id {
+                out.push(Need { id, clip: c.clone(), media: m.clone(), layer: l.clone(), prefetch: None, overlay: true, chain, bridge: false });
             }
-            let Some((x, k)) = fx_version(&c, e, now) else { continue };
-            let id = c.id.derived(e.id.0.as_u128());
-            let (layer, prefetch, overlay) = if active {
-                (l.clone(), None, Some((c.id, e.fx.mask, k)))
-            } else {
-                (Layer { clip: x.clone(), t_rel: e.start - c.start, alpha: l.alpha, from: None }, Some(e.start), None)
-            };
-            out.push(Need { id, clip: x, media: m.clone(), layer, prefetch, overlay });
+        }
+        if playing {
+            fx_ahead(&mut out, &c, m, &over, now, now + ahead, canvas);
         }
     }
     if playing {
@@ -494,7 +551,7 @@ pub(crate) fn needs(project: &Project, layers: &[Layer], now: Time, playing: boo
             .iter()
             .filter(|tr| !tr.hidden && matches!(tr.kind, TrackKind::Video | TrackKind::Sticker))
             .flat_map(|tr| tr.clips.iter().enumerate().map(move |(i, c)| (tr, i, c)))
-            .filter(|(_, _, c)| !c.disabled && c.start > now && (c.start - now).as_secs_f64() <= AHEAD);
+            .filter(|(_, _, c)| !c.disabled && c.start > now && c.start - now <= ahead);
         for (tr, i, c) in upcoming {
             let ClipContent::Media { media, .. } = &c.content else {
                 continue;
@@ -503,7 +560,7 @@ pub(crate) fn needs(project: &Project, layers: &[Layer], now: Time, playing: boo
                 continue;
             };
             let layer = Layer { clip: c.clone(), t_rel: Time::ZERO, alpha: 1.0, from: None };
-            out.push(Need { id: c.id, clip: c.clone(), media: m.clone(), layer, prefetch: Some(c.start), overlay: None });
+            out.push(Need { id: c.id, clip: c.clone(), media: m.clone(), layer, prefetch: Some(c.start), overlay: false, chain: Vec::new(), bridge: false });
             // already visible in its transition: the loop above requested its versions
             if layers.iter().any(|l| l.clip.id == c.id) {
                 continue;
@@ -511,20 +568,29 @@ pub(crate) fn needs(project: &Project, layers: &[Layer], now: Time, playing: boo
             // Bug (0.30.0): the versions with effect elements were requested only once the clip was
             // visible, so after each cut the picture stood without its filter until they delivered.
             let visible_from = c.start - Time::from_secs_f64(transition_spans(&tr.clips, i, c).0.unwrap_or(0.0) / 2.0);
-            for e in fx_elements_over(project, c.id) {
-                if e.end() <= visible_from || e.start >= c.end() || (e.start - now).as_secs_f64() > AHEAD {
-                    continue;
-                }
-                let Some((x, _)) = fx_version(c, e, now) else { continue };
-                let start = e.start.max(c.start);
-                let layer = Layer { clip: x.clone(), t_rel: start - c.start, alpha: 1.0, from: None };
-                out.push(Need { id: c.id.derived(e.id.0.as_u128()), clip: x, media: m.clone(), layer, prefetch: Some(start), overlay: None });
-            }
+            fx_ahead(&mut out, c, m, &fx_elements_over(project, c.id), visible_from, now + ahead, canvas);
         }
     }
     let canvas = Some((project.settings.width, project.settings.height));
     out.iter_mut().for_each(|n| n.clip.fx.canvas = canvas);
     out
+}
+
+/// Versions of `c` needed at `from` and wherever until `to` an element `over` it begins or ends:
+/// those not in `out` yet are opened ahead.
+fn fx_ahead(out: &mut Vec<Need>, c: &Clip, m: &MediaRef, over: &[&Clip], from: Time, to: Time, canvas: Rect) {
+    let mut at: Vec<Time> = over.iter().flat_map(|e| [e.start, e.end()]).filter(|t| *t > from && *t <= to && *t < c.end()).collect();
+    at.push(from);
+    at.sort();
+    for t in at {
+        for (_, id, chain) in fx_versions(c.id, &active(over, t), canvas) {
+            if !out.iter().any(|n| n.id == id) {
+                let start = t.max(c.start);
+                let layer = Layer { clip: c.clone(), t_rel: start - c.start, alpha: 1.0, from: None };
+                out.push(Need { id, clip: c.clone(), media: m.clone(), layer, prefetch: Some(start), overlay: false, chain, bridge: false });
+            }
+        }
+    }
 }
 
 /// The clip as the color key sees it, for the eyedropper: without the key itself (the colour stays
@@ -607,13 +673,17 @@ pub(crate) fn playhead_rests(before: Option<Time>, now: Time, key_held: bool) ->
     before == Some(now) && !key_held
 }
 
-/// Fingerprint of a clip's effects (part of the frame and stream keys); includes whether the
-/// mask file exists yet (it appears after the edit that names it, see `App::masks_changed`)
-pub(crate) fn fx_hash_of(c: &Clip) -> u64 {
+/// Fingerprint of a clip's effects and of the elements `chain` in its version (part of the frame and
+/// stream keys); includes whether the mask file exists yet (it appears after the edit that names it,
+/// see `App::masks_changed`)
+pub(crate) fn fx_hash_of(c: &Clip, chain: &[ElementFx]) -> u64 {
     let mut hs = std::collections::hash_map::DefaultHasher::new();
     // the blend mode is applied when drawing: changing it keeps frames and streams
     serde_json::to_string(&ClipFx { blend: Blend::Normal, ..c.fx.clone() }).unwrap_or_default().hash(&mut hs);
     cl_fx::matte_file(&c.fx).is_some().hash(&mut hs);
+    for e in chain {
+        (serde_json::to_string(&e.fx).unwrap_or_default(), e.filter, e.start).hash(&mut hs);
+    }
     hs.finish()
 }
 
@@ -650,14 +720,14 @@ pub(crate) fn want_start(c: &Clip, pick: crate::proxy::Pick, playhead: Time, pre
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn open_job(o: crate::playcore::Open, c: &Clip, m: &MediaRef, path: std::path::PathBuf, (w, h): (u32, u32), fps: Rational, alias: u64) -> OpenJob {
+pub(crate) fn open_job(o: crate::playcore::Open, c: &Clip, chain: &[ElementFx], m: &MediaRef, path: std::path::PathBuf, (w, h): (u32, u32), fps: Rational, alias: u64) -> OpenJob {
     let lut = c.fx.lut.as_deref().filter(|p| std::path::Path::new(p).is_file()).map(cl_media::escape_path);
     let t_rel = Time((o.at - c.start).0.clamp(0, (c.duration.0 - 1000).max(0)));
     OpenJob {
         open: o,
         alias,
         source_at: c.source_time(c.start + t_rel),
-        graph: cl_fx::preview_graph(c, w, h, t_rel.as_secs_f64(), Some(fps), lut),
+        graph: cl_fx::preview_graph_over(c, chain, w, h, t_rel.as_secs_f64(), Some(fps), lut),
         hw: crate::preview::stream_decode(m, &path),
         path,
         w,
@@ -684,26 +754,119 @@ fn fx_elements_over(project: &Project, clip: ClipId) -> Vec<&Clip> {
         .collect()
 }
 
-/// Version of `c` with the effect/filter element `e` (at time `now`) and its strength.
-/// The preview lays it over the clip frame (the export applies the element to everything below).
-fn fx_version(c: &Clip, e: &Clip, now: Time) -> Option<(Clip, f32)> {
-    let (mut r, filter) = match &e.content {
-        ClipContent::Effect(r) => (r.clone(), false),
-        ClipContent::Filter(r) => (r.clone(), true),
-        _ => return None,
+/// The elements `over` a clip that apply at time `t`
+fn active<'a>(over: &[&'a Clip], t: Time) -> Vec<&'a Clip> {
+    over.iter().filter(|e| e.contains(t) && matches!(e.content, ClipContent::Effect(_) | ClipContent::Filter(_))).copied().collect()
+}
+
+/// Is the element's strength or shape applied when drawing (mask, animated strength)?
+fn fx_soft(e: &Clip) -> bool {
+    e.fx.mask.is_some() || !e.keyframes.get(Prop::Strength).is_empty()
+}
+
+/// Mask and strength at time `t` of the soft ones among the elements `active`
+fn fx_softs(active: &[&Clip], t: Time) -> Vec<(Option<Mask>, f32)> {
+    let k = |e: &Clip| if e.keyframes.get(Prop::Strength).is_empty() { 1.0 } else { e.strength_at(t - e.start) };
+    active.iter().filter(|e| fx_soft(e)).map(|e| (e.fx.mask, k(e))).collect()
+}
+
+/// More soft elements over one clip are left out (bits of a version number)
+const MAX_SOFT: usize = 31;
+
+/// Versions of a clip with the elements `active` over it (bottom first), chained as in the export,
+/// which applies each element to the result of those below: (number, layer ID, chain). Elements that
+/// apply everywhere at a fixed strength are in every version; a soft one makes a version without and
+/// one with it (bit i of the number: i-th soft element), and [`fx_paint`] lays these together.
+/// Number 0 without any element is the clip itself. The versions cover only the clip frame (the
+/// export applies the elements to everything below).
+// shortcut: three or more soft elements over one clip do not add up where they overlap (the topmost
+// shows); every combination would need eight streams and more, extend if real projects stack that many
+fn fx_versions(clip: ClipId, active: &[&Clip], canvas: Rect) -> Vec<(u32, ClipId, Vec<ElementFx>)> {
+    let soft: Vec<&Clip> = active.iter().filter(|e| fx_soft(e)).copied().collect();
+    let polys = |e: &Clip| e.fx.mask.as_ref().map(|m| crate::fx_mask::polygons(m, canvas));
+    // two masks that do not touch need no version with both
+    let apart = |a: &Clip, b: &Clip| match (polys(a), polys(b)) {
+        (Some((a, false)), Some((b, false))) => a.iter().all(|p| b.iter().all(|q| crate::fx_mask::clip_convex(p, q).len() < 3)),
+        _ => false,
     };
-    let animated = !e.keyframes.get(Prop::Strength).is_empty();
-    if animated {
-        r.intensity = 1.0;
+    let sets: Vec<u32> = match soft[..] {
+        [a, b] if !apart(a, b) => vec![0, 1, 2, 3],
+        _ => std::iter::once(0).chain((0..soft.len().min(MAX_SOFT)).map(|i| 1 << i)).collect(),
+    };
+    let version = |set: u32| {
+        let (mut id, mut chain) = (clip, Vec::new());
+        for e in active {
+            if soft.iter().position(|s| s.id == e.id).is_some_and(|i| i >= MAX_SOFT || !has(set, i)) {
+                continue;
+            }
+            let (ClipContent::Effect(fx) | ClipContent::Filter(fx)) = &e.content else { continue };
+            let mut fx = fx.clone();
+            if !e.keyframes.get(Prop::Strength).is_empty() {
+                fx.intensity = 1.0;
+            }
+            id = id.derived(e.id.0.as_u128());
+            chain.push(ElementFx { fx, filter: matches!(e.content, ClipContent::Filter(_)), start: e.start });
+        }
+        (set, id, chain)
+    };
+    sets.into_iter().map(version).collect()
+}
+
+/// The picture area in project pixels
+fn project_rect(p: &Project) -> Rect {
+    Rect::from_min_size(egui::Pos2::ZERO, vec2(p.settings.width.max(2) as f32, p.settings.height.max(2) as f32))
+}
+
+/// The versions of a clip shown now with the elements over it, and mask and strength of the soft ones
+#[derive(Clone)]
+pub struct FxOverlay {
+    clip: ClipId,
+    softs: Vec<(Option<Mask>, f32)>,
+    versions: Vec<(u32, ClipId, Vec<ElementFx>)>,
+    /// Since when these stand in for newer versions that are not there yet
+    bridge: Option<f64>,
+}
+
+impl FxOverlay {
+    /// The versions seen now (not those of an element without strength at this moment)
+    fn used(&self) -> impl Iterator<Item = ClipId> + '_ {
+        let off = |set: u32| self.softs.iter().take(MAX_SOFT).enumerate().any(|(i, s)| has(set, i) && s.1 <= 0.001);
+        self.versions.iter().filter(move |v| !off(v.0)).map(|v| v.1)
     }
-    r.params.insert(cl_fx::ELEMENT.into(), 1.0);
-    let mut x = c.clone();
-    if filter {
-        x.fx.filter = Some(r);
-    } else if !x.fx.effects.iter().any(|f| f.id == r.id) {
-        x.fx.effects.push(r);
-    }
-    Some((x, if animated { e.strength_at(now - e.start) } else { 1.0 }))
+}
+
+/// What the player shows: layers with their textures, or a blended transition instead of two of them
+pub struct Picture {
+    layers: Vec<Layer>,
+    frames: std::collections::HashMap<ClipId, (u64, egui::TextureHandle)>,
+    overlays: Vec<FxOverlay>,
+    mixed: Option<Mixed>,
+}
+
+/// Blended transition of the clips `pair`: frame, its versions with the masked elements `softs`
+struct Mixed {
+    pair: (ClipId, ClipId),
+    tex: egui::TextureHandle,
+    fx: Vec<(u32, egui::TextureHandle)>,
+    softs: Vec<(Option<Mask>, f32)>,
+}
+
+/// Stopped: the last complete picture stays at most this long (s) while frames of the new one are missing
+const HOLD_MAX: f64 = 0.75;
+
+/// Playing: the running versions of a clip stand in at most this long (s) for new ones not delivered
+/// yet. Longer than [`HOLD_MAX`]: opening the stream of a heavy effect can take a second or two.
+const BRIDGE_MAX: f64 = 3.0;
+
+/// Single frames (photos, reversed clips, speed curves) decoded ahead of their clip at the same time:
+/// each is an FFmpeg process. Enough for the next two clips with a filter.
+const AHEAD_STILLS: usize = 4;
+
+/// Last complete picture while stopped, and since when it bridges missing frames
+#[derive(Default)]
+pub struct Held {
+    picture: Option<std::sync::Arc<Picture>>,
+    since: Option<f64>,
 }
 
 /// Transitions the preview blends at time `t`: (layer A, layer B, plan, progress), bottom
@@ -768,21 +931,25 @@ mod prefetch_tests {
         p
     }
 
-    /// Version of clip B with the element of the first clip on track `track`
-    fn version(p: &Project, track: usize) -> ClipId {
-        p.timeline.tracks[0].clips[1].id.derived(p.timeline.tracks[track].clips[0].id.0.as_u128())
+    /// Version of clip B with the elements on the tracks `tracks` (first clip each)
+    fn version(p: &Project, tracks: &[usize]) -> ClipId {
+        tracks.iter().fold(p.timeline.tracks[0].clips[1].id, |id, t| id.derived(p.timeline.tracks[*t].clips[0].id.0.as_u128()))
     }
 
-    /// Start places at which the version of B with element track `track` is opened ahead at `now`
+    /// Start places at which the version of B with the element track `track` is opened ahead at `now`
     fn ahead(p: &Project, track: usize, now: f64, playing: bool) -> Vec<Time> {
+        ahead_with(p, &[track], now, playing)
+    }
+
+    fn ahead_with(p: &Project, tracks: &[usize], now: f64, playing: bool) -> Vec<Time> {
         let now = secs(now);
-        let id = version(p, track);
+        let id = version(p, tracks);
         needs(p, &layers_in(p, None, now), now, playing, |_| {})
             .into_iter()
             .filter(|n| n.id == id)
             .map(|n| {
-                assert!(n.overlay.is_none(), "not drawn before its turn");
-                assert!(n.clip.fx.filter.is_some(), "the version carries the filter");
+                assert!(!n.overlay, "not drawn before its turn");
+                assert_eq!(n.chain.len(), tracks.len(), "the version carries the filters");
                 n.prefetch.expect("opened ahead only")
             })
             .collect()
@@ -790,10 +957,12 @@ mod prefetch_tests {
 
     #[test]
     fn filter_over_a_cut_is_opened_ahead_for_the_next_clip() {
+        // stacked elements: one version with both
         let p = project(&[(1.0, 9.0), (0.0, 10.0)]);
-        // stacked elements: a version each
+        assert_eq!(ahead_with(&p, &[1, 2], 4.0, true), [secs(5.0)]);
+        assert!(ahead(&p, 1, 4.0, true).is_empty() && ahead(&p, 2, 4.0, true).is_empty(), "not needed");
+        let p = project(&[(1.0, 9.0)]);
         assert_eq!(ahead(&p, 1, 4.0, true), [secs(5.0)]);
-        assert_eq!(ahead(&p, 2, 4.0, true), [secs(5.0)]);
         assert!(ahead(&p, 1, 3.0, true).is_empty(), "cut more than 1.5 s away");
         assert!(ahead(&p, 1, 4.0, false).is_empty(), "stopped: nothing ahead");
         // masked and with animated strength (0 at the playhead) alike
@@ -803,6 +972,26 @@ mod prefetch_tests {
         e.keyframes.set(Prop::Strength, Time::ZERO, 0.0);
         e.keyframes.set(Prop::Strength, secs(8.0), 1.0);
         assert_eq!(ahead(&q, 1, 4.0, true), [secs(5.0)]);
+    }
+
+    /// Which elements are chained changes where one begins or ends: the version from there is opened
+    /// ahead, also when one ends and another stays. A stack needs no more streams than before.
+    #[test]
+    fn a_change_of_the_stack_is_opened_ahead() {
+        let p = project(&[(5.0, 7.0), (6.0, 9.0)]);
+        assert_eq!(ahead_with(&p, &[1, 2], 5.5, true), [secs(6.0)], "second one begins");
+        assert_eq!(ahead_with(&p, &[2], 6.5, true), [secs(7.0)], "first one ends");
+        assert!(ahead_with(&p, &[2], 6.5, false).is_empty(), "stopped: nothing ahead");
+        let count = |p: &Project| needs(p, &layers_in(p, None, secs(6.5)), secs(6.5), false, |_| {}).len();
+        assert_eq!(count(&p), 2, "clip and one version");
+        let mut q = project(&[(5.0, 9.0), (5.0, 9.0), (5.0, 9.0)]);
+        q.timeline.tracks[2].clips[0].fx.mask = Some(Mask::new(MaskShape::Circle));
+        assert_eq!(count(&q), 3, "clip, without and with the masked one");
+        q.timeline.tracks[3].clips[0].fx.mask = Some(Mask::new(MaskShape::Circle));
+        assert_eq!(count(&q), 5, "two overlapping masks: every combination");
+        q.timeline.tracks[2].clips[0].fx.mask = Some(Mask { cx: 0.1, w: 0.1, ..Mask::new(MaskShape::Circle) });
+        q.timeline.tracks[3].clips[0].fx.mask = Some(Mask { cx: 0.9, w: 0.1, ..Mask::new(MaskShape::Circle) });
+        assert_eq!(count(&q), 4, "masks apart: none with both");
     }
 
     #[test]
@@ -840,10 +1029,10 @@ mod prefetch_tests {
         assert_eq!(ahead(&with((1.0, 4.8)), 1, 4.0, true), [secs(5.0)], "ends during the transition");
         assert!(ahead(&with((1.0, 4.4)), 1, 4.0, true).is_empty(), "ends before the transition");
         let p = with((1.0, 9.0));
-        let id = version(&p, 1);
+        let id = version(&p, &[1]);
         let now = secs(4.7);
         let n: Vec<_> = needs(&p, &layers_in(&p, None, now), now, true, |_| {}).into_iter().filter(|n| n.id == id).collect();
-        assert!(n.len() == 1 && n[0].prefetch.is_none() && n[0].overlay.is_some(), "visible: requested once");
+        assert!(n.len() == 1 && n[0].prefetch.is_none() && n[0].overlay, "visible: requested once");
     }
 
     /// The stream opened ahead is the one the visible clip asks for: same key and fingerprint,
@@ -857,7 +1046,7 @@ mod prefetch_tests {
         app.project = project(&[(1.0, 9.0)]);
         let present = app.project.media.iter().map(|m| (m.path.clone(), true)).collect();
         app.presence.set_all(present, 1);
-        let id = lid(version(&app.project, 1));
+        let id = lid(version(&app.project, &[1]));
         app.playing = true;
         app.core.play(secs(4.0), 0, 0.0);
         let show = |app: &mut App, at: f64| {
@@ -1174,7 +1363,8 @@ mod presence_tests {
         let c = Clip::new(ClipContent::Media { media: m.id, kind: MediaKind::Video }, Time::ZERO, Time::from_secs_f64(10.0));
         let l = Layer { clip: c.clone(), t_rel: Time::ZERO, alpha: 1.0, from: None };
         let canvas = egui::vec2(64.0, 36.0);
-        let ask = |app: &mut App| app.request_frame(&ctx, c.id, &c, &m, &l, canvas, None, true, true);
+        let need = Need { id: c.id, clip: c.clone(), media: m.clone(), layer: l.clone(), prefetch: None, overlay: false, chain: Vec::new(), bridge: false };
+        let ask = |app: &mut App| app.request_frame(&ctx, &need, canvas, true, true);
         // stopped: single frame only if present
         app.presence.set_all([(path.clone(), false)].into(), 1);
         ask(&mut app);
@@ -1230,7 +1420,8 @@ mod presence_tests {
         crate::proxy::set_test_entry(&m.path, out.clone(), want, ready.clone(), false);
         app.playhead = Time::from_secs_f64(12.0);
         app.core.play(Time::from_secs_f64(12.0), 0, 0.0);
-        let ask = |app: &mut App| app.request_frame(&ctx, c.id, &c, &m, &l, egui::vec2(64.0, 36.0), None, true, true);
+        let need = Need { id: c.id, clip: c.clone(), media: m.clone(), layer: l.clone(), prefetch: None, overlay: false, chain: Vec::new(), bridge: false };
+        let ask = |app: &mut App| app.request_frame(&ctx, &need, egui::vec2(64.0, 36.0), true, true);
         ask(&mut app);
         let parts = jobs.try_recv().expect("stream from parts requested");
         assert_eq!(parts.path, app.dir().join("q-540.parts").join("0001-0004.ffconcat"));
@@ -1358,7 +1549,7 @@ mod shader_tests {
         };
         let c = Clip::new(ClipContent::Media { media: m.id, kind: MediaKind::Video }, Time::ZERO, m.duration);
         let fps = Rational::new(30, 1);
-        let key = |m: &MediaRef| App::frame_key(c.id, &c, m, Time::from_secs_f64(1.0), 64, 36, Time::from_secs_f64(1.0), false, fx_hash_of(&c), fps);
+        let key = |m: &MediaRef| App::frame_key(c.id, &c, m, Time::from_secs_f64(1.0), 64, 36, Time::from_secs_f64(1.0), false, fx_hash_of(&c, &[]), fps);
         let renewed = MediaRef { path: "render-b.mov".into(), ..m.clone() };
         assert_ne!(key(&m), key(&renewed), "same clip, same media id, other file");
         assert_eq!(key(&m), key(&m.clone()), "same file keeps the key");
@@ -1470,7 +1661,7 @@ mod shader_tests {
         let masked = place_on_canvas(&frame(16, 9, 0), &id, 32, 18, 1920.0, 1080.0);
         assert!(masked.iter().all(|&v| v == 0));
         let half = place_on_canvas(&frame(16, 9, 128), &id, 32, 18, 1920.0, 1080.0);
-        assert_eq!(&half[..4], &[128, 0, 0, 128]);
+        assert_eq!(&half[..4], &[255, 0, 0, 128], "half transparent: the colour stays");
         // rotated 90°: the landscape stands upright, empty left and right
         let turned = place_on_canvas(&frame(16, 9, 255), &Evaluated { rotation_deg: 90.0, ..id }, 32, 18, 1920.0, 1080.0);
         assert_eq!((alpha(&turned, 32, 16, 1), alpha(&turned, 32, 2, 9)), (255, 0));
@@ -1484,8 +1675,17 @@ mod shader_tests {
 pub(crate) mod still {
     use super::*;
 
-    fn over(dst: &mut [u8], src: &[u8], k: f32) {
-        for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+    /// Lay `src` over `dst` inside the convex `area` (rows of `cw` pixels)
+    fn over(dst: &mut [u8], src: &[u8], k: f32, area: &[egui::Pos2], cw: usize) {
+        for (i, (d, s)) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)).enumerate() {
+            let p = pos2((i % cw) as f32 + 0.5, (i / cw) as f32 + 0.5);
+            let side = |j: usize| {
+                let (a, b) = (area[j], area[(j + 1) % area.len()]);
+                (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)
+            };
+            if (0..area.len()).any(|j| side(j) < 0.0) && (0..area.len()).any(|j| side(j) > 0.0) {
+                continue;
+            }
             let a = s[3] as f32 / 255.0 * k;
             for c in 0..3 {
                 d[c] = (s[c] as f32 * a + d[c] as f32 * (1.0 - a)).round() as u8;
@@ -1493,12 +1693,12 @@ pub(crate) mod still {
         }
     }
 
-    fn decode(project: &Project, c: &Clip, t_rel: Time, cw: u32, ch: u32) -> Option<cl_media::RgbaFrame> {
+    pub(super) fn decode(project: &Project, c: &Clip, chain: &[ElementFx], t_rel: Time, cw: u32, ch: u32) -> Option<cl_media::RgbaFrame> {
         let ClipContent::Media { media, .. } = &c.content else { return None };
         let m = project.media(*media)?;
         let (w, h) = decode_size(c, m, egui::vec2(cw as f32, ch as f32), 1.0);
         let lut = c.fx.lut.as_deref().filter(|p| std::path::Path::new(p).is_file()).map(cl_media::escape_path);
-        let graph = cl_fx::preview_graph(c, w, h, t_rel.as_secs_f64(), None, lut);
+        let graph = cl_fx::preview_graph_over(c, chain, w, h, t_rel.as_secs_f64(), None, lut);
         let src = still_src(c, m, t_rel, project.settings.fps);
         cl_media::decode_frame_fx(&m.path, src, w, h, graph.as_deref()).ok()
     }
@@ -1515,41 +1715,39 @@ pub(crate) mod still {
                 continue;
             }
             let pair = pairs.iter().find(|p| p.0 == i);
-            // the clip itself, then the versions with the effect elements on top (with their strength)
-            let mut versions = vec![(None, 1.0)];
-            for e in fx_elements_over(project, l.clip.id).into_iter().filter(|e| e.contains(t)) {
-                versions.push((Some(e.clone()), 0.0));
-            }
-            // blended frame with the unmasked elements included (as in the player); otherwise on top
-            let mut base: Option<Vec<u8>> = None;
-            for (e, _) in versions {
-                let with = |c: &Clip| match &e {
-                    Some(e) => fx_version(c, e, t),
-                    None => Some((c.clone(), 1.0)),
-                };
-                let Some((ca, k)) = with(&l.clip) else { continue };
-                let Some(fa) = decode(project, &ca, l.t_rel, cw, ch) else { continue };
-                let ea = l.clip.eval_at(l.t_rel, pw, ph);
-                let img = match pair {
-                    Some(&(_, bi, ref plan, p)) => {
-                        let b = &layers[bi];
-                        let Some((cb, _)) = with(&b.clip) else { continue };
-                        let Some(fb) = decode(project, &cb, b.t_rel, cw, ch) else { continue };
-                        let eb = b.clip.eval_at(b.t_rel, pw, ph);
-                        let Some(m) = mix_layers(plan, (&fa, &ea), (&fb, &eb), (cw, ch), (pw, ph), p) else { continue };
-                        m
-                    }
-                    None => place_on_canvas(&fa, &Evaluated { opacity: ea.opacity * l.alpha, ..ea }, cw, ch, pw, ph),
-                };
-                match (&mut base, pair, e.as_ref().map(|e| e.fx.mask.is_none())) {
-                    (None, Some(_), None) => base = Some(img),
-                    (Some(b), Some(_), Some(true)) => fold_fx(b, &img, k),
-                    // shortcut: masked elements laid on top without mask (the player draws the shape)
-                    _ => over(&mut out, &img, k),
+            // the versions with the effect elements on top, laid together as in the player
+            let elements = active(&fx_elements_over(project, l.clip.id), t);
+            let softs = fx_softs(&elements, t);
+            let versions = |l: &Layer| {
+                let v = fx_versions(l.clip.id, &elements, project_rect(project)).into_iter();
+                v.map(|(set, _, chain)| Some((set, std::sync::Arc::new(decode(project, &l.clip, &chain, l.t_rel, cw, ch)?)))).collect::<Option<Vec<_>>>()
+            };
+            let Some(fa) = versions(l) else { continue };
+            let ea = l.clip.eval_at(l.t_rel, pw, ph);
+            let sets: Vec<u32> = fa.iter().map(|v| v.0).collect();
+            let mut alpha = 1.0;
+            let (imgs, softs) = match pair {
+                Some(&(_, bi, ref plan, p)) => {
+                    let b = &layers[bi];
+                    let Some(fb) = versions(b) else { continue };
+                    let frames = fa.into_iter().zip(fb).map(|(a, b)| (a.1, b.1)).collect();
+                    let ev = (ea, b.clip.eval_at(b.t_rel, pw, ph));
+                    let job = MixJob { id: 0, pair: (l.clip.id, b.clip.id), plan: plan.clone(), frames, sets, softs, ev, size: (cw, ch), proj: (pw, ph), p };
+                    let Some(m) = mix_versions(&job) else { continue };
+                    m
                 }
-            }
-            if let Some(b) = base {
-                over(&mut out, &b, 1.0);
+                None => {
+                    alpha = ea.opacity * l.alpha;
+                    let ev = Evaluated { opacity: 1.0, ..ea };
+                    (fa.iter().map(|(set, f)| (*set, place_on_canvas(f, &ev, cw, ch, pw, ph))).collect(), softs)
+                }
+            };
+            let canvas = Rect::from_min_size(egui::Pos2::ZERO, vec2(cw as f32, ch as f32));
+            let shown = [canvas.left_top(), canvas.right_top(), canvas.right_bottom(), canvas.left_bottom()];
+            let sets: Vec<u32> = imgs.iter().map(|x| x.0).collect();
+            for (set, area, k) in fx_paint(&softs, &sets, canvas, &shown, alpha) {
+                let Some((_, img)) = imgs.iter().find(|x| x.0 == set) else { continue };
+                over(&mut out, img, k, &area, cw as usize);
             }
         }
         out
@@ -1969,6 +2167,672 @@ mod transition_tests {
         assert!(mix_pairs(&p, &layers_in(&p, None, Time::from_secs_f64(1.1)), Time::from_secs_f64(1.1)).is_empty());
     }
 
+    /// Element on its own track over the clips, 1–2 s
+    fn element(content: ClipContent) -> Clip {
+        Clip::new(content, Time::from_secs_f64(1.0), Time::from_secs_f64(1.0))
+    }
+
+    fn effect(id: &str) -> ClipContent {
+        ClipContent::Effect(FxRef::new(id))
+    }
+
+    fn with_elements(p: &mut Project, elements: Vec<Clip>) {
+        for e in elements {
+            let mut t = Track::new(if matches!(e.content, ClipContent::Filter(_)) { TrackKind::Filter } else { TrackKind::Effect });
+            t.clips.push(e);
+            p.timeline.tracks.push(t);
+        }
+    }
+
+    /// Bug (0.30.0): the preview did not chain effect elements. The element's filter replaced the clip's
+    /// own, the same effect on clip and element counted once, and of two elements only the top one
+    /// showed. The export applies all, one after another.
+    #[test]
+    fn stacked_effects_match_export() {
+        if !cl_media::test_tools() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut plain = project(dir.path(), "fade", false, None);
+        plain.timeline.tracks[0].clips[0].transition_out = None;
+        let filter = |id: &str| element(ClipContent::Filter(FxRef::new(id)));
+        let animated = |id: &str, from: f32, to: f32| {
+            let mut e = element(effect(id));
+            e.keyframes.set(Prop::Strength, Time::ZERO, from);
+            e.keyframes.set(Prop::Strength, Time::from_secs_f64(0.9), to);
+            e
+        };
+        let masked = |id: &str, cx: f32, invert: bool| {
+            let mut e = element(effect(id));
+            e.fx.mask = Some(Mask { cx, w: 0.5, h: 0.8, feather: 0.0, invert, ..Mask::new(MaskShape::Rect) });
+            e
+        };
+        let mut half = element(effect("invert"));
+        let ClipContent::Effect(r) = &mut half.content else { unreachable!() };
+        r.intensity = 0.8;
+        // (name, filter of the clip, effect of the clip, elements bottom first)
+        let cases = [
+            ("clip filter and element", Some("noir"), None, vec![filter("golden")]),
+            ("same effect twice", None, Some("invert"), vec![element(effect("invert"))]),
+            ("two elements", None, None, vec![element(effect("invert")), element(effect("sepia"))]),
+            ("fixed partial strength", None, None, vec![half, element(effect("sepia"))]),
+            ("two animated strengths", None, None, vec![animated("invert", 0.9, 0.5), animated("sepia", 0.5, 0.9)]),
+            ("masked below a full one", None, None, vec![masked("invert", 0.3, false), element(effect("sepia"))]),
+            ("masked above a full one", None, None, vec![element(effect("sepia")), masked("invert", 0.3, false)]),
+            ("two masks overlapping", None, None, vec![masked("invert", 0.35, false), masked("sepia", 0.65, false)]),
+            ("two masks apart", None, None, vec![masked("invert", 0.2, false), masked("sepia", 0.8, false)]),
+            ("inverted mask and animated", None, None, vec![masked("invert", 0.4, true), animated("sepia", 0.9, 0.6)]),
+            ("mask and animated below", None, None, vec![animated("invert", 0.9, 0.6), masked("sepia", 0.6, false)]),
+            ("time counts from the element", None, None, vec![element(effect("rainbow"))]),
+        ];
+        let mut fails = Vec::new();
+        for (name, own_filter, own_effect, elements) in cases {
+            let mut p = plain.clone();
+            p.timeline.tracks[0].clips[0].fx.filter = own_filter.map(FxRef::new);
+            p.timeline.tracks[0].clips[0].fx.effects = own_effect.map(FxRef::new).into_iter().collect();
+            with_elements(&mut p, elements);
+            let ex = export_frame(&p, dir.path(), 36);
+            let d = block_diff(&still::render(&p, Time::from_secs_f64(1.2), 320, 180), &ex);
+            eprintln!("{name}: deviation preview/export {d:.2}");
+            if d > 5.0 {
+                fails.push(format!("{name}: {d:.1}"));
+            }
+        }
+        assert!(fails.is_empty(), "preview differs from the export: {fails:?}");
+    }
+
+    /// Bug (0.30.0): under an effect with animated strength a translucent clip was laid down twice.
+    /// (Sepia over black: the export applies it to everything below, which for it is the same.)
+    #[test]
+    fn translucent_clip_under_a_partial_effect_matches_export() {
+        if !cl_media::test_tools() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = project(dir.path(), "fade", false, None);
+        p.timeline.tracks[0].clips[0].transition_out = None;
+        p.timeline.tracks[0].clips[0].opacity = 0.5;
+        for strengths in [&[0.5f32][..], &[1.0], &[0.6, 0.4]] {
+            p.timeline.tracks.truncate(1);
+            let sepia = |k: &f32| {
+                let mut e = element(effect("sepia"));
+                e.keyframes.set(Prop::Strength, Time::ZERO, *k);
+                e
+            };
+            with_elements(&mut p, strengths.iter().map(sepia).collect());
+            let ex = export_frame(&p, dir.path(), 36);
+            let d = block_diff(&still::render(&p, Time::from_secs_f64(1.2), 320, 180), &ex);
+            assert!(d < 5.0, "strengths {strengths:?}: preview differs from the export: {d:.1}");
+        }
+    }
+
+    /// Bug (0.30.0): half-transparent pixels were drawn too bright (the texture was weighted in linear
+    /// light). Through the player's own conversion, alone and in a blended transition, against the export.
+    #[test]
+    fn half_transparent_pixels_match_export() {
+        if !cl_media::test_tools() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        // left white at 128 over black, right 200 at 64 over gray 128
+        let picture = |name: &str, l: [u8; 4], r: [u8; 4]| {
+            let f = dir.path().join(name);
+            image::RgbaImage::from_fn(320, 180, |x, _| image::Rgba(if x < 160 { l } else { r })).save(&f).unwrap();
+            cl_media::probe(&f).unwrap()
+        };
+        let below = picture("below.png", [0, 0, 0, 255], [128, 128, 128, 255]);
+        let glass = picture("glass.png", [255, 255, 255, 128], [200, 200, 200, 64]);
+        let mut p = Project::new("Glass");
+        (p.settings.width, p.settings.height, p.settings.fps) = (320, 180, Rational { num: 30, den: 1 });
+        let clip = |m: &MediaRef, s: f64, d: f64| Clip::new(ClipContent::Media { media: m.id, kind: m.kind }, Time::from_secs_f64(s), Time::from_secs_f64(d));
+        for clips in [vec![clip(&below, 0.0, 2.0)], vec![clip(&glass, 0.0, 1.0), clip(&glass, 1.0, 1.0)]] {
+            let mut t = Track::new(TrackKind::Video);
+            t.clips = clips;
+            p.timeline.tracks.push(t);
+        }
+        p.timeline.tracks[1].clips[0].transition_out = Some(TransitionRef { id: "circleopen".into(), duration: Time::from_secs_f64(0.6) });
+        p.media = vec![below, glass];
+        let (cw, ch) = (320, 180);
+        for (at, mixed, opacity) in [(0.2, false, 1.0), (1.0, true, 1.0), (1.0, true, 0.5)] {
+            p.timeline.tracks[1].clips.iter_mut().for_each(|c| c.opacity = opacity);
+            let t = Time::from_secs_f64(at);
+            let layers = layers_in(&p, None, t);
+            let picture = |l: &Layer| still::decode(&p, &l.clip, &[], l.t_rel, cw, ch).unwrap();
+            let glass = if mixed {
+                let (_, _, plan, k) = mix_pairs(&p, &layers, t).remove(0);
+                let (a, b) = (&layers[1], &layers[2]);
+                let ev = |l: &Layer| l.clip.eval_at(l.t_rel, 320.0, 180.0);
+                let frames = vec![(std::sync::Arc::new(picture(a)), std::sync::Arc::new(picture(b)))];
+                run_mix(MixJob { id: 0, pair: (a.clip.id, b.clip.id), plan, frames, sets: vec![0], softs: Vec::new(), ev: (ev(a), ev(b)), size: (cw, ch), proj: (320.0, 180.0), p: k }).images.remove(0).1
+            } else {
+                crate::preview::to_color_image(&picture(&layers[1]))
+            };
+            let ex = export_frame(&p, dir.path(), (at * 30.0).round() as usize);
+            for (x, under) in [(40usize, 0u32), (280, 128)] {
+                let i = 90 * 320 + x;
+                let g = glass.pixels[i];
+                // as egui lays a texture over what is there
+                let pv = g.r() as u32 + (under * (255 - g.a() as u32) + 127) / 255;
+                eprintln!("half transparent at {at} s, opacity {opacity}, x {x}: preview {pv}, export {}", ex[i * 4]);
+                assert!(pv.abs_diff(ex[i * 4] as u32) <= 3, "at {at} s, opacity {opacity}, x {x}: preview {pv}, export {}", ex[i * 4]);
+                assert!(mixed || pv.abs_diff([128, 146][(x > 160) as usize]) <= 1, "x {x}: {pv}");
+            }
+        }
+    }
+
+    /// The same under a blended transition: two elements, the lower one masked, the upper one animated.
+    #[test]
+    fn stacked_effects_over_a_transition_match_export() {
+        if !cl_media::test_tools() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = project(dir.path(), "circleopen", false, None);
+        let mut low = element(effect("invert"));
+        low.fx.mask = Some(Mask { cx: 0.3, w: 0.5, h: 0.8, feather: 0.0, ..Mask::new(MaskShape::Rect) });
+        let mut top = element(effect("sepia"));
+        top.keyframes.set(Prop::Strength, Time::ZERO, 0.8);
+        with_elements(&mut p, vec![low, element(effect("invert")), top]);
+        let ex = export_frame(&p, dir.path(), 45);
+        let d = block_diff(&still::render(&p, Time::from_secs_f64(1.5), 320, 180), &ex);
+        assert!(d < 8.0, "preview differs from the export: {d:.1}");
+    }
+
+    /// App on `p` whose files count as present; streams are captured, single frames decoded for real
+    fn app_with(p: Project) -> (crate::saving::tests::TestApp, egui::Context, std::sync::mpsc::Receiver<OpenJob>) {
+        let ctx = egui::Context::default();
+        let mut app = crate::saving::tests::test_app_with(ctx.clone());
+        let (starter, jobs) = crate::preview::Starter::capture();
+        app.starter = starter;
+        app.settings.use_proxies = false;
+        app.project = p;
+        let present = app.project.media.iter().map(|m| (m.path.clone(), true)).collect();
+        app.presence.set_all(present, 1);
+        (app, ctx, jobs)
+    }
+
+    /// One tick at `at`: results in, frames requested, transition blended
+    fn tick(app: &mut App, ctx: &egui::Context, at: f64) -> Vec<Layer> {
+        app.receive_decoded(ctx);
+        request(app, ctx, at)
+    }
+
+    /// The same without results: whatever was decoded meanwhile has not arrived yet
+    fn request(app: &mut App, ctx: &egui::Context, at: f64) -> Vec<Layer> {
+        app.playhead = Time::from_secs_f64(at);
+        let layers = app.layers_at(app.playhead);
+        app.update_layers(ctx, &layers, egui::vec2(320.0, 180.0));
+        app.shader_mix(ctx, &layers, egui::vec2(320.0, 180.0));
+        layers
+    }
+
+    /// Ticks at `at` until `done` (at most 20 s)
+    fn wait(app: &mut App, ctx: &egui::Context, at: f64, done: impl Fn(&App) -> bool) -> bool {
+        let t = std::time::Instant::now();
+        while t.elapsed().as_secs_f64() < 20.0 {
+            tick(app, ctx, at);
+            if done(app) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        false
+    }
+
+    /// The clips' media as photos
+    fn as_photos(p: &mut Project, dir: &Path) {
+        for (i, c) in p.timeline.tracks[0].clips.iter_mut().enumerate() {
+            let f = dir.join(format!("{i}.png"));
+            image::RgbaImage::from_pixel(320, 180, image::Rgba([200, 90 * i as u8, 40, 255])).save(&f).unwrap();
+            let m = cl_media::probe(&f).unwrap();
+            c.content = ClipContent::Media { media: m.id, kind: MediaKind::Image };
+            p.media.push(m);
+        }
+    }
+
+    /// Bug (0.30.0): for photos, reversed clips and speed curves nothing was asked ahead of the cut, so
+    /// they came late there and flashed up without the filter over them.
+    #[test]
+    fn single_frame_clips_have_their_first_frame_before_the_cut() {
+        if !cl_media::test_tools() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        for kind in ["photo", "reverse", "curve"] {
+            let mut p = project(dir.path(), "fade", false, Some("noir"));
+            match kind {
+                "photo" => as_photos(&mut p, dir.path()),
+                "reverse" => p.timeline.tracks[0].clips[1].fx.reverse = true,
+                _ => p.timeline.tracks[0].clips[1].fx.speed_curve = Some("montage".into()),
+            }
+            p.timeline.tracks[0].clips[0].transition_out = None;
+            let b = p.timeline.tracks[0].clips[1].id;
+            let ids = [b, b.derived(p.timeline.tracks[1].clips[0].id.0.as_u128())];
+            let (mut app, ctx, _jobs) = app_with(p);
+            app.playing = true;
+            app.core.play(Time::from_secs_f64(1.1), 0, 0.0);
+            assert!(wait(&mut app, &ctx, 1.1, |a| ids.iter().all(|id| a.frames.contains_key(id))), "{kind}: clip and its filter version before the cut");
+            // nothing more is decoded for a photo at the cut
+            let keys = ids.map(|id| app.frames[&id].0);
+            tick(&mut app, &ctx, 1.51);
+            assert!(ids.iter().all(|id| app.frames.contains_key(id)), "{kind}: still there at the cut");
+            if kind == "photo" {
+                assert!(!app.core.has_requests() && ids.map(|id| app.frames[&id].0) == keys, "decoded anew");
+            }
+        }
+    }
+
+    /// Bug (0.30.0): a photo's frame comes once, before its transition; under a filter element no copy
+    /// of it was kept for the blend, so the transition was only cross-faded.
+    #[test]
+    fn photos_under_a_filter_keep_their_transition() {
+        if !cl_media::test_tools() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        // the fade is blended too: the filter applies to the finished transition
+        for tr in ["circleopen", "fade"] {
+            let mut p = project(dir.path(), tr, false, Some("noir"));
+            as_photos(&mut p, dir.path());
+            let (a, e) = (p.timeline.tracks[0].clips[0].id, p.timeline.tracks[1].clips[0].id);
+            let version = a.derived(e.0.as_u128());
+            let (mut app, ctx, _jobs) = app_with(p);
+            assert!(wait(&mut app, &ctx, 1.1, |a| a.frames.contains_key(&version)));
+            assert!(wait(&mut app, &ctx, 1.4, |a| a.shader_preview.current.is_some()), "{tr} blended");
+        }
+    }
+
+    /// Bug (0.30.0): played again, a transition first showed the end picture of the last time, and the
+    /// next clip the frame it was left with.
+    #[test]
+    fn a_replayed_transition_starts_without_its_old_end() {
+        if !cl_media::test_tools() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let p = project(dir.path(), "circleopen", false, None);
+        let [a, b] = [0, 1].map(|i| p.timeline.tracks[0].clips[i].id);
+        let (mut app, ctx, _jobs) = app_with(p);
+        app.playing = true;
+        app.core.play(Time::from_secs_f64(1.75), 0, 0.0);
+        tick(&mut app, &ctx, 1.75);
+        let frame = cl_media::RgbaFrame { width: 32, height: 18, data: vec![200; 32 * 18 * 4] };
+        app.set_frame(&ctx, a, 1, &frame);
+        app.set_frame(&ctx, b, 2, &frame);
+        assert!(wait(&mut app, &ctx, 1.75, |a| a.shader_preview.current.is_some()), "blended at its end");
+        tick(&mut app, &ctx, 2.5);
+        app.set_frame(&ctx, b, 3, &frame);
+        // back before the transition: B is opened ahead only
+        app.core.play(Time::from_secs_f64(1.0), 0, 0.0);
+        tick(&mut app, &ctx, 1.0);
+        assert!(!app.frames.contains_key(&b), "old frame of the next clip");
+        app.set_frame(&ctx, a, 4, &frame);
+        tick(&mut app, &ctx, 1.21);
+        assert!(app.shader_preview.current.is_none(), "old end picture");
+        app.set_frame(&ctx, b, 5, &frame);
+        assert!(wait(&mut app, &ctx, 1.21, |a| a.shader_preview.current.is_some()), "blended again");
+    }
+
+    /// Bug (review): a blend slower than a tick was forgotten before it arrived: the next tick sent
+    /// another job and dropped its result, so jobs piled up and the transition was only cross-faded.
+    #[test]
+    fn a_slow_blend_is_shown_and_never_piles_up() {
+        if !cl_media::test_tools() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let p = project(dir.path(), "circleopen", false, None);
+        let [a, b] = [0, 1].map(|i| p.timeline.tracks[0].clips[i].id);
+        let (mut app, ctx, _jobs) = app_with(p);
+        let (tx, jobs) = std::sync::mpsc::channel::<MixJob>();
+        let (done, rx) = std::sync::mpsc::channel();
+        app.shader_preview.mixer = Some(Mixer { tx, rx });
+        app.playing = true;
+        app.core.play(Time::from_secs_f64(1.21), 0, 0.0);
+        let frame = cl_media::RgbaFrame { width: 32, height: 18, data: vec![200; 32 * 18 * 4] };
+        let mut key = 0;
+        // the playhead moves on, every tick brings new frames
+        let mut step = |app: &mut App, at: f64| {
+            tick(app, &ctx, at);
+            for id in [a, b] {
+                key += 1;
+                app.set_frame(&ctx, id, key, &frame);
+            }
+            tick(app, &ctx, at);
+        };
+        for i in 0..5 {
+            step(&mut app, 1.21 + i as f64 * 0.01);
+        }
+        let open: Vec<_> = jobs.try_iter().collect();
+        assert_eq!(open.len(), 1, "one blend at a time");
+        done.send(run_mix(open.into_iter().next().unwrap())).unwrap();
+        step(&mut app, 1.27);
+        assert_eq!(app.shader_preview.current, Some((a, b)), "slow blend shown");
+        // jumping out and back in while the next one runs: still one, and what was begun before is not shown
+        for at in [1.0, 1.21, 1.0, 1.22, 2.5, 1.23] {
+            step(&mut app, at);
+        }
+        let open: Vec<_> = jobs.try_iter().collect();
+        assert_eq!(open.len(), 1, "one blend at a time after jumps");
+        assert!(app.shader_preview.current.is_none());
+        done.send(run_mix(open.into_iter().next().unwrap())).unwrap();
+        step(&mut app, 1.24);
+        assert!(app.shader_preview.current.is_none(), "blend from before the jump");
+        done.send(run_mix(jobs.try_iter().last().expect("blended anew"))).unwrap();
+        step(&mut app, 1.25);
+        assert_eq!(app.shader_preview.current, Some((a, b)));
+        // a blend that fails is not tried again for the same picture
+        app.shader_preview.shown = None;
+        let mut tried = 0;
+        for _ in 0..5 {
+            for j in jobs.try_iter() {
+                tried += 1;
+                done.send(MixDone { id: j.id, pair: j.pair, images: Vec::new(), softs: Vec::new(), secs: 0.0 }).unwrap();
+            }
+            tick(&mut app, &ctx, 1.25);
+        }
+        // the one that was open and the one for the frames that came since
+        assert_eq!(tried, 2, "failed blend repeated");
+    }
+
+    /// The blending thread can end (a panic in a blend): a new one takes over, without the picture that
+    /// ended it. Before, the transition was only cross-faded until the program was restarted.
+    #[test]
+    fn a_dead_blending_thread_is_replaced() {
+        if !cl_media::test_tools() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let p = project(dir.path(), "circleopen", false, None);
+        let [a, b] = [0, 1].map(|i| p.timeline.tracks[0].clips[i].id);
+        let (mut app, ctx, _jobs) = app_with(p);
+        app.playing = true;
+        app.core.play(Time::from_secs_f64(1.21), 0, 0.0);
+        let (tx, jobs) = std::sync::mpsc::channel::<MixJob>();
+        let (done, rx) = std::sync::mpsc::channel();
+        app.shader_preview.mixer = Some(Mixer { tx, rx });
+        let frame = cl_media::RgbaFrame { width: 32, height: 18, data: vec![200; 32 * 18 * 4] };
+        let mut show = |app: &mut App, key: u64| {
+            tick(app, &ctx, 1.21);
+            app.set_frame(&ctx, a, key, &frame);
+            app.set_frame(&ctx, b, key + 1, &frame);
+            tick(app, &ctx, 1.21);
+        };
+        show(&mut app, 1);
+        assert!(app.shader_preview.pending.is_some());
+        drop((jobs, done));
+        tick(&mut app, &ctx, 1.21);
+        assert!(app.shader_preview.pending.is_none(), "the same picture is not tried again");
+        show(&mut app, 3);
+        assert!(wait(&mut app, &ctx, 1.21, |a| a.shader_preview.current.is_some()), "blended by a new thread");
+    }
+
+    /// Bug (review): with many short photos under a filter, Play started one FFmpeg per photo and
+    /// version of the next 1.5 s at once. Now a few, the nearest first; the visible ones never wait.
+    #[test]
+    fn few_single_frames_are_decoded_ahead_nearest_first() {
+        if !cl_media::test_tools() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = project(dir.path(), "fade", false, Some("noir"));
+        p.timeline.tracks[0].clips[0].transition_out = None;
+        as_photos(&mut p, dir.path());
+        let one = p.timeline.tracks[0].clips[0].clone();
+        p.timeline.tracks[0].clips = (0..20)
+            .map(|i| Clip { id: ClipId::new(), start: Time::from_millis(100 * i), duration: Time::from_millis(100), ..one.clone() })
+            .collect();
+        (p.timeline.tracks[1].clips[0].start, p.timeline.tracks[1].clips[0].duration) = (Time::ZERO, Time::from_secs_f64(2.0));
+        let e = p.timeline.tracks[1].clips[0].id.0.as_u128();
+        let ids: Vec<[ClipId; 2]> = p.timeline.tracks[0].clips.iter().map(|c| [c.id, c.id.derived(e)]).collect();
+        let (mut app, ctx, _jobs) = app_with(p);
+        app.playing = true;
+        app.core.play(Time::ZERO, 0, 0.0);
+        let open = |app: &App| ids.iter().map(|v| v.iter().filter(|id| app.core.still_pending(lid(**id))).count()).collect::<Vec<_>>();
+        request(&mut app, &ctx, 0.0);
+        assert_eq!(open(&app)[..4], [2, 2, 2, 0], "visible clip and the next two with their filter");
+        assert_eq!(open(&app).iter().sum::<usize>(), 2 + AHEAD_STILLS);
+        // jump: the new visible clip does not wait for those
+        request(&mut app, &ctx, 0.75);
+        assert_eq!(open(&app)[7], 2, "visible clip first");
+        // and all of the next 1.5 s come one after the other
+        assert!(wait(&mut app, &ctx, 0.75, |a| ids[7..].iter().flatten().all(|id| a.frames.contains_key(id))));
+        // a jump ends the decodes of the clips left behind
+        let (decoder, calls) = crate::preview::tests::gated_decoder(std::time::Duration::MAX);
+        app.decoder = decoder;
+        app.core.visible(&[]);
+        request(&mut app, &ctx, 0.0);
+        let left: Vec<_> = (0..2 + AHEAD_STILLS).map(|_| calls.recv_timeout(std::time::Duration::from_secs(10)).expect("decode started").1).collect();
+        request(&mut app, &ctx, 1.0);
+        while calls.recv_timeout(std::time::Duration::from_millis(300)).is_ok() {}
+        left.iter().for_each(|c| drop(c.send(())));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let late = app.decoder.rx.try_iter().filter(|d| matches!(d, crate::preview::Done::Frame { .. })).count();
+        assert_eq!(late, 0, "decoded for clips left behind");
+    }
+
+    /// Bug (review): if the version with an added element never comes, the clip kept its old look to
+    /// its end. It stays only for a while, not at all once the new one failed, and what it was made
+    /// with is not remembered for the edited project.
+    #[test]
+    fn a_running_version_does_not_stay_forever() {
+        if !cl_media::test_tools() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        for fails in [false, true] {
+            let mut p = project(dir.path(), "fade", false, Some("noir"));
+            p.timeline.tracks[0].clips[0].transition_out = None;
+            as_photos(&mut p, dir.path());
+            let one = p.timeline.tracks[0].clips[0].id.derived(p.timeline.tracks[1].clips[0].id.0.as_u128());
+            let (mut app, ctx, _jobs) = app_with(p);
+            app.playing = true;
+            app.core.play(Time::from_secs_f64(1.1), 0, 0.0);
+            assert!(wait(&mut app, &ctx, 1.1, |a| a.frames.contains_key(&one)));
+            let second = element(effect("invert"));
+            let two = one.derived(second.id.0.as_u128());
+            // one edit: a new element, and the first one weaker
+            let ClipContent::Filter(f) = &mut app.project.timeline.tracks[1].clips[0].content else { panic!() };
+            f.id = "mono".into();
+            with_elements(&mut app.project, vec![second]);
+            app.revision += 1;
+            let shown = |a: &App| a.fx_overlays[0].used().next().unwrap();
+            if fails {
+                for m in &mut app.project.media {
+                    m.path = dir.path().join("gone.png");
+                }
+                app.presence.set_all(vec![(dir.path().join("gone.png"), true)].into_iter().collect(), 1);
+            }
+            request(&mut app, &ctx, 1.1);
+            assert_eq!(shown(&app), one, "bridged");
+            assert!(!app.fx_hashes.1.contains_key(&one), "old look remembered for the new edit state");
+            if fails {
+                let t = std::time::Instant::now();
+                while shown(&app) == one && t.elapsed().as_secs_f64() < 20.0 {
+                    // not the time limit releases it
+                    app.fx_overlays[0].bridge = Some(app.core_now());
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    tick(&mut app, &ctx, 1.1);
+                }
+                assert_eq!(shown(&app), two, "failed version is waited for");
+            } else {
+                app.fx_overlays[0].bridge = Some(app.core_now() - BRIDGE_MAX - 0.01);
+                request(&mut app, &ctx, 1.1);
+                assert_eq!(shown(&app), two, "old version stays too long");
+                request(&mut app, &ctx, 1.1);
+                assert_eq!(shown(&app), two, "and does not come back");
+            }
+        }
+    }
+
+    /// Bug (0.30.0): under a filter the first frame of a video, opened ahead, was not kept for blending: the
+    /// transition was only cross-faded up to the cut.
+    #[test]
+    fn a_transition_into_a_filtered_video_blends_from_its_start() {
+        if !cl_media::test_tools() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let p = project(dir.path(), "circleopen", false, Some("noir"));
+        let e = p.timeline.tracks[1].clips[0].id.0.as_u128();
+        let [a, b] = [0, 1].map(|i| p.timeline.tracks[0].clips[i].id.derived(e));
+        let (mut app, ctx, _jobs) = app_with(p);
+        app.playing = true;
+        app.core.play(Time::from_secs_f64(1.1), 0, 0.0);
+        let frame = cl_media::RgbaFrame { width: 32, height: 18, data: vec![200; 32 * 18 * 4] };
+        tick(&mut app, &ctx, 1.1);
+        app.set_frame(&ctx, b, 1, &frame);
+        tick(&mut app, &ctx, 1.21);
+        app.set_frame(&ctx, a, 2, &frame);
+        tick(&mut app, &ctx, 1.22);
+        assert!(app.shader_preview.pending.is_some(), "not blended before the cut");
+    }
+
+    /// Bug (0.30.0): translucent pictures (cross-fade, opacity, part of an effect) were drawn too bright: their
+    /// colour was weighted along the sRGB curve, their opacity was not.
+    #[test]
+    fn translucent_pictures_are_not_brighter() {
+        if !cl_media::test_tools() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = project(dir.path(), "fade", false, None);
+        p.timeline.tracks[0].clips[0].transition_out = None;
+        p.timeline.tracks[0].clips[0].opacity = 0.5;
+        let mut half = element(effect("invert"));
+        half.keyframes.set(Prop::Strength, Time::ZERO, 0.5);
+        with_elements(&mut p, vec![half]);
+        let a = p.timeline.tracks[0].clips[0].id;
+        let e = a.derived(p.timeline.tracks[1].clips[0].id.0.as_u128());
+        let (mut app, ctx, _jobs) = app_with(p);
+        let frame = cl_media::RgbaFrame { width: 32, height: 18, data: vec![200; 32 * 18 * 4] };
+        for id in [a, e] {
+            app.set_frame(&ctx, id, 1, &frame);
+        }
+        let mut colors = |strength: f32| -> Vec<[u8; 4]> {
+            app.project.timeline.tracks[1].clips[0].keyframes.set(Prop::Strength, Time::ZERO, strength);
+            let layers = request(&mut app, &ctx, 1.1);
+            let pic = app.shown_picture(&ctx, &layers, 0.0);
+            let out = ctx.run(Default::default(), |ctx| {
+                app.draw_layers(&ctx.layer_painter(egui::LayerId::background()), Rect::from_min_size(pos2(0.0, 0.0), vec2(320.0, 180.0)), 1.0, &pic);
+            });
+            let mesh = |s: &egui::epaint::ClippedShape| match &s.shape {
+                egui::Shape::Mesh(m) => Some(m.vertices[0].color.to_array()),
+                _ => None,
+            };
+            out.shapes.iter().filter_map(mesh).collect()
+        };
+        assert_eq!(colors(0.0), [[128; 4]], "clip alone");
+        // 85 of 255 under 64 of 255 cover 50 %, half of it each
+        assert_eq!(colors(0.5), [[85; 4], [64; 4]], "clip and half its effect");
+        assert_eq!(colors(1.0), [[128; 4]], "effect alone");
+    }
+
+    /// A second element added during playback makes a new version: until it delivers, the one with the
+    /// first element stays (the clip must not flash up without any), then the new one takes over.
+    #[test]
+    fn an_added_element_replaces_the_running_version_without_a_gap() {
+        if !cl_media::test_tools() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        for photo in [true, false] {
+            let mut p = project(dir.path(), "fade", false, Some("noir"));
+            p.timeline.tracks[0].clips[0].transition_out = None;
+            if photo {
+                as_photos(&mut p, dir.path());
+            }
+            let one = p.timeline.tracks[0].clips[0].id.derived(p.timeline.tracks[1].clips[0].id.0.as_u128());
+            let (mut app, ctx, _jobs) = app_with(p);
+            app.starter = crate::preview::Starter::new(ctx.clone());
+            app.playing = true;
+            app.core.play(Time::from_secs_f64(1.1), 0, 0.0);
+            assert!(wait(&mut app, &ctx, 1.1, |a| a.frames.contains_key(&one)));
+            let second = element(effect("invert"));
+            let two = one.derived(second.id.0.as_u128());
+            with_elements(&mut app.project, vec![second]);
+            let shown = |a: &App| a.fx_overlays[0].used().next().unwrap();
+            tick(&mut app, &ctx, 1.1);
+            assert!(shown(&app) == one && app.frames.contains_key(&one), "photo {photo}: clip without any element");
+            assert!(wait(&mut app, &ctx, 1.1, |a| shown(a) == two), "photo {photo}: new version");
+            assert!(app.frames.contains_key(&two) && !app.fx_overlays[0].used().any(|id| id == one));
+        }
+    }
+
+    /// Bug (0.30.0): while picking the key colour the filter elements still covered the clip.
+    #[test]
+    fn eyedropper_shows_the_clip_without_elements() {
+        if !cl_media::test_tools() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let p = project(dir.path(), "circleopen", false, Some("noir"));
+        let [a, b] = [0, 1].map(|i| p.timeline.tracks[0].clips[i].id);
+        let (mut app, ctx, _jobs) = app_with(p);
+        app.pick = Some(crate::pro::Pick::Chroma(a));
+        assert!(wait(&mut app, &ctx, 1.1, |x| x.frames.contains_key(&a) && !x.core.waiting()));
+        assert!(app.fx_overlays.is_empty() && app.frames.len() == 1, "elements over the picked clip");
+        // nor a transition blended with them
+        app.pick = None;
+        assert!(wait(&mut app, &ctx, 1.4, |x| x.shader_preview.current.is_some()));
+        app.pick = Some(crate::pro::Pick::Chroma(b));
+        tick(&mut app, &ctx, 1.4);
+        assert!(app.shader_preview.current.is_none(), "blended");
+    }
+
+    /// Bug (0.30.0): stepping onto a clip under a filter showed it unfiltered until its version came.
+    /// Now the last complete picture stays, but never longer than [`HOLD_MAX`].
+    #[test]
+    fn stepping_holds_the_last_picture_until_the_filter_is_there() {
+        if !cl_media::test_tools() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = project(dir.path(), "fade", false, Some("noir"));
+        p.timeline.tracks[0].clips[0].transition_out = None;
+        p.timeline.tracks[1].clips[0].start = Time::from_secs_f64(0.4);
+        p.timeline.tracks[1].clips[0].duration = Time::from_secs_f64(2.0);
+        let e = p.timeline.tracks[1].clips[0].id.0.as_u128();
+        let [a, b] = [0, 1].map(|i| p.timeline.tracks[0].clips[i].id);
+        let frame = cl_media::RgbaFrame { width: 320, height: 180, data: vec![200; 320 * 180 * 4] };
+        let (mut app, ctx, _jobs) = app_with(p);
+        let first = |p: &Picture| p.layers[0].clip.id;
+        let ready = |id: ClipId| move |x: &App| x.frames.contains_key(&id) && x.frames.contains_key(&id.derived(e)) && !x.core.waiting();
+
+        // before the filter begins, then into it: the held picture keeps its texture
+        assert!(wait(&mut app, &ctx, 0.2, |x| x.frames.contains_key(&a) && !x.core.waiting()));
+        let layers = tick(&mut app, &ctx, 0.2);
+        let old = app.shown_picture(&ctx, &layers, 1.0).frames[&a].1.id();
+        let layers = tick(&mut app, &ctx, 0.5);
+        assert_eq!(app.shown_picture(&ctx, &layers, 1.1).layers[0].t_rel, Time::from_secs_f64(0.2), "held");
+        app.set_frame(&ctx, a, 1, &frame);
+        let pic = app.shown_picture(&ctx, &layers, 1.2);
+        assert!(pic.frames[&a].1.id() == old && app.frames[&a].1.id() != old, "new frame shown without its filter");
+
+        // complete: shown at once; then onto the next clip
+        assert!(wait(&mut app, &ctx, 0.5, ready(a)));
+        let layers = tick(&mut app, &ctx, 0.5);
+        assert_eq!(app.shown_picture(&ctx, &layers, 1.3).layers[0].t_rel, Time::from_secs_f64(0.5));
+        let layers = request(&mut app, &ctx, 1.6);
+        app.set_frame(&ctx, b, 2, &frame);
+        assert_eq!(first(&app.shown_picture(&ctx, &layers, 10.0)), a, "next clip without its filter");
+        // more steps do not prolong it
+        let layers = request(&mut app, &ctx, 1.7);
+        assert_eq!(first(&app.shown_picture(&ctx, &layers, 10.0 + HOLD_MAX - 0.01)), a, "still without its filter");
+        assert_eq!(first(&app.shown_picture(&ctx, &layers, 10.0 + HOLD_MAX + 0.01)), b, "held too long");
+        assert!(wait(&mut app, &ctx, 1.7, ready(b)));
+        let layers = tick(&mut app, &ctx, 1.7);
+        assert_eq!(first(&app.shown_picture(&ctx, &layers, 20.0)), b);
+
+        // a frame that cannot be decoded holds nothing
+        app.project.media[0].path = dir.path().join("gone.mp4");
+        let present = app.project.media.iter().map(|m| (m.path.clone(), true)).collect();
+        app.presence.set_all(present, 1);
+        assert!(wait(&mut app, &ctx, 0.6, |x| !x.core.waiting()));
+        let layers = tick(&mut app, &ctx, 0.6);
+        assert_eq!(first(&app.shown_picture(&ctx, &layers, 30.0)), a, "failed frame freezes the preview");
+    }
+
     /// If a frame is missing when advancing, the last blended frame of the same transition stays;
     /// too slow during playback holds per transition until paused, a fast frame does
     /// not switch back.
@@ -2012,21 +2876,24 @@ mod transition_tests {
             id: 7,
             pair: (ClipId::new(), ClipId::new()),
             plan: plan.clone(),
-            frames: vec![(f(10), f(200)), (f(60), f(120)), (f(250), f(5))],
-            sets: vec![(None, 0.5), (Some(mask), 0.8)],
+            frames: vec![(f(10), f(200)), (f(60), f(120)), (f(250), f(5)), (f(90), f(30))],
+            sets: vec![0, 1, 2, 3],
+            softs: vec![(None, 0.5), (Some(mask), 0.8)],
             ev: (ev, ev),
             size: (32, 18),
             proj: (1920.0, 1080.0),
             p: 0.4,
         };
         let d = run_mix(job);
-        assert_eq!((d.id, d.images.len(), d.masked.len()), (7, 2, 1));
+        assert_eq!((d.id, d.images.len()), (7, 2));
         let mix = |a: u8, b: u8| mix_layers(&plan, (&f(a), &ev), (&f(b), &ev), (32, 18), (1920.0, 1080.0), 0.4).unwrap();
-        let mut base = mix(10, 200);
-        fold_fx(&mut base, &mix(60, 120), 0.5);
-        assert_eq!(d.images[0], egui::ColorImage::from_rgba_unmultiplied([32, 18], &base));
-        assert_eq!(d.images[1], egui::ColorImage::from_rgba_unmultiplied([32, 18], &mix(250, 5)));
-        assert_eq!(d.masked[0], (Some(mask), 0.8));
+        let folded = |mut base: Vec<u8>, fx: Vec<u8>| {
+            fold_fx(&mut base, &fx, 0.5);
+            crate::preview::to_color_image(&cl_media::RgbaFrame { width: 32, height: 18, data: base })
+        };
+        assert_eq!(d.images[0], (0, folded(mix(10, 200), mix(60, 120))));
+        assert_eq!(d.images[1], (1, folded(mix(250, 5), mix(90, 30))), "the masked one, now the first");
+        assert_eq!(d.softs, [(Some(mask), 0.8)]);
     }
 
     #[test]
@@ -2074,7 +2941,7 @@ mod transition_tests {
         app.draw_text(&painter, st, pos2(160.0, 90.0), 1.0, 0.0, 1.0, 320.0, st.karaoke_lit(dur, Time::from_secs_f64(t)));
         let out = ctx.end_pass();
         let hi = st.karaoke.as_ref().unwrap().color;
-        let hi = Color32::from_rgba_unmultiplied(hi[0], hi[1], hi[2], hi[3]);
+        let hi = crate::fx_mask::premultiplied(hi);
         let (mut all, mut lit) = ((f32::MAX, f32::MIN), (f32::MAX, f32::MIN));
         for s in &out.shapes {
             let egui::Shape::Text(ts) = &s.shape else { continue };
@@ -2535,6 +3402,40 @@ mod transition_tests {
         assert_eq!(shapes.iter().map(red).collect::<Vec<_>>(), [vec![false; 13], vec![true; 2]].concat());
     }
 
+    /// Bug (0.30.0): faded text, boxes, outlines and shadows were too bright: their colour was weighted in
+    /// linear light, in the export as stored.
+    #[test]
+    fn translucent_text_colors_are_not_brighter() {
+        let app = crate::saving::tests::test_app();
+        let col = [200, 100, 0, 128];
+        for blur in [0.0, 8.0] {
+            let st = TextStyle {
+                text: "HI".into(),
+                color: col,
+                background: Some(col),
+                outline: Some((4.0, col)),
+                shadow_style: Some(Shadow { color: col, dx: 9.0, dy: 9.0, blur }),
+                ..Default::default()
+            };
+            let ctx = egui::Context::default();
+            let out = ctx.run(Default::default(), |ctx| {
+                app.draw_text(&ctx.layer_painter(egui::LayerId::background()), &st, pos2(160.0, 90.0), 1.0, 0.0, 0.5, 320.0, None);
+            });
+            let mut n = 0;
+            for s in &out.shapes {
+                let c = match &s.shape {
+                    egui::Shape::Text(t) => t.galley.job.sections[0].format.color,
+                    egui::Shape::Path(p) => p.fill,
+                    _ => continue,
+                };
+                n += 1;
+                let a = c.a() as f32 / 255.0;
+                assert!(a < 0.3 && (c.r() as f32 - 200.0 * a).abs() < 1.0 && (c.g() as f32 - 100.0 * a).abs() < 1.0, "blur {blur}: {c:?}");
+            }
+            assert!(n >= 15, "box, shadow, outline, text: {n}");
+        }
+    }
+
     /// Shadow: default look (black 60 % on a white box), red 12/−8 and red 40/40: the preview draws
     /// it at the export's offset in the export's colour, and the export does not cut it off at the
     /// edge of the text sprite. Measured on the edge of the shadow that sticks out past the text:
@@ -2563,7 +3464,7 @@ mod transition_tests {
             let shapes = preview_shapes(&app, &st);
             let col = |ts: &egui::epaint::TextShape| ts.galley.job.sections[0].format.color;
             let sh = style.unwrap_or_default();
-            let want = Color32::from_rgba_unmultiplied(sh.color[0], sh.color[1], sh.color[2], sh.color[3]);
+            let want = crate::fx_mask::premultiplied(sh.color);
             assert_eq!(shapes.len(), 2, "{style:?}: shadow, text");
             assert_eq!(col(&shapes[0]), want, "{style:?}: shadow colour");
             let off = shapes[0].pos - shapes[1].pos;
@@ -2841,16 +3742,14 @@ impl App {
         if matches!(self.pick, Some(crate::pro::Pick::Chroma(c)) if c == clip) {
             self.frame_cpu = Some((clip, f.clone()));
         }
-        if self.in_shader_transition(clip) || self.shader_preview.wanted.contains(&clip) {
-            let cpu = &mut self.shader_preview.cpu;
-            if cpu.len() >= 16 && !cpu.contains_key(&clip) {
-                cpu.clear();
-            }
-            cpu.insert(clip, (key, std::sync::Arc::new(f.clone())));
+        let sp = &self.shader_preview;
+        if sp.wanted.contains(&clip) || sp.keep.contains(&clip) || self.in_mixed_transition(clip, false) {
+            self.shader_preview.cpu.insert(clip, (key, std::sync::Arc::new(f.clone())));
         }
         let img = to_color_image(f);
         match self.frames.get_mut(&clip) {
-            Some((k, t)) if t.size() == [f.width as usize, f.height as usize] => {
+            // while the held picture bridges, its textures keep their content
+            Some((k, t)) if t.size() == [f.width as usize, f.height as usize] && self.held.since.is_none() => {
                 t.set(img, egui::TextureOptions::LINEAR);
                 *k = key;
             }
@@ -2863,11 +3762,12 @@ impl App {
     }
 
     /// Does the clip have a shader or blended `xfade` transition (not just a cross-fade) at the
-    /// start or end? (Only then keep CPU frames.)
-    fn in_shader_transition(&self, clip: ClipId) -> bool {
+    /// start or end? (Only then keep CPU frames.) `fades`: also a cross-fade under an effect element,
+    /// which is blended too (see [`mix_pairs`]).
+    fn in_mixed_transition(&self, clip: ClipId, fades: bool) -> bool {
         let shader = |c: &Clip| {
             c.transition_out.as_ref().is_some_and(|t| {
-                mixes(&cl_fx::catalog::transition_plan(&t.id))
+                mixes(&cl_fx::catalog::transition_plan(&t.id)) || (fades && !fx_elements_over(&self.project, c.id).is_empty())
             })
         };
         self.project.timeline.tracks.iter().any(|tr| {
@@ -2886,9 +3786,23 @@ impl App {
         let sp = &mut self.shader_preview;
         sp.current = None;
         let mixer = sp.mixer.get_or_insert_with(|| Mixer::spawn(ctx.clone()));
-        while let Ok(d) = mixer.rx.try_recv() {
-            sp.pending = None;
-            sp.ready = Some(d);
+        loop {
+            match mixer.rx.try_recv() {
+                Ok(d) => {
+                    if sp.pending.take_if(|p| p.0 == d.id).is_some_and(|p| p.1.is_some()) {
+                        sp.ready = Some(d);
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                // the thread is gone: a new one, but not for the blend that ended it
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    if let Some(p) = sp.pending.take() {
+                        sp.last = Some(p.0);
+                    }
+                    *mixer = Mixer::spawn(ctx.clone());
+                    break;
+                }
+            }
         }
         if !sp.warmed || (self.playing && !sp.was_playing) {
             warm_shaders(&self.project);
@@ -2903,19 +3817,31 @@ impl App {
         let t = self.playhead;
         let div = self.play_quality().0 as f32;
         let mut wanted = Vec::new();
-        for (ai, bi, plan, p) in mix_pairs(&self.project, layers, t) {
+        let mut pairs = mix_pairs(&self.project, layers, t);
+        // eyedropper: the clip itself, not a blend with the elements over it
+        if let Some(c) = self.chroma_pick() {
+            pairs.retain(|x| layers[x.0].clip.id != c && layers[x.1].clip.id != c);
+        }
+        // Bug (0.30.0): played again, a transition began with its old end picture
+        let left = |pair: &(ClipId, ClipId)| !pairs.iter().any(|x| *pair == (layers[x.0].clip.id, layers[x.1].clip.id));
+        let sp = &mut self.shader_preview;
+        if sp.shown.take_if(|p| left(p)).is_some() {
+            sp.last = None;
+        }
+        if let Some((_, pair)) = &mut sp.pending {
+            pair.take_if(|p| left(p));
+        }
+        let canvas = project_rect(&self.project);
+        for (ai, bi, plan, p) in pairs {
             let (a, b) = (&layers[ai], &layers[bi]);
             let pair = (a.clip.id, b.clip.id);
-            // frame pairs: the clips themselves, then their versions with the effect elements on top
-            let mut sets = vec![(pair.0, pair.1, None, 1.0)];
-            for e in fx_elements_over(&self.project, pair.0).iter().filter(|e| e.contains(t)) {
-                let Some((_, k)) = fx_version(&a.clip, e, t) else { continue };
-                let d = e.id.0.as_u128();
-                sets.push((pair.0.derived(d), pair.1.derived(d), e.fx.mask, k));
-            }
-            wanted.extend(sets.iter().flat_map(|x| [x.0, x.1]));
+            // frame pairs: the versions of both clips with the effect elements on top
+            let over = active(&fx_elements_over(&self.project, pair.0), t);
+            let softs = fx_softs(&over, t);
+            let sets: Vec<_> = fx_versions(pair.0, &over, canvas).into_iter().zip(fx_versions(pair.1, &over, canvas)).map(|(a, b)| (a.0, a.1, b.1)).collect();
+            wanted.extend(sets.iter().flat_map(|x| [x.1, x.2]));
             let sp = &mut self.shader_preview;
-            let frames: Option<Vec<_>> = sets.iter().map(|x| Some((sp.cpu.get(&x.0)?.clone(), sp.cpu.get(&x.1)?.clone()))).collect();
+            let frames: Option<Vec<_>> = sets.iter().map(|x| Some((sp.cpu.get(&x.1)?.clone(), sp.cpu.get(&x.2)?.clone()))).collect();
             match sp.step(pair, frames.is_some()) {
                 Step::Skip => continue,
                 Step::Hold => {
@@ -2938,6 +3864,7 @@ impl App {
                 for ((ka, _), (kb, _)) in &frames {
                     (ka, kb).hash(&mut h);
                 }
+                format!("{softs:?}").hash(&mut h);
                 h.finish()
             };
             // take over the finished blend of this transition
@@ -2953,23 +3880,22 @@ impl App {
                 sp.last = Some(d.id);
                 if !d.images.is_empty() {
                     // reuse existing textures: blended frame, then per effect element
-                    let mut old = sp.tex.take().into_iter().chain(sp.fx.drain(..).map(|f| f.0));
-                    let mut texs: Vec<egui::TextureHandle> = d
+                    let mut old = sp.tex.take().into_iter().chain(sp.fx.drain(..).map(|f| f.1));
+                    let mut texs: Vec<(u32, egui::TextureHandle)> = d
                         .images
                         .into_iter()
-                        .enumerate()
-                        .map(|(i, ci)| match old.next() {
+                        .map(|(set, ci)| match old.next() {
                             Some(mut t) => {
                                 t.set(ci, egui::TextureOptions::LINEAR);
-                                t
+                                (set, t)
                             }
-                            None => ctx.load_texture(format!("shader-mix-{i}"), ci, egui::TextureOptions::LINEAR),
+                            None => (set, ctx.load_texture(format!("shader-mix-{set}"), ci, egui::TextureOptions::LINEAR)),
                         })
                         .collect();
                     drop(old);
-                    let rest = texs.split_off(1);
-                    sp.tex = texs.pop();
-                    sp.fx = rest.into_iter().zip(d.masked).map(|(t, (m, k))| (t, m, k)).collect();
+                    sp.fx = texs.split_off(1);
+                    sp.tex = texs.pop().map(|t| t.1);
+                    sp.softs = d.softs;
                     sp.shown = Some(pair);
                 }
             }
@@ -2980,7 +3906,8 @@ impl App {
                     pair,
                     plan: plan.clone(),
                     frames: frames.iter().map(|((_, a), (_, b))| (a.clone(), b.clone())).collect(),
-                    sets: sets[1..].iter().map(|x| (x.2, x.3)).collect(),
+                    sets: sets.iter().map(|x| x.0).collect(),
+                    softs,
                     ev: (ea, eb),
                     size: (cw, ch),
                     proj: (pw, ph),
@@ -2988,7 +3915,7 @@ impl App {
                 };
                 if let Some(m) = &sp.mixer {
                     if m.tx.send(job).is_ok() {
-                        sp.pending = Some(id);
+                        sp.pending = Some((id, Some(pair)));
                     }
                 }
             }
@@ -3022,8 +3949,8 @@ impl App {
     /// Fingerprint of a clip's effects: computed once per edit state (before, each
     /// UI frame serialized the effects of each layer to JSON). `cacheable` = unchanged
     /// from the project (not being dragged, no eyedropper).
-    fn fx_hash(&mut self, id: ClipId, c: &Clip, cacheable: bool) -> u64 {
-        let calc = || fx_hash_of(c);
+    fn fx_hash(&mut self, id: ClipId, c: &Clip, chain: &[ElementFx], cacheable: bool) -> u64 {
+        let calc = || fx_hash_of(c, chain);
         if !cacheable {
             return calc();
         }
@@ -3100,38 +4027,114 @@ impl App {
             }
         }
         // eyedropper: show the frame as the chroma key gets it
-        let pick = match self.pick {
-            Some(crate::pro::Pick::Chroma(id)) => Some(id),
-            _ => None,
-        };
-        let needs = needs(&self.project, layers, self.playhead, self.playing, |c| {
+        let pick = self.chroma_pick();
+        let mut needs = needs(&self.project, layers, self.playhead, self.playing, |c| {
             if pick == Some(c.id) {
                 before_key(c);
             }
         });
+        // and without the elements over it, or the colour clicked would not be the one picked
+        needs.retain(|n| pick != Some(n.layer.clip.id) || n.chain.is_empty());
+        let canvas = project_rect(&self.project);
+        let overlay = |l: &Layer| {
+            let over = active(&fx_elements_over(&self.project, l.clip.id), self.playhead);
+            FxOverlay { clip: l.clip.id, softs: fx_softs(&over, self.playhead), versions: fx_versions(l.clip.id, &over, canvas), bridge: None }
+        };
+        let mut overlays: Vec<_> = layers.iter().filter(|l| matches!(l.clip.content, ClipContent::Media { .. }) && pick != Some(l.clip.id)).map(overlay).collect();
+        if self.playing {
+            // an element added or beginning over others makes new versions: until they deliver, the running
+            // ones go on (not if they fail, and at most BRIDGE_MAX)
+            for o in &mut overlays {
+                let Some(old) = self.fx_overlays.iter().find(|b| b.clip == o.clip) else { continue };
+                let Some(base) = needs.iter().find(|n| n.id == o.clip && n.prefetch.is_none()) else { continue };
+                let there = |o: &FxOverlay| o.used().all(|id| self.frames.contains_key(&id));
+                let failed = |o: &FxOverlay| o.used().any(|id| !self.frames.contains_key(&id) && self.core.failed(lid(id)));
+                let since = old.bridge.unwrap_or(now);
+                let runs = |id: ClipId| id == o.clip || !streamable(&base.clip) || self.core.due(lid(id));
+                if there(o) || !there(old) || !old.used().all(runs) || failed(o) || now - since >= BRIDGE_MAX {
+                    continue;
+                }
+                let (clip, media, layer) = (base.clip.clone(), base.media.clone(), base.layer.clone());
+                for (_, id, chain) in &old.versions {
+                    if !needs.iter().any(|n| n.id == *id) {
+                        needs.push(Need { id: *id, clip: clip.clone(), media: media.clone(), layer: layer.clone(), prefetch: None, overlay: true, chain: chain.clone(), bridge: true });
+                    }
+                }
+                *o = FxOverlay { bridge: Some(since), ..old.clone() };
+            }
+        }
+        self.fx_overlays = overlays;
         let mut visible = Vec::with_capacity(needs.len());
-        let mut overlays = Vec::new();
+        self.shader_preview.keep = needs.iter().filter(|n| (!streamable(&n.clip) || self.playhead < n.clip.start) && self.in_mixed_transition(n.layer.clip.id, true)).map(|n| n.id).collect();
         let rest_id = egui::Id::new("playhead-rest");
         let before = ctx.data(|d| d.get_temp::<Time>(rest_id));
         ctx.data_mut(|d| d.insert_temp(rest_id, self.playhead));
         let rests = playhead_rests(before, self.playhead, ctx.input(|i| !i.keys_down.is_empty()));
         // scrub windows for the top media layers (`needs` lists them bottom first)
-        let windowed: Vec<ClipId> = needs.iter().rev().filter(|n| n.prefetch.is_none() && n.overlay.is_none()).take(SCRUB_LAYERS).map(|n| n.id).collect();
-        for n in &needs {
+        let windowed: Vec<ClipId> = needs.iter().rev().filter(|n| n.prefetch.is_none() && !n.overlay).take(SCRUB_LAYERS).map(|n| n.id).collect();
+        // visible ones first, then by the time they are needed
+        let mut order: Vec<&Need> = needs.iter().collect();
+        order.sort_by_key(|n| n.prefetch);
+        let still_ahead = |n: &Need| n.prefetch.is_some() && !streamable(&n.clip);
+        let mut open = needs.iter().filter(|n| still_ahead(n) && self.core.still_pending(lid(n.id))).count();
+        for n in order {
             visible.push(n.id);
-            if let Some((base, mk, k)) = n.overlay {
-                overlays.push((base, n.id, mk, k));
+            let new = still_ahead(n) && !self.core.still_pending(lid(n.id));
+            if new && open >= AHEAD_STILLS {
+                continue;
             }
-            self.request_frame(ctx, n.id, &n.clip, &n.media, &n.layer, canvas_px, n.prefetch, windowed.contains(&n.id), rests);
+            self.request_frame(ctx, n, canvas_px, windowed.contains(&n.id), rests);
+            open += (new && self.core.still_pending(lid(n.id))) as usize;
         }
-        self.fx_overlays = overlays;
         self.update_preroll(ctx, &needs, canvas_px);
         // frames of clips no longer under the playhead are discarded by `receive_decoded`
         // (when scrubbing across many tracks dozens came at once otherwise); if the playhead
         // returns, the frame comes again from the decoder's cache. Likewise the
         // textures: otherwise a large project held one per clip after scrubbing (1–8 MB each at preview size).
-        self.core.visible(&visible.iter().map(|id| lid(*id)).collect::<Vec<_>>());
+        let ids: Vec<_> = visible.iter().map(|id| lid(*id)).collect();
+        // after a jump the frames asked ahead are not needed: they only slow down the visible ones
+        if self.core.playing() && self.core.stills_open().any(|id| !ids.contains(&id)) {
+            self.decoder.keep_frames(visible.clone());
+        }
+        self.core.visible(&ids);
+        // Bug (0.30.0): after a jump back the next clip still had the frame it was left with, and the
+        // transition into it began with that. A stream opened ahead brings its own frames.
+        let core = &self.core;
+        let stale = |n: &Need| n.prefetch.is_some() && core.streaming() && streamable(&n.clip) && !core.due(lid(n.id));
+        visible.retain(|id| !needs.iter().filter(|n| n.id == *id).all(stale));
         self.frames.retain(|id, _| visible.contains(id));
+        self.shader_preview.cpu.retain(|id, _| visible.contains(id));
+    }
+
+    /// Clip whose key colour the eyedropper is picking
+    fn chroma_pick(&self) -> Option<ClipId> {
+        match self.pick {
+            Some(crate::pro::Pick::Chroma(id)) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// The picture for the layers under the playhead. Stopped (steps, scrubbing): while frames of it
+    /// are still being decoded, the last complete one stays, otherwise a clip flashed up without the
+    /// filter over it. At most [`HOLD_MAX`]: a slow or failed frame never freezes the preview.
+    fn shown_picture(&mut self, ctx: &egui::Context, layers: &[Layer], now: f64) -> std::sync::Arc<Picture> {
+        let sp = &self.shader_preview;
+        let mixed = sp.current.zip(sp.tex.clone()).map(|(pair, tex)| Mixed { pair, tex, fx: sp.fx.clone(), softs: sp.softs.clone() });
+        let pic = std::sync::Arc::new(Picture { layers: layers.to_vec(), frames: self.frames.clone(), overlays: self.fx_overlays.clone(), mixed });
+        let ids: Vec<_> = layers.iter().map(|l| l.clip.id).chain(pic.overlays.iter().flat_map(FxOverlay::used)).collect();
+        let missing = !self.core.playing() && pic.mixed.is_none() && ids.iter().any(|id| !pic.frames.contains_key(id) && self.core.still_pending(lid(*id)));
+        if !missing {
+            self.held = Held { picture: (!self.core.playing()).then(|| pic.clone()), since: None };
+            return pic;
+        }
+        let since = *self.held.since.get_or_insert(now);
+        match &self.held.picture {
+            Some(h) if now - since < HOLD_MAX => {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(HOLD_MAX - (now - since) + 0.01));
+                h.clone()
+            }
+            _ => pic,
+        }
     }
 
     /// Preroll when stopped: if the playhead rests [`PREROLL_REST`] on a heavy layer (original above
@@ -3163,7 +4166,7 @@ impl App {
                 p.sent = true;
                 let n = &needs[i];
                 let o = crate::playcore::Open { id: spec.id, key: spec.key, at: spec.at, gen: PREROLL_GEN, seq: 0 };
-                self.starter.send(open_job(o, &n.clip, &n.media, n.media.path.clone(), (w, h), sfps, spec.alias));
+                self.starter.send(open_job(o, &n.clip, &n.chain, &n.media, n.media.path.clone(), (w, h), sfps, spec.alias));
             }
             _ => {
                 self.preroll = Some(Preroll { spec, since: now, sent: false, stream: None });
@@ -3176,7 +4179,7 @@ impl App {
     /// (wish, index in `needs`, decode size, stream frame rate)
     fn preroll_wish(&mut self, needs: &[Need], canvas_px: egui::Vec2) -> Option<(PrerollSpec, usize, (u32, u32), Rational)> {
         let i = needs.iter().position(|n| {
-            n.prefetch.is_none() && n.overlay.is_none() && streamable(&n.clip) && crate::preview::stream_hw(&n.media, &n.media.path) && self.presence.get(&n.media.path)
+            n.prefetch.is_none() && !n.overlay && streamable(&n.clip) && crate::preview::stream_hw(&n.media, &n.media.path) && self.presence.get(&n.media.path)
         })?;
         let (id, c, m) = (needs[i].id, &needs[i].clip, &needs[i].media);
         let fps = self.project.settings.fps;
@@ -3200,26 +4203,16 @@ impl App {
         let sfps = if half { Rational::new(fps.num, fps.den * 2) } else { fps };
         let cacheable = self.live.as_ref().is_none_or(|lv| lv.id != needs[i].layer.clip.id)
             && !matches!(self.pick, Some(crate::pro::Pick::Chroma(p)) if p == needs[i].layer.clip.id);
-        let fxh = self.fx_hash(id, c, cacheable);
+        let fxh = self.fx_hash(id, c, &[], cacheable);
         let (key, w, h) = stream_spec(id, c, m, canvas_px, div as f32, sfps, fxh);
         let alias = stream_alias(c, m, (w, h), sfps, fxh);
         Some((PrerollSpec { id: lid(id), key, alias, at: self.playhead, revision: self.revision }, i, (w, h), sfps))
     }
 
     /// Request a frame for the layer (stream during playback, otherwise single frame).
-    #[allow(clippy::too_many_arguments)]
-    fn request_frame(
-        &mut self,
-        ctx: &egui::Context,
-        id: ClipId,
-        c: &Clip,
-        m: &MediaRef,
-        l: &Layer,
-        canvas_px: egui::Vec2,
-        prefetch_at: Option<Time>,
-        scrub: bool,
-        rests: bool,
-    ) {
+    fn request_frame(&mut self, ctx: &egui::Context, need: &Need, canvas_px: egui::Vec2, scrub: bool, rests: bool) {
+        let Need { id, clip: c, media: m, layer: l, prefetch: prefetch_at, chain, .. } = need;
+        let (id, prefetch_at) = (*id, *prefetch_at);
         let (div, half) = self.play_quality();
         let div = div as f32;
         let fps = self.project.settings.fps;
@@ -3228,9 +4221,10 @@ impl App {
         if !matches!(&c.content, ClipContent::Media { .. }) {
             return;
         }
-        let cacheable = self.live.as_ref().is_none_or(|lv| lv.id != l.clip.id)
+        let cacheable = !need.bridge
+            && self.live.as_ref().is_none_or(|lv| lv.id != l.clip.id)
             && !matches!(self.pick, Some(crate::pro::Pick::Chroma(p)) if p == l.clip.id);
-        let fxh = self.fx_hash(id, c, cacheable);
+        let fxh = self.fx_hash(id, c, chain, cacheable);
         let now = self.core_now();
         // also during transitions: the stream opened ahead begins exactly at the clip start
         if self.core.streaming() && streamable(c) {
@@ -3259,13 +4253,14 @@ impl App {
                         self.core.attach_alias(o, sfps, s, now, alias);
                     } else {
                         let (path, offset) = self.stream_source(m, h, pick);
-                        let mut job = open_job(o, c, m, path, (w, h), stream_fps, alias);
+                        let mut job = open_job(o, c, chain, m, path, (w, h), stream_fps, alias);
                         job.source_at = Time((job.source_at - offset).0.max(0));
                         self.starter.send(job);
                     }
                 }
             }
-            if prefetch_at.is_some() {
+            // opened ahead: not its turn yet (a version needed again soon runs on)
+            if prefetch_at.is_some() && !self.core.due(lid(id)) {
                 return;
             }
             let primary = id == l.clip.id;
@@ -3277,12 +4272,14 @@ impl App {
             }
             return;
         }
-        if prefetch_at.is_some() {
+        // Bug (0.30.0): nothing was asked ahead for photos, reversed clips and speed curves, so at the
+        // cut they came late and flashed up without their filter: now their first frame is
+        if prefetch_at.is_some() && !self.core.streaming() {
             return;
         }
         let (w, h) = decode_size(c, m, canvas_px, div);
         let src = still_src(c, m, l.t_rel, fps);
-        let animated_fx = c.fx.effects.iter().any(|e| {
+        let animated_fx = c.fx.effects.iter().chain(chain.iter().map(|e| &e.fx)).any(|e| {
             matches!(
                 e.id.as_str(),
                 "shake"
@@ -3309,13 +4306,13 @@ impl App {
         } else {
             // check the LUT file only when requesting, not per UI frame
             let lut = c.fx.lut.as_deref().filter(|p| std::path::Path::new(p).is_file()).map(cl_media::escape_path);
-            let graph = cl_fx::preview_graph(c, w, h, l.t_rel.as_secs_f64(), None, lut.clone());
+            let graph = cl_fx::preview_graph_over(c, chain, w, h, l.t_rel.as_secs_f64(), None, lut.clone());
             let (path, at) = self.still_source(m, h, src, false);
             let window = reverse_window(c, m, path == m.path, graph.is_none(), self.core.playing() && self.core.rate() > 0.0, fps);
             // Stopped: scrub window (proxy first), with the effect graph if it can run over a window
             let scrub = (scrub && !self.core.playing() && scrub_graph_ok(c, graph.as_deref()) && !animated_fx).then(|| self.window_source(m, (w, h), src)).flatten().map(|s| {
                 // at the window size; the clip time does not matter for such a graph
-                let graph = graph.as_ref().and_then(|_| cl_fx::preview_graph(c, s.w, s.h, 0.0, None, lut));
+                let graph = graph.as_ref().and_then(|_| cl_fx::preview_graph_over(c, chain, s.w, s.h, 0.0, None, lut));
                 crate::preview::ScrubSpec { graph, ..s }
             });
             if scrub.is_some() {
@@ -3357,7 +4354,10 @@ impl App {
         let painter = ui.painter_at(area);
         painter.rect_filled(canvas, 0.0, Color32::BLACK);
         let content = painter.with_clip_rect(canvas.intersect(area));
-        let regions = self.draw_layers(&content, canvas, scale, &layers);
+        let picture = self.shown_picture(ui.ctx(), &layers, self.core_now());
+        let mut regions = self.draw_layers(&content, canvas, scale, &picture);
+        // a held picture may still show clips deleted since
+        regions.retain(|r| self.project.find_clip(r.clip).is_some());
         // waiting for a frame: the last one stays, below it a thin running line. If nothing comes after
         // 8 s (file unreadable, removed medium), the line ends.
         let wait_id = egui::Id::new("player-wait");
@@ -3460,8 +4460,9 @@ impl App {
         content: &egui::Painter,
         canvas: Rect,
         scale: f32,
-        layers: &[Layer],
+        pic: &Picture,
     ) -> Vec<Region> {
+        let layers = &pic.layers;
         let s = &self.project.settings;
         let (pw, ph) = (s.width.max(2) as f32, s.height.max(2) as f32);
         let mut regions: Vec<Region> = Vec::new();
@@ -3513,22 +4514,18 @@ impl App {
                 ClipContent::Media { .. } => {
                     // shader transition: the blended frame (finished layers on the whole area) instead of A,
                     // B is dropped
-                    let mixed = match (self.shader_preview.current, &self.shader_preview.tex) {
-                        (Some((_, b)), _) if b == c.id => continue,
-                        (Some((a, _)), Some(t)) if a == c.id => Some(t),
-                        _ => None,
-                    };
-                    if let Some(t) = mixed {
-                        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-                        content.image(t.id(), canvas, uv, Color32::WHITE);
-                        // effect elements on top: their blended version (as the export on the
-                        // finished transition)
-                        let corners = [canvas.left_top(), canvas.right_top(), canvas.right_bottom(), canvas.left_bottom()];
-                        for (fx_tex, mk, k) in &self.shader_preview.fx {
-                            draw_fx(content, t.id(), fx_tex.id(), corners, corners, mk, *k, canvas);
-                        }
+                    if pic.mixed.as_ref().is_some_and(|x| x.pair.1 == c.id) {
+                        continue;
                     }
-                    let Some(tex) = self.frames.get(&c.id).map(|f| &f.1) else {
+                    let mixed = pic.mixed.as_ref().filter(|x| x.pair.0 == c.id);
+                    if let Some(x) = mixed {
+                        // with masked effect elements on top: their blended version (as the export on
+                        // the finished transition)
+                        let corners = [canvas.left_top(), canvas.right_top(), canvas.right_bottom(), canvas.left_bottom()];
+                        let texs: Vec<_> = std::iter::once((0, x.tex.id())).chain(x.fx.iter().map(|(set, t)| (*set, t.id()))).collect();
+                        draw_versions(content, &x.softs, &texs, corners, corners, 1.0, canvas);
+                    }
+                    let Some(tex) = pic.frames.get(&c.id).map(|f| &f.1) else {
                         if std::mem::take(&mut bottom) && mixed.is_none() {
                             let held = content.ctx().data(|d| d.get_temp::<(u64, egui::TextureHandle)>(held_id));
                             if let Some((_, h)) = held.filter(|h| h.0 == held_for) {
@@ -3561,29 +4558,19 @@ impl App {
                     let k = ev.crop;
                     let uvs = [(k.left, k.top), (1.0 - k.right, k.top), (1.0 - k.right, 1.0 - k.bottom), (k.left, 1.0 - k.bottom)];
                     let shown = uvs.map(|(u, v)| region.corner(2.0 * u - 1.0, 2.0 * v - 1.0));
-                    let mut mesh = egui::Mesh::with_texture(tex.id());
-                    let col = Color32::from_white_alpha((alpha * 255.0) as u8);
-                    for (pos, (u, v)) in shown.into_iter().zip(uvs) {
-                        mesh.vertices.push(egui::epaint::Vertex { pos, uv: pos2(u, v), color: col });
-                    }
-                    mesh.indices.extend([0, 1, 2, 0, 2, 3]);
-                    content.add(egui::Shape::mesh(mesh));
-                    // masked effect/filter elements on top: second version only inside the mask
+                    // with effect/filter elements on top: their versions of the frame
+                    let over = pic.overlays.iter().find(|o| o.clip == c.id);
+                    let versions = over.map_or(&[][..], |o| &o.versions);
+                    let tex_of = |id| pic.frames.get(id).map(|f| f.1.id());
+                    let mut texs = vec![(0, versions.first().and_then(|v| tex_of(&v.1)).unwrap_or(tex.id()))];
+                    texs.extend(versions.iter().skip(1).filter_map(|(set, id, _)| Some((*set, tex_of(id)?))));
                     let corners = [
                         region.corner(-1.0, -1.0),
                         region.corner(1.0, -1.0),
                         region.corner(1.0, 1.0),
                         region.corner(-1.0, 1.0),
                     ];
-                    for (base, did, mk, k) in &self.fx_overlays {
-                        if *base != c.id || *k <= 0.001 {
-                            continue;
-                        }
-                        let Some((_, fx_tex)) = self.frames.get(did) else {
-                            continue;
-                        };
-                        draw_fx(content, tex.id(), fx_tex.id(), corners, shown, mk, alpha * k, canvas);
-                    }
+                    draw_versions(content, over.map_or(&[], |o| &o.softs), &texs, corners, shown, alpha, canvas);
                     regions.push(region);
                 }
                 ClipContent::Effect(_) | ClipContent::Filter(_) => {
@@ -3671,7 +4658,8 @@ impl App {
                         Rect::from_center_size(area.center(), vec2(pw * scale, ph * scale));
                     let layers = self.layers_at(self.playhead);
                     let painter = ui.painter_at(area);
-                    self.draw_layers(&painter.with_clip_rect(canvas), canvas, scale, &layers);
+                    let picture = self.shown_picture(ctx, &layers, self.core_now());
+                    self.draw_layers(&painter.with_clip_rect(canvas), canvas, scale, &picture);
                     let r = ui.interact(area, ui.id().with("ext"), egui::Sense::click());
                     if r.double_clicked() {
                         toggle_full = true;
@@ -3724,9 +4712,7 @@ impl App {
         } else {
             f32::INFINITY
         };
-        let a = |c: [u8; 4]| {
-            Color32::from_rgba_unmultiplied(c[0], c[1], c[2], (c[3] as f32 * alpha) as u8)
-        };
+        let a = |c: [u8; 4]| crate::fx_mask::premultiplied([c[0], c[1], c[2], (c[3] as f32 * alpha) as u8]);
         // karaoke: byte range of the highlighted words and their colour
         let hi = st.karaoke.as_ref().zip(lit).and_then(|(kar, lit)| {
             let w = cl_core::word_ranges(&txt);
@@ -3811,7 +4797,7 @@ impl App {
             let total = sh.color[3] as f32 / 255.0 * alpha;
             let each = ((1.0 - (1.0 - total).powf(1.0 / n)) * 255.0).round() as u8;
             let [r, g, b, _] = sh.color;
-            let sg = p.layout_job(job(Some(Color32::from_rgba_unmultiplied(r, g, b, each))));
+            let sg = p.layout_job(job(Some(crate::fx_mask::premultiplied([r, g, b, each]))));
             for (ri, (radius, count)) in rings.into_iter().enumerate() {
                 for i in 0..count {
                     // the outer ring between the inner one's copies

@@ -335,6 +335,8 @@ enum Msg {
     /// Playback starts: running single-frame and scrub window decodes of the stand are stale (their
     /// frames would be thrown away) and only slow down the new streams in the same files
     Play,
+    /// Playing: only the single frames of these clips are still needed (jump)
+    Keep(Vec<ClipId>),
     /// The UI asks for the same frame on a later tick: the playhead rests (see [`EXACT_REST`])
     Rest {
         clip: ClipId,
@@ -1073,6 +1075,14 @@ fn frame_dispatcher(
                 inflight.rest(clip, key);
                 None
             }
+            Msg::Keep(clips) => {
+                let gone: Vec<ClipId> = inflight.0.keys().filter(|c| !clips.contains(c)).copied().collect();
+                for k in gone.into_iter().filter_map(|c| inflight.cancel(c)) {
+                    k.kill();
+                    perf_discarded();
+                }
+                None
+            }
             Msg::Play => {
                 for k in inflight.clear() {
                     k.kill();
@@ -1464,6 +1474,11 @@ impl Decoder {
         let _ = self.tx.send(Msg::Play);
     }
 
+    /// End the single-frame decodes of all other clips
+    pub fn keep_frames(&self, clips: Vec<ClipId>) {
+        let _ = self.tx.send(Msg::Keep(clips));
+    }
+
     /// Stopped: the UI asks for the same single frame again on a later tick (the playhead rests on it)
     pub fn rest(&self, clip: ClipId, key: u64) {
         let _ = self.tx.send(Msg::Rest { clip, key });
@@ -1583,7 +1598,8 @@ pub fn to_color_image(f: &RgbaFrame) -> egui::ColorImage {
     if opaque {
         egui::ColorImage { size, pixels: bytemuck::cast_slice::<u8, egui::Color32>(&f.data).to_vec() }
     } else {
-        egui::ColorImage::from_rgba_unmultiplied(size, &f.data)
+        let pixels = f.data.chunks_exact(4).map(|p| crate::fx_mask::premultiplied([p[0], p[1], p[2], p[3]])).collect();
+        egui::ColorImage { size, pixels }
     }
 }
 
@@ -1603,7 +1619,7 @@ const SAMPLES: [(&str, &[u8]); 2] = [
 ];
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// The sample source of the tiles states its frame rate (FFmpeg 7 on Linux needs it for
@@ -1648,13 +1664,13 @@ mod tests {
     }
 
     #[test]
-    fn color_image_fast_path_matches_unmultiplied() {
-        let opaque = RgbaFrame { width: 3, height: 2, data: [10u8, 20, 30, 255].repeat(6) };
-        let mut alpha = opaque.clone();
-        alpha.data[7] = 128;
-        for f in [opaque, alpha] {
-            assert_eq!(to_color_image(&f), egui::ColorImage::from_rgba_unmultiplied([3, 2], &f.data));
-        }
+    fn color_image_weights_stored_values_with_alpha() {
+        let mut f = RgbaFrame { width: 3, height: 2, data: [10u8, 20, 30, 255].repeat(6) };
+        let opaque = egui::Color32::from_rgb(10, 20, 30);
+        assert_eq!(to_color_image(&f), egui::ColorImage { size: [3, 2], pixels: vec![opaque; 6] });
+        f.data[4..12].copy_from_slice(&[255, 255, 255, 128, 200, 100, 0, 64]);
+        let [half, quarter] = [[128, 128, 128, 128], [50, 25, 0, 64]].map(|[r, g, b, a]| egui::Color32::from_rgba_premultiplied(r, g, b, a));
+        assert_eq!(to_color_image(&f).pixels, [opaque, half, quarter, opaque, opaque, opaque]);
     }
 
     /// Animated images: decoded once in the background, then every frame from memory;
@@ -1808,7 +1824,7 @@ mod tests {
         (d, calls, wins)
     }
 
-    fn gated_decoder(rest: std::time::Duration) -> (Decoder, Receiver<(u64, Sender<()>)>) {
+    pub(crate) fn gated_decoder(rest: std::time::Duration) -> (Decoder, Receiver<(u64, Sender<()>)>) {
         let (d, calls, _) = fake_decoder(rest);
         (d, calls)
     }
@@ -1880,6 +1896,30 @@ mod tests {
             _ => panic!("not a frame"),
         }
         assert!(d.rx.recv_timeout(std::time::Duration::from_millis(200)).is_err());
+    }
+
+    /// Playing, jump: the frames asked ahead for clips no longer needed end, those of others run on.
+    #[test]
+    fn clips_no_longer_needed_end_their_single_frame_decode() {
+        let (d, calls) = gated_decoder(std::time::Duration::MAX);
+        let (a, b) = (ClipId::new(), ClipId::new());
+        let job = |clip, key, at: f64| Job::Frame { clip, key, path: "a.mp4".into(), at: Time::from_secs_f64(at), w: 4, h: 2, graph: None, window: None, scrub: None };
+        let call = || calls.recv_timeout(std::time::Duration::from_secs(10)).expect("decode started");
+        d.send(job(a, 1, 1.0));
+        let (_, go_a) = call();
+        d.send(job(b, 2, 2.0));
+        let (_, go_b) = call();
+        d.keep_frames(vec![b]);
+        let t = std::time::Instant::now();
+        while go_a.send(()).is_ok() && t.elapsed().as_secs() < 10 {
+            // the decoder thread took the release before the kill: only the dispatcher decides then
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        go_b.send(()).unwrap();
+        match d.rx.recv_timeout(std::time::Duration::from_secs(10)).expect("frame") {
+            Done::Frame { clip, .. } => assert_eq!(clip, b, "the dropped one shows nothing"),
+            _ => panic!("not a frame"),
+        }
     }
 
     /// Audit 0.22.0: a click decodes the exact frame of a 4K original, Space follows – that decode ran to

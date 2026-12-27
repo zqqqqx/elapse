@@ -1097,6 +1097,27 @@ impl<S: Source> PlayCore<S> {
         }
     }
 
+    /// Does the layer's stream run at the clock already (not only opened ahead)?
+    pub fn due(&self, id: Lid) -> bool {
+        self.cur.get(&id).is_some_and(|s| s.t0 <= self.pos)
+    }
+
+    /// Is a single frame of the layer requested and neither delivered nor failed yet?
+    pub fn still_pending(&self, id: Lid) -> bool {
+        self.requested.get(&id).is_some_and(|(k, _)| self.shown.get(&id) != Some(k))
+    }
+
+    /// Layers with such a frame
+    pub fn stills_open(&self) -> impl Iterator<Item = Lid> + '_ {
+        self.requested.keys().copied().filter(|id| self.still_pending(*id))
+    }
+
+    /// Could the layer's stream not be opened or its single frame not be decoded? (A frame that was
+    /// delivered counts too: ask only for a layer without a picture.)
+    pub fn failed(&self, id: Lid) -> bool {
+        self.failed.contains_key(&id) || self.requested.get(&id).is_some_and(|(k, _)| self.shown.get(&id) == Some(k))
+    }
+
     /// Is single frame `key` of the layer requested and its exact frame still missing?
     pub fn still_open(&self, id: Lid, key: u64) -> bool {
         self.requested.get(&id).is_some_and(|(k, _)| *k == key) && self.shown.get(&id) != Some(&key)

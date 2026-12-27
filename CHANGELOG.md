@@ -20,7 +20,7 @@
 - **The connection to agents is more robust.** For long tasks the agent gets a job number and fetches the result later, and a repeated request is carried out only once. Canceling an agent's job also stops the export or cut it started. Once you switch to “Read only” or turn the interface off, no late changes come in.
 
 **Fixed**
-- **The preview matches the export.** Effects look the same in both, and 4K and 720p exports now look like Full HD, text shadows included. Filters and effects are there from the first frame after a cut, and several on top of each other all count.
+- **The preview matches the export.** Effects look the same in both, and 4K and 720p exports now look like Full HD, text shadows included. Several effects on top of each other all count, and photos, reversed clips and clips with a speed curve no longer flash up without their filter at a cut. Pictures with transparency, fading texts and cross-fades are no longer too bright in the preview, and a transition played again no longer starts with its old end picture.
 - **Slower clips no longer push others away.** If a clip no longer fits before the next one, it moves to a free or new track above and keeps its start. The same goes for a longer duration typed under **Timing**. When the magnet closes the gap, sound and titles grouped with the clips behind move along and stay in sync.
 - The speed slider works while you drag it, as one undo step and for all selected videos and sounds.
 - With the magnet on, the start of the first clip can be dragged out to the left again.
@@ -52,7 +52,7 @@
 - **Die Verbindung zu Agenten ist robuster.** Für lange Aufgaben bekommt der Agent eine Auftragsnummer und holt das Ergebnis später ab, und eine wiederholte Anfrage wird nur einmal ausgeführt. Brichst du den Auftrag eines Agenten ab, stoppt auch der Export oder Schnitt, den er gestartet hat. Sobald du auf „Nur lesen“ stellst oder die Schnittstelle ausschaltest, kommen keine späten Änderungen mehr an.
 
 **Behoben**
-- **Die Vorschau entspricht dem Export.** Effekte sehen in beiden gleich aus, und 4K- und 720p-Exporte sehen jetzt aus wie Full HD, auch bei Textschatten. Filter und Effekte sind ab dem ersten Bild nach einem Schnitt da, und mehrere übereinander zählen alle.
+- **Die Vorschau entspricht dem Export.** Effekte sehen in beiden gleich aus, und 4K- und 720p-Exporte sehen jetzt aus wie Full HD, auch bei Textschatten. Mehrere Effekte übereinander zählen alle, und Fotos, rückwärts laufende Clips und Clips mit Tempokurve blitzen an einem Schnitt nicht mehr ohne ihren Filter auf. Bilder mit Transparenz, ein- und ausblendende Texte und Überblendungen sind in der Vorschau nicht mehr zu hell, und ein erneut abgespielter Übergang beginnt nicht mehr mit seinem alten Endbild.
 - **Langsamere Clips schieben andere nicht mehr weg.** Passt ein Clip nicht mehr vor den nächsten, wandert er auf eine freie oder neue Spur darüber und behält seinen Anfang. Das gilt auch für eine längere Dauer, die du unter **Zeit** eintippst. Schließt der Magnet die Lücke, wandern Ton und Titel, die mit den Clips dahinter gruppiert sind, mit und bleiben synchron.
 - Der Tempo-Regler wirkt schon beim Ziehen, als ein Rückgängig-Schritt und für alle ausgewählten Videos und Tonclips.
 - Mit Magnet lässt sich der Anfang des ersten Clips wieder nach links herausziehen.

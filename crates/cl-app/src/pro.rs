@@ -2124,11 +2124,11 @@ mod tests {
         let mut obj = c.clone();
         obj.roto = Some(Roto::default());
         assert_eq!(mask_status(&obj, false), Some("Not tracked yet"));
-        let before = crate::player::fx_hash_of(&c);
+        let before = crate::player::fx_hash_of(&c, &[]);
         std::fs::write(&f, b"x").unwrap();
         assert_eq!(mask_status(&c, false), None);
         // the file appearing changes the preview key (frames and streams open with the mask)
-        assert_ne!(crate::player::fx_hash_of(&c), before);
+        assert_ne!(crate::player::fx_hash_of(&c, &[]), before);
         c.fx.cutout_span = Some(MatteSpan { start: Time::ZERO, end: s(2.0) });
         assert_eq!(mask_status(&c, false), None);
         // trimmed longer than the range, in either direction

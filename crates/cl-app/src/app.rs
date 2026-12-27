@@ -270,8 +270,10 @@ pub struct App {
     pub tour: Option<usize>,
     /// Position of the areas for the tour
     pub tour_rects: HashMap<&'static str, egui::Rect>,
-    /// Preview: masked effect elements (clip, second version, mask)
-    pub fx_overlays: Vec<(ClipId, ClipId, Option<Mask>, f32)>,
+    /// Preview: effect elements over the visible clips and the versions they are shown with
+    pub fx_overlays: Vec<crate::player::FxOverlay>,
+    /// Preview: last complete picture while stopped (bridges missing frames)
+    pub held: crate::player::Held,
     /// Measurement (ELAPSE_PERF): UI frames; streams and frames are counted by the player core
     pub perf_ui: u32,
     pub perf_since: Instant,
@@ -619,6 +621,7 @@ impl App {
             tour: None,
             tour_rects: HashMap::new(),
             fx_overlays: Vec::new(),
+            held: Default::default(),
             perf_ui: 0,
             perf_since: Instant::now(),
             perf_play: None,
@@ -2479,6 +2482,7 @@ impl App {
         self.playhead = Time::ZERO;
         self.timeline = TimelineState::default();
         self.frames.clear();
+        self.held = Default::default();
         // free the old project's caches and discard its waiting jobs;
         // effect/filter/transition tiles apply to all projects and stay
         self.decoder.next_generation();

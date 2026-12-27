@@ -100,6 +100,18 @@ pub fn clip_convex(poly: &[Pos2], clip: &[Pos2]) -> Vec<Pos2> {
     out
 }
 
+/// Colour of the project for drawing. Weighted with its opacity as stored, like the export; egui's own
+/// conversions (`from_rgba_unmultiplied`, `from_white_alpha`) do it in linear light, which is brighter.
+pub fn premultiplied([r, g, b, a]: [u8; 4]) -> Color32 {
+    let m = |c: u8| ((c as u32 * a as u32 + 127) / 255) as u8;
+    Color32::from_rgba_premultiplied(m(r), m(g), m(b), a)
+}
+
+/// Tint that shows a texture with opacity `alpha`
+pub fn faded(alpha: f32) -> Color32 {
+    premultiplied([255, 255, 255, (alpha.clamp(0.0, 1.0) * 255.0).round() as u8])
+}
+
 /// Draw texture `tex` (on the clip quad `corners`: top left, top right, bottom right,
 /// bottom left) only inside the area `poly`.
 pub fn draw_textured(
@@ -128,7 +140,7 @@ pub fn draw_textured(
             (ex.x * d.y - ex.y * d.x) / det,
         )
     };
-    let col = Color32::from_white_alpha((alpha.clamp(0.0, 1.0) * 255.0) as u8);
+    let col = faded(alpha);
     let mut mesh = egui::Mesh::with_texture(tex);
     for p in &part {
         mesh.vertices.push(egui::epaint::Vertex {

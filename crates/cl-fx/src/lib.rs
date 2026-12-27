@@ -33,9 +33,6 @@ pub struct Src {
     pub element: bool,
 }
 
-/// Mark in [`FxRef::params`] of an element's effect that the preview runs in the chain of a clip.
-pub const ELEMENT: &str = "element";
-
 impl Src {
     /// A picture `w`×`h` that fills a canvas of its own size.
     pub fn full(w: u32, h: u32, has_alpha: bool) -> Self {
@@ -1104,7 +1101,6 @@ pub fn fx_graph(
     }
     for e in &fx.effects {
         if let Some(def) = effect(&e.id) {
-            let src = Src { element: src.element || e.params.contains_key(ELEMENT), ..src };
             let i = e.intensity.clamp(0.0, 1.0);
             if def.native_intensity {
                 g.push((def.build)(i, src));
@@ -1442,6 +1438,28 @@ pub fn preview_graph(
     stream: Option<Rational>,
     lut: Option<String>,
 ) -> Option<String> {
+    preview_graph_over(c, &[], w, h, t_offset, stream, lut)
+}
+
+/// Effect or filter of an element above a clip; its time counts from `start` (timeline).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ElementFx {
+    pub fx: FxRef,
+    pub filter: bool,
+    pub start: Time,
+}
+
+/// [`preview_graph`] with the elements `over` the clip applied one after another to the finished
+/// clip, as the export applies them to the finished picture (bottom first).
+pub fn preview_graph_over(
+    c: &Clip,
+    over: &[ElementFx],
+    w: u32,
+    h: u32,
+    t_offset: f64,
+    stream: Option<Rational>,
+    lut: Option<String>,
+) -> Option<String> {
     let speed = c.speed;
     let fx = &c.fx;
     let image = matches!(c.content, ClipContent::Media { kind: MediaKind::Image, .. });
@@ -1473,7 +1491,7 @@ pub fn preview_graph(
             || fx.deflicker
             || !fx.censor.is_empty());
     let speed_stream = stream.is_some() && ((speed - 1.0).abs() > 1e-3 || fx.speed_curve.is_some());
-    if !needs && !speed_stream {
+    if !needs && !speed_stream && over.is_empty() {
         return None;
     }
     let mut pre = vec!["setpts=PTS-STARTPTS".to_string()];
@@ -1550,7 +1568,16 @@ pub fn preview_graph(
         "fx",
         "p",
     ));
-    lines.push("[fx]format=rgba[out]".into());
+    let mut cur = "fx".to_string();
+    for (i, e) in over.iter().enumerate() {
+        let fx = if e.filter { ClipFx { filter: Some(e.fx.clone()), ..Default::default() } } else { ClipFx { effects: vec![e.fx.clone()], ..Default::default() } };
+        let at = (c.start - e.start).as_secs_f64() + t_offset;
+        let o = ChainOpts { t_offset: at.max(0.0), apply_reverse: false, lut: None, matte: None };
+        let next = format!("over{i}");
+        lines.extend(fx_graph(&fx, Src { w, h, has_alpha, px, element: true }, &o, &cur, &next, &format!("v{i}")));
+        cur = next;
+    }
+    lines.push(format!("[{cur}]format=rgba[out]"));
     Some(lines.join(";"))
 }
 

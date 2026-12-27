@@ -118,7 +118,7 @@ fn sizes(core: &PlayCore<cl_media::FrameStream>, decoder: &Decoder, starter_queu
 fn primary(needs: &[Need]) -> Option<ClipId> {
     needs
         .iter()
-        .find(|n| n.prefetch.is_none() && n.overlay.is_none() && matches!(n.clip.content, ClipContent::Media { kind: MediaKind::Video, .. }))
+        .find(|n| n.prefetch.is_none() && !n.overlay && matches!(n.clip.content, ClipContent::Media { kind: MediaKind::Video, .. }))
         .map(|n| n.id)
 }
 
@@ -198,15 +198,15 @@ fn drive_parts(mut project: Project, label: &str, start: Time, secs: f64, parts:
     let mut preroll: Option<(PrerollSpec, f64, cl_media::FrameStream)> = None;
     if std::env::var_os("ELAPSE_QA_PREROLL").is_some() {
         let ns = needs(&project, &layers_in(&project, None, start), start, false, |_| {});
-        if let Some(n) = ns.iter().find(|n| n.prefetch.is_none() && n.overlay.is_none() && streamable(&n.clip)) {
+        if let Some(n) = ns.iter().find(|n| n.prefetch.is_none() && !n.overlay && streamable(&n.clip)) {
             let (div, half) = steps[0];
             let sfps = if half { Rational::new(fps.num, fps.den * 2) } else { fps };
-            let fxh = fx_hash_of(&n.clip);
+            let fxh = fx_hash_of(&n.clip, &n.chain);
             let (key, w, h) = stream_spec(n.id, &n.clip, &n.media, canvas, div as f32, sfps, fxh);
             let alias = stream_alias(&n.clip, &n.media, (w, h), sfps, fxh);
             let spec = PrerollSpec { id: lid(n.id), key, alias, at: start, revision };
             let o = crate::playcore::Open { id: spec.id, key, at: start, gen: u64::MAX, seq: 0 };
-            starter.send(open_job(o, &n.clip, &n.media, n.media.path.clone(), (w, h), sfps, alias));
+            starter.send(open_job(o, &n.clip, &n.chain, &n.media, n.media.path.clone(), (w, h), sfps, alias));
             let (_, f, _, s) = starter.rx.recv().expect("Starter");
             std::thread::sleep(std::time::Duration::from_millis(1500));
             preroll = s.map(|s| (spec, f, s));
@@ -375,7 +375,7 @@ fn drive_parts(mut project: Project, label: &str, start: Time, secs: f64, parts:
                     if debug && t >= warm_until && prim_frames.last().is_some_and(|l| t - l > 0.15) {
                         let what: Vec<String> = needs
                             .iter()
-                            .map(|n| format!("{}{}{}{}", format!("{:04x}", lid(n.id) & 0xffff), if streamable(&n.clip) { " Strom" } else { " Einzelbild" }, if n.prefetch.is_some() { " ahead" } else { "" }, if n.overlay.is_some() { " Element" } else { "" }))
+                            .map(|n| format!("{}{}{}{}", format!("{:04x}", lid(n.id) & 0xffff), if streamable(&n.clip) { " Strom" } else { " Einzelbild" }, if n.prefetch.is_some() { " ahead" } else { "" }, if n.overlay { " Element" } else { "" }))
                             .collect();
                         eprintln!("gap {:.0} ms until {rel:.2} s (pos {:.2}): main layer {} – {what:?} | {}", (t - prim_frames.last().unwrap()) * 1000.0, playhead.as_secs_f64(), format!("{:04x}", lid(id) & 0xffff), core.sizes());
                     }
@@ -424,14 +424,14 @@ fn drive_parts(mut project: Project, label: &str, start: Time, secs: f64, parts:
                 crate::proxy::existing_proxy(m, proxy_h, fps).map(|p| p.0).unwrap_or_else(|| m.path.clone())
             };
             if core.streaming() && streamable(c) {
-                let (key, w, h) = stream_spec(n.id, c, m, canvas, div as f32, sfps, fx_hash_of(c));
+                let (key, w, h) = stream_spec(n.id, c, m, canvas, div as f32, sfps, fx_hash_of(c, &n.chain));
                 let src = part_pick(&mut picks, parts, n.id, c, m, n.prefetch.unwrap_or(playhead));
                 let pick = src.as_ref().map_or(Pick::Whole, |s| s.0);
                 let key = key ^ pick.tag();
                 if edited.is_some_and(|e| e.1 == n.id) && edit_key.is_none() {
                     edit_key = Some((n.id, key));
                 }
-                let alias = stream_alias(c, m, (w, h), sfps, fx_hash_of(c)) ^ pick.tag();
+                let alias = stream_alias(c, m, (w, h), sfps, fx_hash_of(c, &n.chain)) ^ pick.tag();
                 let want = Want { id: lid(n.id), key, start: want_start(c, pick, playhead, n.prefetch), end: c.end(), prefetch: n.prefetch.is_some(), alias };
                 let o = core.want(&want, t);
                 let pre = o.and_then(|o| preroll.take_if(|p| preroll_fits(&p.0, &o, alias, revision)));
@@ -440,7 +440,7 @@ fn drive_parts(mut project: Project, label: &str, start: Time, secs: f64, parts:
                 } else if let Some(o) = o {
                     let (p, off) = src.map_or_else(|| (path(), Time::ZERO), |s| (s.1, s.2));
                     run.proxy |= p != m.path;
-                    let mut j = open_job(o, c, m, p, (w, h), sfps, alias);
+                    let mut j = open_job(o, c, &n.chain, m, p, (w, h), sfps, alias);
                     j.source_at = Time((j.source_at - off).0.max(0));
                     if std::env::var_os("ELAPSE_QA_DEBUG").is_some() {
                         eprintln!("open ({rel:.2} s, pos {:.2}, level {}) {:04x} {:.2} s: {} from {:.3} {}×{} hw={:?} graph={:?}", playhead.as_secs_f64(), core.quality.level, o.id & 0xffff, o.at.as_secs_f64(), j.path.display(), j.source_at.as_secs_f64(), w, h, j.hw, j.graph);
@@ -448,7 +448,7 @@ fn drive_parts(mut project: Project, label: &str, start: Time, secs: f64, parts:
                     starter.send(j);
                     starter_queue += 1;
                 }
-                if n.prefetch.is_none() && core.pull(lid(n.id), t, n.overlay.is_none()).is_some() {
+                if n.prefetch.is_none() && core.pull(lid(n.id), t, !n.overlay).is_some() {
                     any_frame = t;
                     got!(n.id, key);
                     if moving.is_none() && core.mode() == Mode::Playing && playhead > start {
@@ -459,11 +459,11 @@ fn drive_parts(mut project: Project, label: &str, start: Time, secs: f64, parts:
             } else if n.prefetch.is_none() {
                 let (w, h) = decode_size(c, m, canvas, div as f32);
                 let src = still_src(c, m, n.layer.t_rel, fps);
-                let key = App::frame_key(n.id, c, m, src, w, h, n.layer.t_rel, false, fx_hash_of(c), fps);
+                let key = App::frame_key(n.id, c, m, src, w, h, n.layer.t_rel, false, fx_hash_of(c, &n.chain), fps);
                 if core.still(lid(n.id), key, t) {
                     run.stills_req += 1;
                     still_asked.insert(key, (t, src.as_secs_f64()));
-                    let graph = cl_fx::preview_graph(c, w, h, n.layer.t_rel.as_secs_f64(), None, None);
+                    let graph = cl_fx::preview_graph_over(c, &n.chain, w, h, n.layer.t_rel.as_secs_f64(), None, None);
                     let p = path();
                     let window = reverse_window(c, m, p == m.path, graph.is_none(), core.playing() && core.rate() > 0.0, fps);
                     decoder.send(Job::Frame { clip: n.id, key, path: p, at: src, w, h, graph, window, scrub: None });
@@ -744,7 +744,7 @@ fn player_cost() {
                 let layers = layers_in(&project, None, at);
                 let needs = needs(&project, &layers, at, true, |_| {});
                 for nd in &needs {
-                    let fxh = if pass == 0 { fx_hash_of(&nd.clip) } else { *cache.entry(nd.id).or_insert_with(|| fx_hash_of(&nd.clip)) };
+                    let fxh = if pass == 0 { fx_hash_of(&nd.clip, &nd.chain) } else { *cache.entry(nd.id).or_insert_with(|| fx_hash_of(&nd.clip, &nd.chain)) };
                     std::hint::black_box(stream_spec(nd.id, &nd.clip, &nd.media, egui::vec2(1280.0, 720.0), 1.0, project.settings.fps, fxh));
                 }
                 let el = t0.elapsed().as_secs_f64() * 1e3;
