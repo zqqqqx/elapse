@@ -485,6 +485,33 @@ fn huge_projects_build() {
     assert!((job.duration.as_secs_f64() - 50.0).abs() < 1e-6);
 }
 
+/// The disk runs full while writing (`/dev/full` refuses every byte like a full disk): the error says
+/// so, and neither the half file nor a target is left.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_full_disk_is_told_and_leaves_nothing() {
+    if !cl_media::test_tools() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let m = media(dir.path());
+    let mut p = Project::new("Full");
+    (p.settings.width, p.settings.height) = (64, 64);
+    p.media.push(m.video.clone());
+    let mut t = Track::new(TrackKind::Video);
+    t.clips.push(Clip::new(ClipContent::Media { media: m.video.id, kind: MediaKind::Video }, Time::ZERO, secs(1.0)));
+    p.timeline.tracks.push(t);
+    // as `flatten` renders
+    let mut s = ExportSettings::from_project(&p);
+    (s.format, s.codec) = (Format::Mov, Codec::ProRes);
+    let out = dir.path().join("full.mov");
+    let job = build(&p, &s, &no_fonts, &out).unwrap();
+    std::os::unix::fs::symlink("/dev/full", &job.part).unwrap();
+    let e = run(&job, Arc::new(AtomicBool::new(false)), |_| {}).unwrap_err().to_string();
+    assert!(e.contains("No space left on device"), "{e}");
+    assert!(job.part.symlink_metadata().is_err() && !out.exists());
+}
+
 /// Error cases: clean error instead of crash, no leftovers.
 #[test]
 fn failures_are_clean() {

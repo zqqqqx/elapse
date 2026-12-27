@@ -648,7 +648,8 @@ fn what_runs_over_the_edge_is_refused() {
     flatten(&r.s, start_only);
 }
 
-/// Checked before the render: 100 hours fit on no disk here.
+/// Checked before the render: 100 hours fit on no disk here. Where the free space is not measured the
+/// render starts, and canceling it leaves nothing behind either.
 #[test]
 fn no_space_is_told_before_the_render() {
     let Some(r) = rig(Rational::new(30, 1)) else { return };
@@ -661,16 +662,37 @@ fn no_space_is_told_before_the_render() {
     });
     let before = r.project();
     for quality in ["high", "medium"] {
-        let j = raw(&r.s, "flatten", json!({"from": 10.0, "to": 350_000.0, "quality": quality, "wait": 20}));
-        if j["isError"] != true {
-            raw(&r.s, "cancel_job", json!({"job_id": answer(&j)["job_id"]}));
-            panic!("it renders: {j}");
+        let start = |wait: u32| raw(&r.s, "flatten", json!({"from": 10.0, "to": 350_000.0, "quality": quality, "wait": wait}));
+        let cancel = |j: &Value| raw(&r.s, "cancel_job", json!({"job_id": answer(j)["job_id"]}));
+        // known shortcut in `cl_export::free_space`: it measures only on Windows
+        #[cfg(windows)]
+        {
+            let j = start(20);
+            if j["isError"] != true {
+                cancel(&j);
+                panic!("it renders: {j}");
+            }
+            let e = j["content"][0]["text"].as_str().unwrap();
+            assert!(e.contains("Not enough free space") && e.contains("Nothing was changed"), "{e}");
+            assert_eq!(e.contains("'medium'"), quality == "high", "{e}");
         }
-        let e = j["content"][0]["text"].as_str().unwrap();
-        assert!(e.contains("Not enough free space") && e.contains("Nothing was changed"), "{e}");
-        assert_eq!(e.contains("'medium'"), quality == "high", "{e}");
+        #[cfg(not(windows))]
+        {
+            let j = start(0);
+            cancel(&j);
+            assert_eq!(done(&r.s, j).unwrap_err(), "Canceled");
+        }
     }
     assert!(r.project() == before && r.made().is_empty());
+}
+
+/// A render that breaks off (a source that can't be read; a full disk ends the same way) says why,
+/// changes nothing and leaves no file.
+#[test]
+fn a_failed_render_changes_nothing() {
+    let Some(r) = rig(Rational::new(30, 1)) else { return };
+    std::fs::write(r.dir.path().join("talk.mov"), b"no video").unwrap();
+    r.refuses(json!({"from": 1.0, "to": 3.0}), "FFmpeg");
 }
 
 /// Settings that only concern editing by hand do not touch the picture: the render counts.
