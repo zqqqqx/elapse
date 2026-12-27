@@ -65,6 +65,7 @@ For scripts and batch work, Elapse can serve one project file directly:
 | `split_clip`, `trim_clip`, `delete_clip` | Cut by hand, delete one or many clips in one step |
 | `move_range`, `move_clip`, `copy_clip`, `animate_clip` | Change the order, also at random, move in time and between tracks, copy, move within the picture |
 | `set_clip`, `set_transition`, `set_format` | Volume, fades, speed, position, text, transitions, format |
+| `flatten` | Render a range into one new video clip in its place; final apart from undo, the original files stay. Right after the range, denoise, echo and voice filters may sound different for a fraction of a second, and empty areas become black, also in a transparent export |
 | `check_cuts`, `render_preview` | Check the cuts and the result: gaps, halved words and clicks first, equal findings together, whole kinds can be left out |
 | `export` | Write the finished video; existing files are not replaced without asking, and it warns about fast flicker |
 | `apply_ops` | Any edit operation the editor itself uses, several at once, all or nothing |

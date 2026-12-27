@@ -109,6 +109,8 @@ const RECIPES: &str = r#"# Recipes
 
 **Short clip of 20–60 s.** 1. `get_transcript`; choose one thought that stands on its own and starts strong. 2. `cut_ranges` with `mode: "keep"`; add up the length before. 3. `set_format` as above. 4. `add_text` with `position: "top"`, `animate_in: "slide-left"`, 2–4 s; take the title from what is said and tell the user that you chose it. 5. `check_cuts`, then `look_at` with the title in it.
 
+**Turn a heavy range into one clip.** `flatten` with `from` and `to` renders everything seen and heard there into a new file and puts one clip of it in its place, e.g. after very many small cuts or stacked effects. Do it last: apart from `undo` the inside can no longer be edited. The op `create_compound` also makes one clip, but keeps the content editable.
+
 **Highlights of a game.** `get_loudness` lists `loud_moments`; look at each with `look_at` a second before and after.
 
 **Very short clips.** With cuts closer together than about 0.3 s look at a few seconds at a time: `overview` with `from` and `to`, or `look_at` with `frames`. `list_timeline` and `clip_cuts` of `find_scenes` have the exact places.

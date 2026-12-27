@@ -20,8 +20,9 @@ use std::sync::Arc;
 use cl_core::*;
 
 mod graph;
-pub use graph::audible_clips;
+pub use graph::{audible_clips, fx_mixes_frames, fx_runs_over_time};
 mod sections;
+pub use sections::{free_space, size_text};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, thiserror::Error)]
@@ -224,6 +225,10 @@ pub struct ExportSettings {
     /// Transparent background (only ProRes 4444 in MOV and VP9 in WebM)
     #[serde(default)]
     pub transparent: bool,
+    /// ProRes on black with the full colour resolution (4444 without alpha instead of 422), for files
+    /// that go back into the project; not a setting of the user
+    #[serde(skip)]
+    pub full_color: bool,
     /// Normalize loudness to this target (LUFS), two-pass with `loudnorm`, peak −1 dBTP
     #[serde(default)]
     pub loudness: Option<f32>,
@@ -296,6 +301,7 @@ impl ExportSettings {
             include_audio: true,
             range: None,
             transparent: false,
+            full_color: false,
             loudness: None,
             audio_kbps: None,
             chapters: true,
@@ -716,6 +722,7 @@ fn pix_fmt(s: &ExportSettings) -> &'static str {
     match (s.alpha(), s.codec) {
         (true, Codec::ProRes) => "yuva444p10le",
         (true, _) => "yuva420p",
+        (false, Codec::ProRes) if s.full_color => "yuv444p10le",
         _ => "yuv420p",
     }
 }
@@ -802,7 +809,7 @@ fn scratch_bytes(s: &ExportSettings, dur: f64) -> u64 {
     } else if let Quality::Bitrate(k) = s.quality {
         k as f64 * 1100.0
     } else if s.codec == Codec::ProRes && Codec::for_format(s.format).contains(&Codec::ProRes) {
-        px * if s.alpha() { 5.5 } else { 3.6 }
+        px * if s.alpha() || s.full_color { 5.5 } else { 3.6 }
     } else {
         px * 0.15
     };
@@ -1354,7 +1361,7 @@ pub fn estimate_mb(s: &ExportSettings, d: Time) -> (f64, bool) {
     }
     let fps = s.fps.as_f64() / 30.0;
     let kbps = match (s.codec, s.quality) {
-        (Codec::ProRes, _) => px * fps * if s.alpha() { 330_000.0 } else { 220_000.0 },
+        (Codec::ProRes, _) => px * fps * if s.alpha() || s.full_color { 330_000.0 } else { 220_000.0 },
         (_, Quality::Bitrate(k)) => k as f64,
         (c, q) => {
             let codec = match c {
@@ -1522,6 +1529,7 @@ fn video_args(s: &ExportSettings) -> Vec<String> {
             "-vendor",
             "apl0",
         ])),
+        (Codec::ProRes, _) if s.full_color => a.extend(v(&["-c:v", "prores_ks", "-profile:v", "4", "-pix_fmt", "yuv444p10le", "-vendor", "apl0"])),
         (Codec::ProRes, _) => a.extend(v(&[
             "-c:v",
             "prores_ks",

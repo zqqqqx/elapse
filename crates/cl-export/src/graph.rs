@@ -381,6 +381,33 @@ pub(crate) fn fx_has_memory(fx: &ClipFx) -> bool {
     STATEFUL.iter().any(|s| g.contains(s)) || counts_frames(&g)
 }
 
+/// Filters of an effect chain without the noise: grain is another one in every frame anyway.
+fn chain_parts(fx: &ClipFx) -> Vec<String> {
+    // a censored area follows the source and survives a cut
+    let fx = ClipFx { censor: Vec::new(), ..fx.clone() };
+    let opts = ChainOpts { t_offset: 0.0, apply_reverse: false, lut: None, matte: None };
+    let g = fx_graph(&fx, Src::full(64, 64, false), &opts, "i", "o", "u").join(";");
+    // "[in]noise=…[out]": the name stands behind the labels in front
+    let noise = |f: &str| f.split(']').any(|x| x.starts_with("noise="));
+    g.split([',', ';']).filter(|f| !noise(f)).map(String::from).collect()
+}
+
+/// Does the picture of a frame need its neighbours (Trails, motion blur, deflicker, stabilization …)?
+/// A cut inside such a clip shows beside the cut. Read from the filters, so new effects count too.
+pub fn fx_mixes_frames(fx: &ClipFx) -> bool {
+    chain_parts(fx).iter().any(|f| STATEFUL.iter().any(|s| f.contains(s)))
+}
+
+/// Does the look follow the clip's own time (Shake, Zoom pulse, Flash …)? Behind a cut it starts anew.
+pub fn fx_runs_over_time(fx: &ClipFx) -> bool {
+    let time = |f: &str| {
+        let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        // the variable `t`, not the option `t=`
+        f.match_indices(['t', 'T']).any(|(i, _)| !f[..i].ends_with(word) && !f[i + 1..].starts_with(|c| word(c) || c == '='))
+    };
+    chain_parts(fx).iter().any(|f| time(f) || counts_frames(f))
+}
+
 /// Does an expression use the frame counter from filter start (`n`/`N` in eq, hue, geq, crop, overlay …,
 /// e.g. from package chains)? After a jump it counts from the section instead of from the clip.
 pub(crate) fn counts_frames(g: &str) -> bool {
@@ -1819,6 +1846,22 @@ pub(crate) const LIMIT_DB: f64 = -1.5;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Which built-in effects a cut shows in. A new effect with an expression over time or a filter
+    /// with memory turns up here by itself.
+    #[test]
+    fn effects_that_a_cut_shows_in() {
+        let which = |f: fn(&ClipFx) -> bool| cl_fx::EFFECTS.iter().map(|d| d.id).filter(|id| f(&ClipFx { effects: vec![FxRef::new(*id)], ..Default::default() })).collect::<Vec<_>>();
+        assert_eq!(which(fx_mixes_frames), ["motion-blur", "echo"]);
+        assert_eq!(which(fx_runs_over_time), ["old-film", "shake", "zoom-pulse", "glitch", "rainbow", "strobe", "flash", "warm-leak"]);
+        let own = |f: fn(&mut ClipFx)| {
+            let mut fx = ClipFx::default();
+            f(&mut fx);
+            fx_mixes_frames(&fx)
+        };
+        assert!(own(|x| x.deflicker = true) && own(|x| x.stabilize = 0.5) && own(|x| x.denoise = 0.5));
+        assert!(!own(|x| x.flip_h = true) && !fx_runs_over_time(&ClipFx::default()));
+    }
 
     /// Bug: exports were now and then 239 samples (5 ms) short at the end. `amix` lost its timestamps
     /// for the rest of the mix if another clip delivered sound just as the first one ran out. With

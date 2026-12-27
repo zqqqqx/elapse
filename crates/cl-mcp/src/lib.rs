@@ -24,6 +24,7 @@ mod requests;
 mod sense;
 mod sound;
 mod tools;
+pub use tools::remove_half_files;
 #[cfg(test)]
 mod flow_tests;
 #[cfg(test)]

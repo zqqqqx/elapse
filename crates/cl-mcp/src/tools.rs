@@ -13,6 +13,11 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+// below this module: it works with the private helpers here
+#[path = "flatten.rs"]
+mod flatten;
+pub use flatten::remove_half_files;
+
 /// An undo label as shown: without its translator context („Relink media~one“ → „Relink media“)
 pub(crate) fn shown(label: &str) -> &str {
     label.split('~').next().unwrap_or(label)
@@ -444,6 +449,17 @@ pub(crate) const TOOLS: &[Tool] = &[
         }), &["clip_id", "transition"]),
     },
     Tool {
+        name: "flatten",
+        description: "Renders a range of the finished edit (all visible tracks, texts, effects and the sound) into one new video file and puts one clip of it on the main track in place of everything there. Nothing around it moves; one undo step. For ranges with very many small cuts or stacked effects. Final: apart from undo, what is inside can no longer be edited. To keep it editable, use the op create_compound instead. Refuses if a cut at an edge would change what stays beside it (transition, fade, reverb, Normalize loudness, effects that run over time), and says where to put it. Sound filters (denoise, echo, voice) start anew at the end of the range and may differ there for a fraction of a second; empty areas become black, also in a transparent export.",
+        write: true,
+        kind: Kind::Edit,
+        schema: || obj(with(json!({
+            "from": { "type": "number", "description": "Start on the timeline in seconds (goes to the nearest frame)" },
+            "to": { "type": "number", "description": "End on the timeline in seconds" },
+            "quality": { "type": "string", "enum": ["high", "medium"], "description": "high (default): ProRes 4444, no visible loss, 1 to 3 GB per minute at 1080p30. medium: ProRes 422, colour edges a little softer, about a third smaller" }
+        }), wait()), &["from", "to"]),
+    },
+    Tool {
         name: "set_format",
         description: "Changes the project format: aspect ratio (e.g. '9:16', '16:9', '1:1') or width/height, optionally fps.",
         write: true,
@@ -528,7 +544,7 @@ pub(crate) fn list(read_only: bool) -> Vec<Value> {
                 "name": t.name,
                 "description": t.description,
                 "inputSchema": schema,
-                "annotations": { "readOnlyHint": !t.write, "destructiveHint": matches!(t.name, "delete_clip" | "remove_media" | "cut_ranges" | "export") }
+                "annotations": { "readOnlyHint": !t.write, "destructiveHint": matches!(t.name, "delete_clip" | "remove_media" | "cut_ranges" | "flatten" | "export") }
             })
         })
         .collect()
@@ -1573,6 +1589,7 @@ impl McpServer {
             "cancel_job" => Ok(json!({ "state": self.jobs.cancel(job_id(a)?)? }).into()),
             "cut_ranges" => self.cut_ranges(a),
             "export" => self.export(a),
+            "flatten" => self.flatten(a),
             "render_preview" => self.preview(a),
             "look_at" => self.look_at(a),
             "compare_frames" => self.compare_frames(a),

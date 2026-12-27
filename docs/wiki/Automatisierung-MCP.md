@@ -65,6 +65,7 @@ Für Skripte und Stapelarbeit kann Elapse direkt eine Projektdatei bereitstellen
 | `split_clip`, `trim_clip`, `delete_clip` | Einzeln schneiden, einen oder viele Clips in einem Schritt löschen |
 | `move_range`, `move_clip`, `copy_clip`, `animate_clip` | Reihenfolge ändern, auch zufällig, in der Zeit und zwischen Spuren verschieben, kopieren, im Bild bewegen |
 | `set_clip`, `set_transition`, `set_format` | Lautstärke, Blenden, Tempo, Position, Text, Übergänge, Format |
+| `flatten` | Einen Bereich zu einem neuen Videoclip an seiner Stelle zusammenrechnen; endgültig bis auf Rückgängig, die Originaldateien bleiben. Direkt nach dem Bereich können Entrauschen, Echo und Stimmfilter für einen Sekundenbruchteil anders klingen, und leere Flächen werden schwarz, auch in einem transparenten Export |
 | `check_cuts`, `render_preview` | Schnitte und Ergebnis prüfen: Lücken, halbe Wörter und Klicks zuerst, gleiche Befunde zusammengefasst, ganze Arten lassen sich weglassen |
 | `export` | Das fertige Video schreiben; vorhandene Dateien werden nicht ungefragt ersetzt, vor schnellem Flackern wird gewarnt |
 | `apply_ops` | Jede Bearbeitungsoperation, die der Editor selbst nutzt, auch mehrere auf einmal, alles oder nichts |

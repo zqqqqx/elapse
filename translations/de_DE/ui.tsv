@@ -2175,6 +2175,7 @@ Places every word Parakeet recognizes to within about 20 ms, for clean cuts in G
 Speaker recognition	Sprechererkennung
 Tells up to 8 voices apart, for cutting conversations (NVIDIA Nemotron 3 Diarization, OpenMDW-1.1 license)	Unterscheidet bis zu 8 Stimmen, zum Schneiden von Gesprächen (NVIDIA Nemotron 3 Diarization, Lizenz OpenMDW-1.1)
 Level speakers	Sprecher angleichen
+Flatten range	Bereich zusammenrechnen
 Room tone	Raumton
 Agent is moving a clip	Agent verschiebt einen Clip
 Playhead follows the agent	Abspielkopf folgt dem Agenten
