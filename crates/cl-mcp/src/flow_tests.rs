@@ -55,6 +55,22 @@ fn ok(s: &McpServer, name: &str, args: Value) -> Value {
         r = raw(s, "job_status", json!({"job_id": v["job_id"]}));
     }
 }
+/// Number of the job if the answer says it still runs
+fn running(r: &Value) -> Option<Value> {
+    let v: Value = serde_json::from_str(r["content"][0]["text"].as_str()?).ok()?;
+    (v["status"] == "running").then(|| v["job_id"].clone())
+}
+/// The final answer, also an error: asks for the job as long as it runs (one call waits 25 s at
+/// most, a busy machine needs longer). Until then no picture may come.
+fn finished(s: &McpServer, mut r: Value) -> Value {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(300);
+    while let Some(id) = running(&r) {
+        assert!(r["content"].as_array().unwrap().iter().all(|c| c["type"] == "text"), "{r}");
+        assert!(std::time::Instant::now() < until, "still running: {r}");
+        r = raw(s, "job_status", json!({"job_id": id, "wait": 25}));
+    }
+    r
+}
 fn fails(s: &McpServer, name: &str, args: Value) -> String {
     let r = raw(s, name, args);
     assert_eq!(r["isError"], true, "{name}: {r}");
@@ -191,11 +207,11 @@ fn pictures_only_with_permission_and_as_images() {
         image::load_from_memory(&b).unwrap().to_rgb8()
     };
     // the finished edit: red at 1 s, blue at 5 s
-    let i = img(&raw(s, "look_at", json!({"times":[1.0, 5.0], "wait": 25})));
+    let i = img(&finished(s, raw(s, "look_at", json!({"times":[1.0, 5.0], "wait": 25}))));
     let (a, b) = (i.get_pixel(i.width() / 4, i.height() / 2), i.get_pixel(i.width() * 3 / 4, i.height() / 2));
     assert!(a[0] > 200 && a[2] < 60 && b[2] > 200 && b[0] < 60, "{a:?} {b:?}");
     s.cache.learn(&r.file, (0.0, 6.0), vec![w(0.2, 0.9, "Hello")]);
-    let i = img(&raw(s, "overview", json!({"wait": 25})));
+    let i = img(&finished(s, raw(s, "overview", json!({"wait": 25}))));
     assert_eq!(i.width(), picture::MAX_W);
     if let Ok(d) = std::env::var("ELAPSE_SHOTS") {
         i.save(Path::new(&d).join("overview.png")).unwrap();
@@ -629,14 +645,19 @@ fn a_finished_job_keeps_pictures_when_permission_is_gone() {
     let Some(r) = rig() else { return };
     let s = &r.s;
     s.share.store(true, Ordering::Relaxed);
-    let j = raw(s, "overview", json!({"wait": 0}));
-    let v: Value = serde_json::from_str(j["content"][0]["text"].as_str().unwrap()).unwrap();
-    let id = json!({"job_id": v["job_id"], "wait": 25});
+    // a job that is already done in the first answer gives no number: ask for another one
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(300);
+    let id = loop {
+        if let Some(id) = running(&raw(s, "overview", json!({"wait": 0}))) {
+            break json!({"job_id": id, "wait": 25});
+        }
+        assert!(std::time::Instant::now() < until, "never answered while running");
+    };
     s.share.store(false, Ordering::Relaxed);
-    let refused = fails(s, "job_status", id.clone());
-    assert!(refused.contains("not allowed"), "{refused}");
+    let refused = finished(s, raw(s, "job_status", id.clone()));
+    assert!(refused["isError"] == true && refused["content"][0]["text"].as_str().unwrap().contains("not allowed"), "{refused}");
     s.share.store(true, Ordering::Relaxed);
-    assert_eq!(raw(s, "job_status", id)["content"][1]["type"], "image");
+    assert_eq!(finished(s, raw(s, "job_status", id))["content"][1]["type"], "image");
 }
 
 /// Two recordings of the same name in different folders share no room tone.

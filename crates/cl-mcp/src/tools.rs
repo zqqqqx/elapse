@@ -802,6 +802,16 @@ fn with_groups(was: &Project, now: &Project, list: &[ClipId], target: TrackId) -
     Ok(out)
 }
 
+/// Refusal of what the user has not switched on; `on`: the switch as the caller read it
+fn permit(on: bool, what: &str) -> Result<(), ToolErr> {
+    if on {
+        return Ok(());
+    }
+    err(format!(
+        "The user has not allowed {what} to be passed on. Ask them to switch on \"Pictures and transcript for agents\" in Elapse under Settings → MCP interface. Pauses, scenes, beats, loudness and cutting work without it."
+    ))
+}
+
 /// `clip_id` or `clip_ids`
 fn clip_list(a: &Value) -> Result<Vec<ClipId>, ToolErr> {
     let Some(l) = a.get("clip_ids").and_then(Value::as_array).filter(|l| !l.is_empty()) else { return Ok(vec![id(a, "clip_id")?]) };
@@ -910,12 +920,7 @@ impl McpServer {
     }
 
     fn allowed(&self, what: &str) -> Result<(), ToolErr> {
-        if self.share.load(Ordering::Relaxed) {
-            return Ok(());
-        }
-        err(format!(
-            "The user has not allowed {what} to be passed on. Ask them to switch on \"Pictures and transcript for agents\" in Elapse under Settings → MCP interface. Pauses, scenes, beats, loudness and cutting work without it."
-        ))
+        permit(self.share.load(Ordering::Relaxed), what)
     }
 
     pub(crate) fn call_tool(&self, name: &str, a: &Value) -> ToolResult {
@@ -2215,11 +2220,12 @@ impl McpServer {
                 })
             }
             "check_cuts" => {
+                // read once: with a second look, switched on in between, pictures would go without their mark
                 let share = self.share.load(Ordering::Relaxed);
                 let frames = flag(a, "frames", false);
                 let ignore = check::ignored(a.get("ignore")).map_err(ToolErr)?;
                 if frames {
-                    self.allowed("pictures")?;
+                    permit(share, "pictures")?;
                 }
                 let Some(t) = track.and_then(|x| p.timeline.tracks.iter().find(|t| t.id == x)).or_else(|| p.timeline.tracks.iter().find(|t| t.main && !t.clips.is_empty())).or_else(|| p.timeline.tracks.iter().find(|t| Some(t.id) == ears)) else {
                     return Ok(json!({ "checked": 0, "with_problems": 0, "findings": [], "cuts": [] }).into());
