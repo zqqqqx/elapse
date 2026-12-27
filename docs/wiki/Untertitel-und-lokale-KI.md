@@ -30,7 +30,7 @@ Du kannst auch eine vorhandene `.srt`-Datei importieren oder Untertitel von Hand
 
 ## Hintergrund entfernen
 
-Wähle einen Clip und öffne **Smart → Freistellen**. Wähle **Person**, und Elapse stellt die Person ohne Greenscreen frei (Videoclips). Für einen echten Greenscreen wähle **Farbe** und such die Farbe mit der Pipette aus – das geht auch bei Bildern.
+Wähle einen Clip und öffne **Automatik → Freistellen**. Wähle **Person**, und Elapse stellt die Person ohne Greenscreen frei (Videoclips). Für einen echten Greenscreen wähle **Farbe** und such die Farbe mit der Pipette aus – das geht auch bei Bildern.
 
 Wähle **Objekt**, um alles andere freizustellen: Klicke das Objekt im Player an – jeder weitere Klick fügt einen Teil hinzu, **Alt+Klick** oder ein Rechtsklick entfernt einen, und Ziehen zeichnet einen Rahmen darum. Drücke **Esc**, und Elapse verfolgt das Objekt im Hintergrund durch den Clip; der Inspektor zeigt den Fortschritt, und die Wiedergabe pausiert das Verfolgen. Das braucht das Modell *SAM 2.1 Tiny*. Unter Windows macht die optionale *Grafikkarten-Beschleunigung* (am selben Ort) das Verfolgen um ein Vielfaches schneller; ohne sie braucht der Prozessor ein paar Sekunden pro Bild.
 
@@ -40,7 +40,7 @@ Beide Wege teilen sich die Zeilen darunter: **Hintergrund** (transparent, weichg
 
 ![Ein zensierter Bereich, der einer Person folgt](https://raw.githubusercontent.com/zqqqqx/elapse/main/docs/images/censor.jpg)
 
-Wähle den Clip, öffne **Smart → Zensieren …** und ziehe einen Rahmen um das, was nicht zu sehen sein soll. Elapse verfolgt es durch den Clip und deckt es ab – verpixelt oder weichgezeichnet, als Rechteck oder als Ellipse. Füge so viele Bereiche hinzu, wie du brauchst.
+Wähle den Clip, öffne **Automatik → Zensieren …** und ziehe einen Rahmen um das, was nicht zu sehen sein soll. Elapse verfolgt es durch den Clip und deckt es ab – verpixelt oder weichgezeichnet, als Rechteck oder als Ellipse. Füge so viele Bereiche hinzu, wie du brauchst.
 
 - Die Stärke hat eine Untergrenze: Ein abgedecktes Gesicht bleibt auch bei der niedrigsten Einstellung unkenntlich.
 - Verlässt das Motiv das Bild oder verliert das Verfolgen es, bleibt der Bereich an seiner Stelle. Prüfe das Ergebnis einmal von Anfang bis Ende.
@@ -50,7 +50,7 @@ Wähle den Clip, öffne **Smart → Zensieren …** und ziehe einen Rahmen um da
 
 Im Reiter **Audio** eines Clips: **Entrauschen**, **Brummen**, **Rumpeln & Wind** und **Klicks** entfernen sowie **Stimme hervorheben**. Siehe [Ton](Ton).
 
-## Weitere Helfer im Reiter Smart
+## Weitere Helfer im Reiter Automatik
 
 | Helfer | Was er macht |
 |---|---|

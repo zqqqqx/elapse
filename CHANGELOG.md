@@ -11,13 +11,13 @@
 - **Cut out any color.** Besides green and blue screens, **Smart → Cutout → Color** now removes white, black, red or any other color, without taking skin or half the picture along. Muted and pale green screens work better, transparent images stay transparent, and the eyedropper picks the right color on clips with a filter or adjustments. **Spill** can be set for green and blue screens only, where it has an effect.
 - **Crop with one click.** Select a video or image and click **Crop** above the timeline. You can give it a shortcut, too.
 - **Side buttons of the mouse.** Hold back or forward to scroll the timeline, or assign the buttons to other actions in **Settings → Keyboard shortcuts**.
-- **Agents can do more.** They shuffle clips together with their sound and captions, take unused media out of the project, turn a complicated range into one clip, compare frames, and find dark stretches and dangerously fast flicker.
+- **Agents can do more.** They shuffle clips together with their sound and captions, take unused media out of the project, turn a complicated range into one clip, compare frames, and find dark stretches and fast flicker that may be risky for sensitive viewers.
 
 **Improved**
 - **Export remembers your choices.** Resolution, frame rate, format and the other settings of your last export are set the next time, as far as they fit the project.
 - **Clearer timeline.** A small gap separates clips that touch, and the waveform grows with taller video tracks.
 - **Agents work more reliably.** Checking cuts shows the serious problems first, and the film strip is right even with very short clips.
-- **The connection to agents is more robust.** Long calls return a job number, and a repeated call with the same `request_id` is done only once. Canceling an agent's job also stops the export or cut it started. Once you switch to read-only or off, no late changes come in.
+- **The connection to agents is more robust.** For long tasks the agent gets a job number and fetches the result later, and a repeated request is carried out only once. Canceling an agent's job also stops the export or cut it started. Once you switch to “Read only” or turn the interface off, no late changes come in.
 
 **Fixed**
 - **The preview matches the export.** Effects look the same in both, and 4K and 720p exports now look like Full HD, text shadows included. Filters and effects are there from the first frame after a cut, and several on top of each other all count.
@@ -38,24 +38,24 @@
 ### Deutsch
 
 **Neu**
-- **Jede Farbe freistellen.** Neben Green- und Bluescreens entfernt **Smart → Freistellen → Farbe** jetzt auch Weiß, Schwarz, Rot oder jede andere Farbe, ohne Haut oder das halbe Bild mitzunehmen. Matte und blasse Greenscreens klappen besser, transparente Bilder bleiben transparent, und die Pipette nimmt auch bei Clips mit Filter oder Anpassungen die richtige Farbe. **Farbsaum** lässt sich nur bei Green- und Bluescreens einstellen, wo er wirkt.
+- **Jede Farbe freistellen.** Neben Green- und Bluescreens entfernt **Automatik → Freistellen → Farbe** jetzt auch Weiß, Schwarz, Rot oder jede andere Farbe, ohne Haut oder das halbe Bild mitzunehmen. Matte und blasse Greenscreens klappen besser, transparente Bilder bleiben transparent, und die Pipette nimmt auch bei Clips mit Filter oder Anpassungen die richtige Farbe. **Farbsaum** lässt sich nur bei Green- und Bluescreens einstellen, wo er wirkt.
 - **Zuschneiden mit einem Klick.** Wähle ein Video oder Bild und klicke über der Zeitleiste auf **Zuschneiden**. Ein eigenes Tastenkürzel geht auch.
 - **Seitentasten der Maus.** Halte Zurück oder Vor gedrückt, um die Zeitleiste zu scrollen, oder belege die Tasten unter **Einstellungen → Tastenkürzel** mit anderen Aktionen.
-- **Agenten können mehr.** Sie mischen Clips samt Ton und Untertiteln, nehmen unbenutzte Medien aus dem Projekt, machen aus einem aufwendigen Bereich einen einzigen Clip, vergleichen Bilder und finden dunkle Stellen und gefährlich schnelles Flackern.
+- **Agenten können mehr.** Sie mischen Clips samt Ton und Untertiteln, nehmen unbenutzte Medien aus dem Projekt, machen aus einem aufwendigen Bereich einen einzigen Clip, vergleichen Bilder und finden dunkle Stellen und schnelles Flackern, das für empfindliche Menschen riskant sein kann.
 
 **Verbessert**
 - **Der Export merkt sich deine Auswahl.** Auflösung, Bildrate, Format und die übrigen Einstellungen deines letzten Exports sind beim nächsten Mal schon gesetzt, soweit sie zum Projekt passen.
 - **Übersichtlichere Zeitleiste.** Eine kleine Lücke trennt Clips, die sich berühren, und die Wellenform wächst mit höheren Videospuren.
 - **Agenten arbeiten zuverlässiger.** Die Schnittprüfung zeigt ernste Probleme zuerst, und der Filmstreifen stimmt auch bei sehr kurzen Clips.
-- **Die Verbindung zu Agenten ist robuster.** Lange Aufrufe liefern eine Auftragsnummer, und ein wiederholter Aufruf mit derselben `request_id` wird nur einmal ausgeführt. Brichst du den Auftrag eines Agenten ab, stoppt auch der Export oder Schnitt, den er gestartet hat. Sobald du auf Nur-Lesen oder Aus stellst, kommen keine späten Änderungen mehr an.
+- **Die Verbindung zu Agenten ist robuster.** Für lange Aufgaben bekommt der Agent eine Auftragsnummer und holt das Ergebnis später ab, und eine wiederholte Anfrage wird nur einmal ausgeführt. Brichst du den Auftrag eines Agenten ab, stoppt auch der Export oder Schnitt, den er gestartet hat. Sobald du auf „Nur lesen“ stellst oder die Schnittstelle ausschaltest, kommen keine späten Änderungen mehr an.
 
 **Behoben**
 - **Die Vorschau entspricht dem Export.** Effekte sehen in beiden gleich aus, und 4K- und 720p-Exporte sehen jetzt aus wie Full HD, auch bei Textschatten. Filter und Effekte sind ab dem ersten Bild nach einem Schnitt da, und mehrere übereinander zählen alle.
 - **Langsamere Clips schieben andere nicht mehr weg.** Passt ein Clip nicht mehr vor den nächsten, wandert er auf eine freie oder neue Spur darüber und behält seinen Anfang. Das gilt auch für eine längere Dauer, die du unter **Zeit** eintippst.
-- Der Tempo-Regler wirkt schon beim Ziehen, als ein Rückgängig-Schritt und für alle ausgewählten Videos und Töne.
+- Der Tempo-Regler wirkt schon beim Ziehen, als ein Rückgängig-Schritt und für alle ausgewählten Videos und Tonclips.
 - Mit Magnet lässt sich der Anfang des ersten Clips wieder nach links herausziehen.
-- Nach dem Teilen ist jede Seite einer Gruppe eine eigene Gruppe, sobald alle Clips über dem Schnitt geteilt sind.
-- Über die Datei hinaus verlängerter Ton behält beim Verschieben, Kopieren und Ändern der Zeiten seine Länge.
+- Nach dem Teilen ist jede Seite einer Gruppe eine eigene Gruppe, sobald alle Clips, die über den Schnitt reichen, geteilt sind.
+- Über die Datei hinaus verlängerter Ton behält beim Verschieben, Kopieren, Slippen und Ändern der Zeiten seine Länge.
 - FCPXML-Timelines mit Start bei 01:00:00:00 kommen nicht mehr mit einer Stunde Schwarz davor.
 - Der Zoom-Regler verschwindet nicht mehr bei manchen Fensterbreiten.
 - Ein Export überschreibt nie eine Datei, die im Projekt verwendet wird, wartet bei pausierten Proxys nicht mehr endlos, und sein Ton endet nicht mehr ein paar Millisekunden zu früh.

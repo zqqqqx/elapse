@@ -48,7 +48,7 @@ Ohne Auswahl zeigt der Inspektor das Projekt: Name, Format, Auflösung, Bildrate
 | **Audio** | Lautstärke, Ein- und Ausblenden, Rauschentfernung, Sprachverbesserung |
 | **Effekte** | Filter, Effekte und LUT auf diesem Clip |
 | **Anpassen** | Licht und Farbe |
-| **Smart** | Freistellen (Person, Objekt oder Greenscreen), Stabilisierung, automatischer Bildausschnitt, Szenen teilen |
+| **Automatik** | Freistellen (Person, Objekt oder Greenscreen), Stabilisierung, automatischer Bildausschnitt, Szenen teilen |
 | **Animation** | Eingangs-, Ausgangs- und Kombi-Animationen |
 | **Tempo** | Tempo, Tempokurve, Rückwärts, exaktes Timing |
 
