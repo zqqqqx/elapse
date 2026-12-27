@@ -1611,7 +1611,8 @@ mod tests {
                     0 => EditOp::SetVolume { clip: c, volume_db: -(rnd(20) as f32) - 1.0 },
                     1 => EditOp::SetOpacity { clip: c, opacity: rnd(9) as f32 / 10.0 },
                     2 => EditOp::RemoveClip { clip: c },
-                    3 => EditOp::SetSpeed { clip: c, speed: 1.0 + rnd(4) as f32 / 4.0 },
+                    // never slower: a clip without room leaves its track, and that depends on the others
+                    3 => EditOp::SetSpeed { clip: c, speed: (1.0 + rnd(4) as f32 / 4.0).max(d.project().find_clip(c).map_or(1.0, |f| f.1.speed)) },
                     _ => EditOp::SetFades { clip: c, fade_in: Time(rnd(900_000) as i64), fade_out: Time::ZERO },
                 };
                 let r = d.apply(op.clone(), if user { OpSource::Ui } else { agent() });
@@ -1631,6 +1632,26 @@ mod tests {
             }
         }
         assert_eq!((done, refused), (300, 0));
+    }
+
+    /// Slowing a clip took it to a new track: taking that out puts it back and drops the track, the
+    /// agent's later step stays
+    #[test]
+    fn taking_out_a_speed_that_changed_the_track() {
+        for magnet in [true, false] {
+            let (mut d, i) = four();
+            let mut st = d.project().settings.clone();
+            st.main_track_magnet = magnet;
+            d.apply(EditOp::SetSettings { settings: st }, OpSource::Ui).unwrap();
+            let mut alone = d.clone();
+            d.apply(EditOp::SetSpeed { clip: i[1], speed: 0.5 }, OpSource::Ui).unwrap();
+            assert_eq!(d.project().timeline.tracks.len(), alone.project().timeline.tracks.len() + 1);
+            let op = EditOp::SetVolume { clip: i[3], volume_db: -6.0 };
+            d.apply(op.clone(), agent()).unwrap();
+            alone.apply(op, agent()).unwrap();
+            d.undo_own(|x| *x == OpSource::Ui).unwrap();
+            assert!(d.project().timeline == alone.project().timeline, "magnet {magnet}");
+        }
     }
 
     /// Findings from two editing at once in the window

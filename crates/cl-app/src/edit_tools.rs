@@ -78,17 +78,20 @@ pub fn source_limit(app: &App, c: &Clip) -> Option<f64> {
             kind: MediaKind::Video | MediaKind::Audio,
         } => {
             let len = app.project.media(*media)?.duration.as_secs_f64();
-            Some((len - c.duration.as_secs_f64() * c.speed.max(0.01) as f64).max(0.0))
+            // audio that runs on in silence after its file: not later than now
+            Some((len - c.duration.as_secs_f64() * c.speed.max(0.01) as f64).max(c.source_in.as_secs_f64()))
         }
         _ => None,
     }
 }
 
-/// Input in the „Timing“ section → new values, rounded to frames. `None` if nothing
+/// Input in the „Timing“ section → new values, rounded to frames; a field still on the frame it
+/// showed keeps its exact time (a clip may lie between frames). `None` if nothing
 /// changes or the duration drops below one frame (0, negative: input is discarded).
 fn timing_edit(c: &Clip, start: f64, dur: f64, src: f64, fps: f64) -> Option<(Time, Time, Time)> {
     let snap = |v: f64| Time::from_secs_f64((v.max(0.0) * fps).round() / fps);
-    let new = (snap(start), snap(dur), snap(src));
+    let field = |v: f64, old: Time| if snap(v) == snap(old.as_secs_f64()) { old } else { snap(v) };
+    let new = (field(start, c.start), field(dur, c.duration), field(src, c.source_in));
     (new.1 > Time::ZERO && new != (c.start, c.duration, c.source_in)).then_some(new)
 }
 
@@ -552,6 +555,12 @@ mod tests {
         // real change: one value
         let t = Time::from_secs_f64;
         assert_eq!(timing_edit(&c, s, 2.0, src, 30.0), Some((Time::ZERO, t(2.0), t(2.0))));
+        // between two frames: only the typed field goes onto the grid
+        (c.start, c.duration, c.source_in) = (Time(1_010_000), Time(990_000), Time(2_005_000));
+        let (s, d, src) = (c.start.as_secs_f64(), c.duration.as_secs_f64(), c.source_in.as_secs_f64());
+        assert_eq!(timing_edit(&c, s, d, src, 30.0), None);
+        assert_eq!(timing_edit(&c, s, 3.0, src, 30.0), Some((c.start, t(3.0), c.source_in)));
+        assert_eq!(timing_edit(&c, 2.0, d, src, 30.0), Some((t(2.0), c.duration, c.source_in)));
     }
 
     /// Roll in both directions: the cut moves, nothing overlaps (the core rejects

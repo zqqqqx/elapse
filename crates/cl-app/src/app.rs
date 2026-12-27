@@ -2320,10 +2320,12 @@ impl App {
         self.apply_batch(ops);
     }
 
+    /// Speed of all selected videos, sounds and compounds; titles and pictures have none and keep their length.
     pub fn set_speed_selection(&mut self, speed: f32) {
         let ops = self
             .editable_selection()
             .iter()
+            .filter(|id| self.project.find_clip(**id).is_some_and(|(_, c)| matches!(c.content, ClipContent::Media { kind: MediaKind::Video | MediaKind::Audio, .. })))
             .map(|c| EditOp::SetSpeed { clip: *c, speed })
             .collect();
         self.apply_batch(ops);
@@ -5589,6 +5591,225 @@ fn duplicated_groups_get_their_own_id() {
     assert!(copies[0].is_some() && copies[0] == copies[1], "the copies stay grouped with each other");
 }
 
+/// Splitting a grouped pair at the playhead: the right pieces are a group of their own, so Delete on
+/// them leaves the left ones (before: all four pieces stayed one group); one undo step
+#[test]
+fn split_groups_can_be_deleted_side_by_side() {
+    let mut app = crate::saving::tests::test_app();
+    let t = Time::from_secs_f64;
+    let mut p = Project::new("Split");
+    for _ in 0..2 {
+        let mut tr = cl_core::Track::new(cl_core::TrackKind::Text);
+        let mut c = Clip::new(ClipContent::Text(cl_core::TextStyle::default()), t(0.0), t(4.0));
+        c.group = Some(7);
+        tr.clips.push(c);
+        p.timeline.tracks.push(tr);
+    }
+    app.set_doc(p);
+    let before = app.project.clone();
+    app.select_all();
+    app.playhead = t(1.0);
+    app.split_at_playhead();
+    let pieces = |app: &App| app.project.timeline.tracks.iter().flat_map(|t| &t.clips).map(|c| (c.start, c.group)).collect::<Vec<_>>();
+    let right = pieces(&app)[1].1;
+    assert!(right.is_some() && right != Some(7));
+    assert_eq!(pieces(&app), [(t(0.0), Some(7)), (t(1.0), right), (t(0.0), Some(7)), (t(1.0), right)]);
+    app.undo();
+    app.sync_project();
+    assert_eq!(app.project.timeline, before.timeline, "one undo step");
+    app.redo();
+    app.sync_project();
+    // a click on one right piece takes its group along
+    let id = app.project.timeline.tracks[0].clips[1].id;
+    app.select_only(Some(id));
+    app.expand_groups();
+    app.delete_selected();
+    assert_eq!(pieces(&app), [(t(0.0), Some(7)); 2]);
+}
+
+/// Scene split, freeze frame and a split with nothing selected cut only the picture: its grouped,
+/// uncut sound stays with all pieces (the right ones must not move without it)
+#[test]
+fn cutting_the_picture_alone_keeps_its_grouped_sound() {
+    if !cl_media::test_tools() {
+        return;
+    }
+    let ctx = egui::Context::default();
+    let mut app = crate::saving::tests::test_app_with(ctx.clone());
+    let t = Time::from_secs_f64;
+    let file = app.dir().join("film.mp4");
+    let ok = cl_media::ffmpeg_command().unwrap().args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=25:d=4", "-pix_fmt", "yuv420p"]).arg(&file).status().unwrap();
+    assert!(ok.success());
+    let m = cl_media::probe(&file).unwrap();
+    let mut p = Project::new("Cut");
+    let mut video = Clip::new(ClipContent::Media { media: m.id, kind: MediaKind::Video }, t(0.0), t(4.0));
+    let mut sound = Clip::new(ClipContent::Media { media: m.id, kind: MediaKind::Audio }, t(0.0), t(4.0));
+    (video.group, sound.group) = (Some(7), Some(7));
+    let clip = video.id;
+    p.media.push(m);
+    for (kind, c) in [(TrackKind::Video, video), (TrackKind::Audio, sound)] {
+        let mut tr = cl_core::Track::new(kind);
+        tr.main = kind == TrackKind::Video;
+        tr.clips.push(c);
+        p.timeline.tracks.push(tr);
+    }
+    let film = |app: &App| app.project.timeline.tracks[0].clips.iter().filter(|c| matches!(c.content, ClipContent::Media { kind: MediaKind::Video, .. })).map(|c| c.group).collect::<Vec<_>>();
+    for case in ["scenes", "freeze", "playhead"] {
+        app.set_doc(p.clone());
+        app.select_only(None);
+        app.playhead = t(2.0);
+        let mut pieces = 2;
+        match case {
+            "scenes" => {
+                pieces = 3;
+                app.tasks.spawn(&ctx, "scenes", "Scenes", move |_, _| crate::tasks::TaskDone::Scenes { clip, times: vec![1.0, 3.0] });
+                let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                while film(&app).len() == 1 && std::time::Instant::now() < end {
+                    app.poll_tasks();
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
+            "freeze" => app.freeze_frame(),
+            _ => app.split_at_playhead(),
+        }
+        assert_eq!(film(&app), vec![Some(7); pieces], "{case}");
+        assert_eq!(app.project.timeline.tracks.iter().filter(|t| t.kind == TrackKind::Audio).flat_map(|t| &t.clips).map(|c| c.group).collect::<Vec<_>>(), [Some(7)], "{case}");
+    }
+}
+
+/// The speed slider dragged to the lowest speed: one undo step on release, the timeline view stays, the
+/// clips behind keep their place; dragged there and back before release nothing changes at all
+#[test]
+fn dragging_the_speed_slider_is_one_step_from_the_old_state() {
+    use egui::{pos2, vec2, Event, PointerButton, Pos2, Rect};
+    let t = Time::from_secs_f64;
+    let ctx = egui::Context::default();
+    let mut app = crate::saving::tests::test_app_with(ctx.clone());
+    let mut p = Project::new("Speed");
+    p.settings.main_track_magnet = false;
+    let m = MediaRef { id: MediaId::new(), path: "a.mp4".into(), kind: MediaKind::Video, duration: t(100.0), width: 1920, height: 1080, fps: None, has_audio: true, audio_streams: 1, video_codec: None, audio_codec: None, has_alpha: false };
+    let mut tr = cl_core::Track::new(TrackKind::Video);
+    tr.main = true;
+    for i in 0..3 {
+        tr.clips.push(Clip::new(ClipContent::Media { media: m.id, kind: MediaKind::Video }, t(i as f64 * 4.0), t(4.0)));
+    }
+    let ids: Vec<ClipId> = tr.clips.iter().map(|c| c.id).collect();
+    // the first one with its sound, music right behind that
+    let mut st = cl_core::Track::new(TrackKind::Audio);
+    st.clips = [(0.0, 4.0), (4.0, 50.0)].map(|(s, d)| Clip::new(ClipContent::Media { media: m.id, kind: MediaKind::Audio }, t(s), t(d))).to_vec();
+    (tr.clips[0].group, st.clips[0].group) = (Some(7), Some(7));
+    let (sound, music, sounds) = (st.clips[0].id, st.clips[1].id, st.id);
+    p.media.push(m);
+    p.timeline.tracks.extend([tr, st]);
+    app.set_doc(p);
+    app.select_only(Some(ids[0]));
+    app.expand_groups();
+    app.clip_tab = ClipTab::Speed;
+    let before = app.project.clone();
+    let steps = |app: &App| app.doc.lock().unwrap().undo_entries().len();
+    let none = steps(&app);
+    let mut now = 0.0;
+    let mut step = |app: &mut App, events: Vec<Event>| {
+        now += 0.1;
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 1000.0))), time: Some(now), events, ..Default::default() };
+        let _ = ctx.run(raw, |ctx| {
+            egui::TopBottomPanel::bottom("tl").exact_height(300.0).show(ctx, |ui| app.timeline_panel(ui));
+            egui::SidePanel::right("insp").exact_width(360.0).show(ctx, |ui| app.inspector_panel(ui));
+        });
+    };
+    for _ in 0..10 {
+        step(&mut app, vec![]);
+    }
+    let btn = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+    // the slider: the height at which a drag to the far left ends at 0.1×
+    let (knob, left) = (1420.0, 1300.0);
+    let y = (60..400).step_by(6).map(|y| y as f32).find(|y| {
+        for e in [Event::PointerMoved(pos2(knob, *y)), btn(pos2(knob, *y), true), Event::PointerMoved(pos2(knob - 20.0, *y)), Event::PointerMoved(pos2(left, *y)), btn(pos2(left, *y), false)] {
+            step(&mut app, vec![e]);
+        }
+        let hit = app.project.find_clip(ids[0]).unwrap().1.speed < 0.5;
+        while steps(&app) > none {
+            app.undo();
+        }
+        app.sync_project();
+        app.select_only(Some(ids[0]));
+        app.expand_groups();
+        app.clip_tab = ClipTab::Speed;
+        step(&mut app, vec![]);
+        hit
+    });
+    let y = y.expect("the speed slider answers a drag");
+    let view = (app.timeline.pps, app.timeline.scroll);
+    for e in [Event::PointerMoved(pos2(knob, y)), btn(pos2(knob, y), true)] {
+        step(&mut app, vec![e]);
+    }
+    for x in [1400.0, 1360.0, 1320.0, left] {
+        step(&mut app, vec![Event::PointerMoved(pos2(x, y))]);
+        assert_eq!(app.project, before, "nothing happens before the release");
+    }
+    step(&mut app, vec![btn(pos2(left, y), false)]);
+    step(&mut app, vec![]);
+    assert_eq!(steps(&app), none + 1);
+    let place = |app: &App, i: usize| app.project.find_clip(ids[i]).map(|(t, c)| (t.id, c.start)).unwrap();
+    let main = before.timeline.tracks[0].id;
+    assert_eq!((place(&app, 1), place(&app, 2)), ((main, t(4.0)), (main, t(8.0))));
+    assert!(place(&app, 0).0 != main && place(&app, 0).1 == t(0.0));
+    let find = |id| app.project.find_clip(id).map(|(t, c)| (t.id, c.start, c.end())).unwrap();
+    assert!(find(sound).0 != sounds && (find(sound).1, find(sound).2) == (find(ids[0]).1, find(ids[0]).2), "the selected group stays in sync");
+    assert_eq!((find(music).0, find(music).1), (sounds, t(4.0)));
+    assert_eq!((app.timeline.pps, app.timeline.scroll), view, "the view stays");
+    app.undo();
+    app.sync_project();
+    assert_eq!(app.project, before);
+}
+
+/// Slipping audio that runs on in silence after its file keeps length and, past its limit, the source
+#[test]
+fn slip_keeps_extended_audio() {
+    let mut app = crate::saving::tests::test_app();
+    let t = Time::from_secs_f64;
+    let mut p = Project::new("Slip");
+    let m = MediaRef { id: MediaId::new(), path: "a.wav".into(), kind: MediaKind::Audio, duration: t(8.0), width: 0, height: 0, fps: None, has_audio: true, audio_streams: 1, video_codec: None, audio_codec: None, has_alpha: false };
+    let mut c = Clip::new(ClipContent::Media { media: m.id, kind: MediaKind::Audio }, t(1.0), t(20.0));
+    c.source_in = t(3.0);
+    let id = c.id;
+    let mut tr = cl_core::Track::new(TrackKind::Audio);
+    tr.clips.push(c);
+    p.media.push(m);
+    p.timeline.tracks.push(tr);
+    app.set_doc(p);
+    for (to, want) in [(5.0, 3.0), (2.0, 2.0)] {
+        app.slip_edit(id, to);
+        let c = app.project.find_clip(id).unwrap().1;
+        assert_eq!((c.start, c.duration, c.source_in), (t(1.0), t(20.0), t(want)), "slip to {to}");
+    }
+}
+
+/// Speed of a selection: video and sound change, titles and pictures keep their length
+#[test]
+fn speed_leaves_titles_and_pictures_alone() {
+    let mut app = crate::saving::tests::test_app();
+    let t = Time::from_secs_f64;
+    let mut p = Project::new("Speed");
+    let m = MediaRef { id: MediaId::new(), path: "a.mp4".into(), kind: MediaKind::Video, duration: t(8.0), width: 0, height: 0, fps: None, has_audio: true, audio_streams: 1, video_codec: None, audio_codec: None, has_alpha: false };
+    let i = MediaRef { id: MediaId::new(), path: "a.png".into(), kind: MediaKind::Image, duration: Time::ZERO, ..m.clone() };
+    let content = |m: &MediaRef, kind| ClipContent::Media { media: m.id, kind };
+    let all = [(TrackKind::Video, content(&m, MediaKind::Video)), (TrackKind::Audio, content(&m, MediaKind::Audio)), (TrackKind::Video, content(&i, MediaKind::Image)), (TrackKind::Text, ClipContent::Text(cl_core::TextStyle::default()))];
+    for (kind, content) in all {
+        let mut tr = cl_core::Track::new(kind);
+        let mut c = Clip::new(content, t(0.0), t(4.0));
+        c.group = Some(7);
+        tr.clips.push(c);
+        p.timeline.tracks.push(tr);
+    }
+    p.media.extend([m, i]);
+    app.set_doc(p);
+    app.select_all();
+    app.set_speed_selection(0.5);
+    let len: Vec<Time> = app.project.timeline.tracks.iter().map(|t| t.clips[0].duration).collect();
+    assert_eq!(len, [t(8.0), t(8.0), t(4.0), t(4.0)]);
+}
+
 /// Ctrl+A with one locked track, then Del, V, speed, a quick change or Alt+→: the unlocked clips
 /// change, the locked one stays (before: the batch failed on it and nothing changed)
 #[test]
@@ -5597,14 +5818,16 @@ fn selection_actions_skip_locked_tracks() {
     let t = Time::from_secs_f64;
     let mut p = Project::new("Locked");
     let mut ids = Vec::new();
+    let m = MediaRef { id: MediaId::new(), path: "a.mp4".into(), kind: MediaKind::Video, duration: t(8.0), width: 0, height: 0, fps: None, has_audio: true, audio_streams: 1, video_codec: None, audio_codec: None, has_alpha: false };
     for i in 0..3 {
-        let mut tr = cl_core::Track::new(cl_core::TrackKind::Text);
+        let mut tr = cl_core::Track::new(TrackKind::Video);
         tr.locked = i == 1;
-        let c = Clip::new(ClipContent::Text(cl_core::TextStyle::default()), t(1.0), t(4.0));
+        let c = Clip::new(ClipContent::Media { media: m.id, kind: MediaKind::Video }, t(1.0), t(4.0));
         ids.push(c.id);
         tr.clips.push(c);
         p.timeline.tracks.push(tr);
     }
+    p.media.push(m);
     app.set_doc(p);
     let before: Vec<Clip> = ids.iter().map(|id| app.project.find_clip(*id).unwrap().1.clone()).collect();
     let actions: [(&str, fn(&mut App)); 5] = [

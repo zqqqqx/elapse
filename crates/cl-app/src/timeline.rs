@@ -430,18 +430,22 @@ fn single_drop_ops(p: &Project, clip: ClipId, track: TrackId, start: Time, fps: 
 /// gap it was cut for; otherwise on the frame grid. `None`: the edge does not move.
 fn trim_to(p: &Project, c: &Clip, edge: Edge, t: f64, snapped: bool, fps: Rational) -> Option<Time> {
     let (cs, ce) = (c.start.as_secs_f64(), c.end().as_secs_f64());
+    // main track with magnet: the start may go before 0, the magnet puts the clip back
+    let first = if p.settings.main_track_magnet && p.find_clip(c.id).is_some_and(|(t, _)| t.main) { f64::MIN } else { 0.0 };
     // videos/images: limits of the source (audio may get longer)
     let (min_s, max_e) = match &c.content {
         ClipContent::Media { media, kind: MediaKind::Video } => {
             let len = p.media(*media).map(|m| m.duration.as_secs_f64()).unwrap_or(f64::MAX);
             let sp = c.speed.max(0.01) as f64;
-            (cs - c.source_in.as_secs_f64() / sp, cs + (len - c.source_in.as_secs_f64()) / sp)
+            // reversed, the clip start hangs on the end of the source range
+            let room = if c.fx.reverse { len - (c.source_in + c.source_span()).as_secs_f64() } else { c.source_in.as_secs_f64() };
+            (cs - room / sp, cs + (len - c.source_in.as_secs_f64()) / sp)
         }
-        _ => (0.0, f64::MAX),
+        _ => (first, f64::MAX),
     };
     // a clip already shorter than the minimum (or past its source) only keeps its edge, the bounds never cross
     let to = match edge {
-        Edge::Start => t.clamp(min_s.max(0.0).min(cs), (ce - 0.05).max(cs)),
+        Edge::Start => t.clamp(min_s.max(first).min(cs), (ce - 0.05).max(cs)),
         Edge::End => t.clamp((cs + 0.05).min(ce), max_e.max(ce)),
     };
     let moved = (to - if edge == Edge::Start { cs } else { ce }).abs() > 1e-4;
@@ -1381,10 +1385,12 @@ fn head_galleys(h: &mut Head, ctx: &egui::Context, room: f32, body_room: f32) ->
 }
 
 /// „Crop“ in the toolbar at `room` px of free width before it: (show it, with its label). The five
-/// icons after it and the toggles always stay; the label must not cost the zoom slider its room
-/// (see [`toolbar_room`]).
-fn crop_room(room: f32) -> (bool, bool) {
-    (room >= 345.0, room >= 570.0)
+/// icons after it (`icon_w` px wide each) and the toggles always stay; the label (the button is
+/// then `label_w` px wide) must not cost the zoom slider its room (see [`toolbar_room`]).
+fn crop_room(room: f32, icon_w: f32, label_w: f32) -> (bool, bool) {
+    // 21: the separator, the margin on the right and the gaps between them all
+    let rest = room - label_w - 5.0 * icon_w - 21.0;
+    (room >= 345.0, toolbar_room(rest).0)
 }
 
 /// Right group of the toolbar at `room` px of free width: (show zoom slider, show zoom buttons).
@@ -1543,7 +1549,11 @@ impl App {
             if theme::icon_text_button(ui, icon::TRASH, "Delete", with_key("Delete", &self.key_of("delete")), sel).clicked() {
                 self.delete_selected();
             }
-            let (show, label) = crop_room(ui.available_width());
+            let text_w = |s: String, size: f32| ui.painter().layout_no_wrap(s, egui::FontId::proportional(size), theme::TEXT_DIM()).size().x;
+            let icon_w = text_w(icon::CROP.into(), 14.0) + 2.0 * ui.spacing().button_padding.x;
+            // as `icon_text_button` lays it out
+            let label_w = icon_w + 5.0 + text_w(crate::tr("Crop~verb"), theme::FS_UI);
+            let (show, label) = crop_room(ui.available_width(), icon_w.max(24.0), label_w);
             if show {
                 let (on, tip) = (self.action_enabled("crop"), with_key("Crop~verb", &self.key_of("crop")));
                 let r = if label {
@@ -2531,7 +2541,8 @@ impl App {
                         return;
                     };
                     let cands = snap_cands(&[clip]);
-                    let raw = xt(p.x);
+                    // unlike `xt` also before 0:00: there `trim_to` decides
+                    let raw = ((p.x - x0) / pps) as f64 + scroll;
                     let snapped = snap_to(raw, &cands);
                     snap_line = snapped.or(snap_line);
                     let to = trim_to(&self.project, c, edge, snapped.unwrap_or(raw), snapped.is_some(), fps);
@@ -4503,6 +4514,116 @@ mod tests {
         assert_eq!(toolbar_room(400.0), (true, true));
         assert_eq!(toolbar_room(250.0), (false, true));
         assert_eq!(toolbar_room(150.0), (false, false));
+    }
+
+    /// Bug: in German the zoom slider went away again at about 950 to 990 px, where „Crop“ got its
+    /// (longer) label. Once there is room for the slider it stays, in every language.
+    #[test]
+    fn zoom_slider_stays_when_crop_gets_its_label() {
+        let ctx = egui::Context::default();
+        let mut app = crate::saving::tests::test_app_with(ctx.clone());
+        let (p, _) = lanes(Rational::new(30, 1), false, &[(TrackKind::Video, true, &[(1.0, 4.0)])]);
+        app.set_doc(p);
+        for lang in [cl_i18n::Lang::De, cl_i18n::Lang::En] {
+            cl_i18n::set_ui_lang(lang);
+            let name = crate::tr("Crop~verb");
+            let seen: Vec<(i32, bool, bool)> = (900..=1200)
+                .step_by(5)
+                .map(|w| {
+                    let mut out = None;
+                    for _ in 0..2 {
+                        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w as f32, 1000.0))), ..Default::default() };
+                        out = Some(ctx.run(raw, |ctx| {
+                            egui::TopBottomPanel::bottom("tl").exact_height(bench::PANEL_H).show(ctx, |ui| app.timeline_panel(ui));
+                        }));
+                    }
+                    let shapes = out.unwrap().shapes;
+                    let slider = shapes.iter().any(|c| matches!(&c.shape, egui::Shape::Circle(k) if k.radius == 4.5 && k.fill == theme::ACCENT()));
+                    let label = shapes.iter().any(|c| matches!(&c.shape, egui::Shape::Text(t) if t.galley.text().starts_with(icon::CROP) && t.galley.text().contains(&name)));
+                    (w, slider, label)
+                })
+                .collect();
+            cl_i18n::set_ui_lang(cl_i18n::Lang::En);
+            let from = seen.iter().position(|x| x.1).expect("the slider shows");
+            let gone: Vec<i32> = seen[from..].iter().filter(|x| !x.1).map(|x| x.0).collect();
+            assert!(gone.is_empty(), "{name}: no slider at {gone:?}");
+            assert!(seen.last().unwrap().2, "{name}: the label shows where there is room");
+            assert!(!seen[0].2, "{name}: only the icon in a narrow window");
+        }
+    }
+
+    /// Magnet main track: the start of a clip at 0 with hidden source before it can be dragged out to
+    /// the left (before: held at 0); the preview is what release commits. Elsewhere 0 is the limit.
+    #[test]
+    fn first_clip_start_drags_out_before_zero_with_the_magnet() {
+        let s = Time::from_secs_f64;
+        let fps = Rational::new(30, 1);
+        for reverse in [false, true] {
+            let (mut p, ids) = lanes(fps, true, &[(TrackKind::Video, true, &[(0.0, 4.0), (4.0, 2.0)])]);
+            let id = ids[0][0];
+            p.media[0].duration = s(9.0);
+            let c = &mut p.timeline.tracks[0].clips[0];
+            // 5 s hidden before the shown part (reversed: after it in the source)
+            (c.fx.reverse, c.source_in) = (reverse, s(if reverse { 0.0 } else { 5.0 }));
+            let c = c.clone();
+            let to = trim_to(&p, &c, Edge::Start, -3.0, false, fps);
+            assert_eq!(to, Some(s(-3.0)), "reverse {reverse}");
+            let shown = trimmed_clip(&p, id, Edge::Start, to.unwrap()).unwrap();
+            assert_eq!((shown.start, shown.duration), (Time::ZERO, s(7.0)), "reverse {reverse}");
+            assert_eq!(shown.source_in, s(if reverse { 0.0 } else { 2.0 }));
+            assert_eq!(trim_to(&p, &c, Edge::Start, -30.0, false, fps), Some(s(-5.0)), "at most to the end of the source");
+            p.settings.main_track_magnet = false;
+            assert_eq!(trim_to(&p, &c, Edge::Start, -3.0, false, fps), None, "without the magnet 0 stays the limit");
+        }
+    }
+
+    /// The same drag with the pointer: from the clip's edge over the track heads and let go
+    #[test]
+    fn first_clip_start_follows_the_pointer_over_the_track_heads() {
+        use egui::{Event, PointerButton};
+        let s = Time::from_secs_f64;
+        let (mut p, ids) = lanes(Rational::new(30, 1), true, &[(TrackKind::Video, true, &[(0.0, 4.0)])]);
+        p.timeline.tracks[0].clips[0].source_in = s(5.0);
+        let ctx = egui::Context::default();
+        let mut app = crate::saving::tests::test_app_with(ctx.clone());
+        app.set_doc(p);
+        // the playhead lies elsewhere, else the press scrubs
+        app.playhead = s(3.0);
+        let mut t = 0.0;
+        let mut step = |app: &mut App, events: Vec<Event>| {
+            t += 0.02;
+            let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 1000.0))), time: Some(t), events, ..Default::default() };
+            let _ = ctx.run(raw, |ctx| {
+                egui::TopBottomPanel::bottom("tl").exact_height(bench::PANEL_H).show(ctx, |ui| app.timeline_panel(ui));
+            });
+        };
+        step(&mut app, vec![]);
+        (app.timeline.pps, app.timeline.scroll) = (50.0, 0.0);
+        step(&mut app, vec![]);
+        let y = {
+            let m = &app.timeline.motion;
+            let (top, h) = m.rows[&m.order[0]];
+            top + h * 0.5
+        };
+        let btn = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+        // the track edge on the screen: the first spot where a press grabs the start
+        let edge = (0..40).map(|dx| HEADER_W + dx as f32).find(|x| {
+            step(&mut app, vec![Event::PointerMoved(pos2(*x, y))]);
+            step(&mut app, vec![btn(pos2(*x, y), true)]);
+            step(&mut app, vec![Event::PointerMoved(pos2(*x - 10.0, y))]);
+            let hit = matches!(app.timeline.drag, Drag::Trim { edge: Edge::Start, .. });
+            if !hit {
+                step(&mut app, vec![btn(pos2(*x - 10.0, y), false)]);
+            }
+            hit
+        });
+        let x = edge.expect("the start edge can be grabbed");
+        step(&mut app, vec![Event::PointerMoved(pos2(x - 100.0, y))]);
+        step(&mut app, vec![btn(pos2(x - 100.0, y), false)]);
+        let c = app.project.find_clip(ids[0][0]).unwrap().1;
+        assert_eq!(c.start, Time::ZERO);
+        assert!(c.duration > s(5.5) && c.duration < s(6.5), "about 2 s more: {:?}", c.duration);
+        assert_eq!(c.source_in + c.duration, s(9.0), "the end of the source range stays");
     }
 
     /// „Crop“ in the toolbar: with a label where there is room, otherwise only the icon and still

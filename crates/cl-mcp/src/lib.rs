@@ -1057,6 +1057,78 @@ mod tests {
         assert_eq!(s.doc.lock().unwrap().undo_entries().len(), 3);
     }
 
+    /// Slower than its gap allows: the answer names the new track, for one clip and for several
+    #[test]
+    fn a_slowed_clip_says_which_track_it_went_to() {
+        let s = server();
+        let t = Time::from_secs_f64;
+        let m = MediaRef { id: MediaId::new(), path: "a.mp4".into(), kind: MediaKind::Video, duration: t(100.0), width: 1920, height: 1080, fps: None, has_audio: true, audio_streams: 1, video_codec: None, audio_codec: None, has_alpha: false };
+        let id = m.id.to_string();
+        s.doc.lock().unwrap().apply(EditOp::ImportMedia { media: m }, OpSource::Ui).unwrap();
+        let ids: Vec<Value> = (0..4).map(|i| call(&s, "add_media_clip", json!({"media_id": id, "duration": 4, "start": i * 4}))["structuredContent"]["clip_id"].clone()).collect();
+        let place = |id: &Value| {
+            let d = s.doc.lock().unwrap();
+            let (t, c) = d.project().find_clip(id.as_str().unwrap().parse().unwrap()).unwrap();
+            (t.main, t.id.to_string(), c.start.as_secs_f64())
+        };
+        // the last one has room
+        let r = call(&s, "set_clip", json!({"clip_id": ids[3], "speed": 0.5}))["structuredContent"].clone();
+        assert!(r.get("note").is_none() && place(&ids[3]).0, "{r}");
+        let r = call(&s, "set_clip", json!({"clip_id": ids[2], "speed": 0.5, "volume_db": -3}))["structuredContent"].clone();
+        let at = place(&ids[2]);
+        assert!(r["note"].is_string() && !at.0 && r["track_id"] == at.1.as_str() && r["start"] == 8.0, "{r}");
+        // several with other properties in between: each keeps the start it had
+        let r = call(&s, "set_clip", json!({"clip_ids": [ids[0], ids[1]], "speed": 0.5, "volume_db": -3}))["structuredContent"]["clips"].clone();
+        for i in 0..2 {
+            assert_eq!((&r[i]["clip_id"], &r[i]["start"], place(&ids[i]).2), (&ids[i], &json!(i as f64 * 4.0), i as f64 * 4.0), "{r}");
+            assert!(r[i]["note"].is_string() && r[i]["track_id"] == place(&ids[i]).1.as_str(), "{r}");
+        }
+    }
+
+    /// Speeds in a row in apply_ops count as set together: any order, each clip keeps its start; the
+    /// results still name each op's own outcome and an error its own op
+    #[test]
+    fn speeds_in_apply_ops_are_set_together() {
+        let s = server();
+        let t = Time::from_secs_f64;
+        let m = MediaRef { id: MediaId::new(), path: "a.mp4".into(), kind: MediaKind::Video, duration: t(100.0), width: 1920, height: 1080, fps: None, has_audio: true, audio_streams: 1, video_codec: None, audio_codec: None, has_alpha: false };
+        let id = m.id.to_string();
+        s.doc.lock().unwrap().apply(EditOp::ImportMedia { media: m }, OpSource::Ui).unwrap();
+        let ids: Vec<ClipId> = (0..3).map(|i| call(&s, "add_media_clip", json!({"media_id": id, "duration": 4, "start": i * 4}))["structuredContent"]["clip_id"].as_str().unwrap().parse().unwrap()).collect();
+        let speed = |clip| serde_json::to_value(EditOp::SetSpeed { clip, speed: 0.5 }).unwrap();
+        let volume = serde_json::to_value(EditOp::SetVolume { clip: ids[2], volume_db: -3.0 }).unwrap();
+        let before = s.doc.lock().unwrap().project().clone();
+        let r = call(&s, "apply_ops", json!({"ops": [volume, speed(ids[0]), speed(ClipId::new()), speed(ids[1])]}));
+        assert!(r["isError"] == true && r.to_string().contains("Op 2:"), "{r}");
+        assert_eq!(s.doc.lock().unwrap().project(), &before);
+        let r = call(&s, "apply_ops", json!({"ops": [volume, speed(ids[0]), speed(ids[1]), speed(ids[2])]}));
+        let d = s.doc.lock().unwrap();
+        let out = &r["structuredContent"]["results"];
+        assert_eq!(out.as_array().map(Vec::len), Some(4), "{r}");
+        for i in 0..2 {
+            let (t0, c) = d.project().find_clip(ids[i]).unwrap();
+            assert_eq!(c.start, t(i as f64 * 4.0), "clip {i}");
+            assert_eq!(out[i + 1], serde_json::to_value(OpOutput::Track(t0.id)).unwrap());
+        }
+        assert_eq!(out[3], serde_json::to_value(OpOutput::None).unwrap());
+    }
+
+    /// The core lets audio be longer than its file; a new clip still ends with it
+    #[test]
+    fn a_new_audio_clip_ends_with_its_file() {
+        let s = server();
+        let t = Time::from_secs_f64;
+        let m = MediaRef { id: MediaId::new(), path: "a.wav".into(), kind: MediaKind::Audio, duration: t(8.0), width: 0, height: 0, fps: None, has_audio: true, audio_streams: 1, video_codec: None, audio_codec: None, has_alpha: false };
+        let id = m.id.to_string();
+        s.doc.lock().unwrap().apply(EditOp::ImportMedia { media: m }, OpSource::Ui).unwrap();
+        for (source_in, want) in [(0.0, 8.0), (3.0, 5.0)] {
+            let r = call(&s, "add_media_clip", json!({"media_id": id, "duration": 500, "source_in": source_in}));
+            assert_eq!(r["isError"], false, "{r}");
+            let c: ClipId = r["structuredContent"]["clip_id"].as_str().unwrap().parse().unwrap();
+            assert_eq!(s.doc.lock().unwrap().project().find_clip(c).unwrap().1.duration, t(want));
+        }
+    }
+
     #[test]
     fn every_tool_once() {
         let s = server();

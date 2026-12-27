@@ -320,6 +320,188 @@ fn trim_stops_at_neighbour_on_free_tracks() {
     check(d.project(), "main track without magnet");
 }
 
+/// Bug: the start of the first clip on the magnet main track could not be trimmed outwards, its
+/// target stopped at 0. The magnet puts the clip back, a negative start never stays.
+#[test]
+fn trim_start_before_zero_on_the_magnet_main_track() {
+    for (speed, reverse) in [(1.0f32, false), (2.0, false), (1.0, true), (2.0, true)] {
+        let case = format!("speed {speed} reverse {reverse}");
+        let r = rich();
+        let mut d = r.doc;
+        let sp = speed as f64;
+        // 5 s of the 10 s hidden before the start, 5 s shown
+        apply(&mut d, EditOp::SetSpeed { clip: r.v1, speed });
+        apply(&mut d, EditOp::TrimClip { clip: r.v1, edge: Edge::End, to: s(5.0 / sp) });
+        let mut c = d.project().find_clip(r.v1).unwrap().1.clone();
+        c.fx.reverse = reverse;
+        c.keyframes.set(Prop::Opacity, s(1.0), 0.5);
+        apply(&mut d, EditOp::ReplaceClip { clip: c });
+        apply(&mut d, EditOp::SetClipTiming { clip: r.v1, start: s(0.0), duration: s(5.0 / sp), source_in: s(if reverse { 0.0 } else { 5.0 }) });
+        let next = d.project().find_clip(r.v2).unwrap().1.start;
+        let others: Vec<Track> = d.project().timeline.tracks.iter().filter(|t| !t.main).cloned().collect();
+        let before = d.project().clone();
+        let shown = before.find_clip(r.v1).unwrap().1.source_time(s(1.0));
+        apply(&mut d, EditOp::TrimClip { clip: r.v1, edge: Edge::Start, to: s(-3.0 / sp) });
+        check(d.project(), &case);
+        let c = d.project().find_clip(r.v1).unwrap().1.clone();
+        assert_eq!((c.start, c.duration), (Time::ZERO, s(8.0 / sp)), "{case}");
+        assert_eq!(c.source_in, s(if reverse { 0.0 } else { 2.0 }), "{case}");
+        assert_eq!(c.source_time(s(1.0 + 3.0 / sp)), shown, "{case}: the content only moves along");
+        assert_eq!(c.keyframes.times(), [s(1.0 + 3.0 / sp)], "{case}: keyframes stay on their picture");
+        assert_eq!(d.project().find_clip(r.v2).unwrap().1.start, next + s(3.0 / sp), "{case}: the next clip follows");
+        let now: Vec<Track> = d.project().timeline.tracks.iter().filter(|t| !t.main).cloned().collect();
+        assert_eq!(now, others, "{case}: other tracks stay, as with any trim");
+        // not past the source, however far the target lies
+        apply(&mut d, EditOp::TrimClip { clip: r.v1, edge: Edge::Start, to: Time(i64::MIN) });
+        assert_eq!(d.project().find_clip(r.v1).unwrap().1.duration, s(10.0 / sp), "{case}");
+        check(d.project(), &case);
+        d.undo().unwrap();
+        d.undo().unwrap();
+        assert_eq!(d.project(), &before, "{case}");
+    }
+    // an image has no source to run out of: the length stays below the limit
+    let r = rich();
+    let mut d = r.doc;
+    apply(&mut d, EditOp::TrimClip { clip: r.img, edge: Edge::Start, to: Time(i64::MIN) });
+    assert!(d.project().find_clip(r.img).unwrap().1.duration <= Time::LIMIT);
+    check(d.project(), "image");
+    // other tracks, and the main track without magnet: 0 stays the limit
+    let mut st = d.project().settings.clone();
+    st.main_track_magnet = false;
+    apply(&mut d, EditOp::SetSettings { settings: st });
+    for id in [r.v1, r.a1, r.t1] {
+        d.apply(EditOp::TrimClip { clip: id, edge: Edge::Start, to: s(-3.0) }, OpSource::Ui).unwrap();
+        check(d.project(), "without magnet");
+    }
+}
+
+/// Texts on tracks of their own, all in group 7: (start, length) s
+fn grouped(clips: &[(f64, f64)]) -> (Document, Vec<ClipId>) {
+    let mut d = Document::new(Project::new("G"));
+    let ids = clips
+        .iter()
+        .map(|(a, len)| {
+            let OpOutput::Track(t) = apply(&mut d, EditOp::AddTrack { kind: TrackKind::Text }) else { panic!() };
+            let mut c = text_clip(*a, *len);
+            c.group = Some(7);
+            clip_out(apply(&mut d, EditOp::AddClip { track: Some(t), clip: c }))
+        })
+        .collect();
+    (d, ids)
+}
+fn group_of(d: &Document, id: ClipId) -> Option<u64> {
+    d.project().find_clip(id).unwrap().1.group
+}
+
+/// Bug: the right pieces of a split group stayed in the group of the left ones, so deleting one side
+/// deleted the other too. Both sides are groups of their own now, also when split clip by clip.
+#[test]
+fn split_parts_a_group_into_left_and_right() {
+    // two under the cut, one before it, one behind it
+    let (mut d, ids) = grouped(&[(0.0, 10.0), (0.0, 8.0), (1.0, 1.0), (12.0, 1.0)]);
+    let before = d.project().clone();
+    let split = |d: &mut Document, id, at| clip_out(apply(d, EditOp::SplitClip { clip: id, at: s(at) }));
+    let a = split(&mut d, ids[0], 5.0);
+    assert!([a, ids[0], ids[1], ids[2], ids[3]].iter().all(|id| group_of(&d, *id) == Some(7)), "one still crosses the cut");
+    let b = split(&mut d, ids[1], 5.0);
+    let right = group_of(&d, a);
+    assert!(right.is_some_and(|g| g != 7), "{right:?}");
+    assert_eq!((group_of(&d, b), group_of(&d, ids[3])), (right, right), "the right side stays together");
+    for id in &ids[..3] {
+        assert_eq!(group_of(&d, *id), Some(7), "the left side too");
+    }
+    // a second cut on the right, the other member first: a third group
+    let (y, x) = (split(&mut d, b, 7.0), split(&mut d, a, 7.0));
+    let third = group_of(&d, x);
+    assert!(third != right && third != Some(7) && third.is_some());
+    assert_eq!((group_of(&d, y), group_of(&d, ids[3])), (third, third));
+    assert_eq!((group_of(&d, a), group_of(&d, b)), (right, right));
+    while d.undo().is_ok() && d.project() != &before {}
+    assert_eq!(d.project(), &before);
+}
+
+/// Cutting only the picture keeps it grouped with its uncut sound, on both sides of the cut: else
+/// moving the right piece would leave the sound behind.
+#[test]
+fn cutting_one_member_keeps_the_group_while_another_crosses_the_cut() {
+    let whole = |d: &Document, n: usize| {
+        let g: Vec<Option<u64>> = d.project().timeline.tracks.iter().flat_map(|t| &t.clips).map(|c| c.group).collect();
+        assert_eq!(g, vec![Some(7); n]);
+    };
+    // picture, its sound, a title behind the cuts
+    let (mut d, ids) = grouped(&[(0.0, 10.0), (0.0, 10.0), (8.0, 1.0)]);
+    let split = |d: &mut Document, id, at| clip_out(apply(d, EditOp::SplitClip { clip: id, at: s(at) }));
+    split(&mut d, ids[0], 6.0);
+    split(&mut d, ids[0], 3.0);
+    whole(&d, 5);
+    // the sound cut at 3 s too: now nothing crosses there; at 6 s the right part still holds together
+    let sound = split(&mut d, ids[1], 3.0);
+    let right = group_of(&d, sound);
+    assert!(right.is_some_and(|g| g != 7));
+    assert_eq!(d.project().timeline.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.group == right).count(), 4);
+    // a range cut out of the picture alone
+    let (mut d, ids) = grouped(&[(0.0, 10.0), (0.0, 10.0), (8.0, 1.0)]);
+    let track = track_of(d.project(), ids[0]);
+    apply(&mut d, EditOp::RippleRange { track, from: s(4.0), to: s(5.0), all_tracks: false });
+    whole(&d, 4);
+}
+
+/// A cut out of the middle parts the group too; one at the end of a clip leaves nothing to part.
+#[test]
+fn ripple_cut_parts_a_group_only_between_two_pieces() {
+    let (mut d, ids) = grouped(&[(0.0, 10.0), (0.0, 9.0), (12.0, 1.0)]);
+    let track = track_of(d.project(), ids[0]);
+    let rest = |d: &Document| -> Vec<(ClipId, Option<u64>)> {
+        d.project().timeline.tracks.iter().flat_map(|t| &t.clips).filter(|c| !ids[..2].contains(&c.id)).map(|c| (c.id, c.group)).collect()
+    };
+    apply(&mut d, EditOp::RippleRange { track, from: s(4.0), to: s(5.0), all_tracks: true });
+    let right = rest(&d);
+    assert_eq!(right.len(), 3);
+    assert!(right[0].1.is_some_and(|g| g != 7));
+    assert!(right.iter().all(|r| r.1 == right[0].1), "{right:?}");
+    assert!(ids[..2].iter().all(|id| group_of(&d, *id) == Some(7)));
+    d.undo().unwrap();
+    // the tail of one clip goes: the group stays whole
+    apply(&mut d, EditOp::RippleRange { track, from: s(8.0), to: s(10.0), all_tracks: false });
+    assert!(ids.iter().all(|id| group_of(&d, *id) == Some(7)));
+    d.undo().unwrap();
+    // so does its head
+    apply(&mut d, EditOp::RippleRange { track, from: s(0.0), to: s(2.0), all_tracks: false });
+    assert!(rest(&d).iter().chain([&(ids[1], group_of(&d, ids[1]))]).all(|r| r.1 == Some(7)));
+}
+
+/// Bug: moving, duplicating or pasting an audio clip trimmed longer than its file (silence at the
+/// end) cut it back to the file. Videos still end with their source.
+#[test]
+fn extended_audio_keeps_its_length_when_moved_or_copied() {
+    let r = rich();
+    let mut d = r.doc;
+    apply(&mut d, EditOp::TrimClip { clip: r.a1, edge: Edge::End, to: s(40.0) });
+    let long = d.project().find_clip(r.a1).unwrap().1.clone();
+    assert!(long.duration > r.audio.duration);
+    apply(&mut d, EditOp::MoveClip { clip: r.a1, track: None, start: s(3.0) });
+    let c = d.project().find_clip(r.a1).unwrap().1;
+    assert_eq!((c.start, c.duration), (s(3.0), long.duration), "moved");
+    let copy = clip_out(apply(&mut d, EditOp::AddClip { track: None, clip: Clip { id: ClipId::new(), start: s(60.0), ..long.clone() } }));
+    assert_eq!(d.project().find_clip(copy).unwrap().1.duration, long.duration, "copied");
+    let v = clip_out(apply(&mut d, EditOp::AddClip { track: None, clip: media_clip(&r.video, 100.0, 30.0) }));
+    assert_eq!(d.project().find_clip(v).unwrap().1.duration, r.video.duration, "video");
+    // timing as numbers and slip: the same
+    let timing = |clip, start, duration, source_in| EditOp::SetClipTiming { clip, start: s(start), duration, source_in: s(source_in) };
+    apply(&mut d, timing(copy, 70.0, long.duration, 1.0));
+    let c = d.project().find_clip(copy).unwrap().1.clone();
+    assert_eq!((c.start, c.duration, c.source_in), (s(70.0), long.duration, s(1.0)), "timing");
+    apply(&mut d, timing(v, 200.0, s(30.0), 0.0));
+    assert_eq!(d.project().find_clip(v).unwrap().1.duration, r.video.duration, "video timing");
+    // reversed audio ends with its file, as when trimming
+    apply(&mut d, timing(copy, 70.0, s(2.0), 1.0));
+    let mut c = d.project().find_clip(copy).unwrap().1.clone();
+    c.fx.reverse = true;
+    apply(&mut d, EditOp::ReplaceClip { clip: c });
+    apply(&mut d, timing(copy, 70.0, s(30.0), 1.0));
+    assert_eq!(d.project().find_clip(copy).unwrap().1.duration, r.audio.duration - s(1.0), "reversed");
+}
+
 /// Bug: setting time (numeric entry, MCP) pushed a clip into its neighbour (overlap).
 #[test]
 fn set_timing_rejects_overlap_on_free_tracks() {
@@ -328,7 +510,7 @@ fn set_timing_rejects_overlap_on_free_tracks() {
     let tr = track_of(d.project(), a);
     let b = clip_out(apply(&mut d, EditOp::AddClip { track: Some(tr), clip: text_clip(3.0, 2.0) }));
     let snap = d.project().clone();
-    for (clip, start, dur) in [(a, 0.0, 4.0), (b, 1.0, 2.0), (a, 2.5, 1.0)] {
+    for (clip, start, dur) in [(b, 1.0, 2.0), (a, 2.5, 1.0)] {
         let op = EditOp::SetClipTiming { clip, start: s(start), duration: s(dur), source_in: Time::ZERO };
         assert_eq!(d.apply(op, OpSource::Ui), Err(CoreError::InvalidDuration), "{start} +{dur}");
         assert_eq!(d.project(), &snap);
@@ -367,7 +549,7 @@ fn shortening_clamps_fades_like_set_fades() {
 
 /// Bug: slowing down on the main track without magnet covered the next clip.
 #[test]
-fn slowing_down_on_main_without_magnet_pushes_the_next_clip() {
+fn slowing_down_on_main_without_magnet_never_covers_the_next_clip_there() {
     let r = rich();
     let mut d = r.doc;
     let mut st = d.project().settings.clone();
@@ -375,7 +557,8 @@ fn slowing_down_on_main_without_magnet_pushes_the_next_clip() {
     apply(&mut d, EditOp::SetSettings { settings: st });
     apply(&mut d, EditOp::SetSpeed { clip: r.v1, speed: 0.5 });
     check(d.project(), "speed");
-    assert_eq!(d.project().find_clip(r.v2).unwrap().1.start, s(8.0));
+    assert_eq!(d.project().find_clip(r.v2).unwrap().1.start, s(4.0));
+    assert_ne!(track_of(d.project(), r.v1), track_of(d.project(), r.v2));
 }
 
 /// Bug: turning on the magnet pushed together the clips of a locked main track.

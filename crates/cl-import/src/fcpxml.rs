@@ -190,9 +190,19 @@ fn convert_with(text: &str, name: &str, dir: &Path, progress: &crate::Progress) 
     let mut main = Track::new(TrackKind::Video);
     main.main = true;
     let clip_tags = ["asset-clip", "clip", "video", "audio", "ref-clip"];
+    // offsets in the spine count from the sequence's timecode origin (`tcStart`); files that count
+    // from 0 all the same begin far before it. A little before it (drop-frame rounding): the first
+    // offset is the origin. A transition may reach over the start.
+    let tc = seq.attribute("tcStart").map(parse_time).unwrap_or(0.0);
+    let first = spine
+        .children()
+        .filter(|n| n.is_element() && !n.has_tag_name("transition"))
+        .filter_map(|n| n.attribute("offset").map(parse_time))
+        .fold(tc, f64::min);
+    let origin = if first < tc / 2.0 { 0.0 } else { first };
     for item in spine.children().filter(|n| n.is_element()) {
         let tag = item.tag_name().name();
-        let offset = item.attribute("offset").map(parse_time).unwrap_or(0.0);
+        let offset = item.attribute("offset").map(|o| parse_time(o) - origin).unwrap_or(0.0);
         let start_in = item.attribute("start").map(parse_time).unwrap_or(0.0);
         if tag == "gap" || clip_tags.contains(&tag) {
             if clip_tags.contains(&tag) {
@@ -350,6 +360,35 @@ mod tests {
         assert_eq!(rep.adjusted, 1);
         assert!(rep.skipped.iter().any(|(w, _)| w == "Compound clips"));
         assert!(rep.skipped.iter().any(|(w, _)| w == "Multicam"));
+    }
+
+    /// Bug: a timeline starting at 01:00:00:00 came in behind an hour of black. Spine offsets count
+    /// from the sequence's `tcStart` (Apple's DTD: `tcStart` 3600s, 30 s in → offset 3630s); files
+    /// that count from 0 all the same stay where they are.
+    #[test]
+    fn spine_offsets_count_from_the_sequence_timecode() {
+        let starts = |tc: &str, offsets: [&str; 3]| -> Vec<Vec<f64>> {
+            let [a, b, c] = offsets;
+            let xml = format!(
+                r#"<fcpxml version="1.9"><resources><format id="r1" frameDuration="1/25s" width="1920" height="1080"/>
+                <asset id="r2" src="file:///does/not/exist.mov" duration="60s" hasVideo="1" format="r1"/></resources>
+                <library><event><project name="P"><sequence format="r1"{tc}><spine>
+                  <asset-clip ref="r2"{a} start="5s" duration="2s"><asset-clip ref="r2" lane="1" offset="6s" duration="1s"/></asset-clip>
+                  <gap{b} start="3600s" duration="3s"><asset-clip ref="r2" lane="1" offset="3601s" duration="1s"/></gap>
+                  <asset-clip ref="r2"{c} duration="1s"/>
+                </spine></sequence></project></event></library></fcpxml>"#
+            );
+            let (p, _) = convert(&xml, "P", Path::new("")).unwrap();
+            p.timeline.tracks.iter().map(|t| t.clips.iter().map(|c| c.start.as_secs_f64()).collect()).collect()
+        };
+        let want = vec![vec![0.0, 5.0], vec![1.0, 3.0]];
+        assert_eq!(starts(r#" tcStart="3600s""#, [r#" offset="3600s""#, r#" offset="3602s""#, r#" offset="90125/25s""#]), want);
+        assert_eq!(starts(r#" tcStart="90000/25s""#, ["", r#" offset="3602s""#, r#" offset="3605s""#]), want, "no offset: at the start");
+        // drop-frame 01:00:00:00 is 3.6 ms before 3600 s: still no hour of black, and the clips keep touching
+        let df = starts(r#" tcStart="3600s""#, [r#" offset="107999892/30000s""#, r#" offset="108059892/30000s""#, r#" offset="108149892/30000s""#]);
+        assert_eq!(df, want, "a little before tcStart");
+        assert_eq!(starts(r#" tcStart="3600s""#, [r#" offset="0s""#, r#" offset="2s""#, r#" offset="5s""#]), want, "counted from 0");
+        assert_eq!(starts("", [r#" offset="0s""#, r#" offset="2s""#, r#" offset="5s""#]), want, "no tcStart");
     }
 
     #[test]

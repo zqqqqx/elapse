@@ -91,7 +91,7 @@ pub enum EditOp {
     Rename {
         name: String,
     },
-    /// Change speed; the used source range stays, the duration adapts.
+    /// Change speed; the used source range stays, the duration adapts. Too long for its place: see `settle_length`.
     SetSpeed {
         clip: ClipId,
         speed: f32,
@@ -325,12 +325,18 @@ impl EditOp {
                 }
                 let len = p.find_clip(clip).and_then(|(_, c)| source_length(p, c));
                 let c = clip_mut(p, clip)?;
+                let was = (c.start, c.duration);
+                // audio may be longer than its file (silence); reversed only if it already is, as `TrimClip`
+                let silence = c.kind() == TrackKind::Audio && (!c.fx.reverse || duration <= c.duration);
                 c.start = start;
                 c.duration = duration;
                 c.source_in = source_in;
-                clamp_to_source(c, len);
+                clamp_to_source(c, len.filter(|_| !silence));
                 c.clamp_fades();
                 let (start, duration) = (c.start, c.duration);
+                if start == was.0 && duration > was.1 {
+                    return settle_length(p, clip, was.1);
+                }
                 let magnet = p.settings.main_track_magnet;
                 // without magnet not into the neighbour (like trimming; rolling shortens first)
                 let t = &p.timeline.tracks[clip_track_index(p, clip)?];
@@ -446,8 +452,12 @@ impl EditOp {
                 c.fade_out = Time::ZERO;
                 c.duration = rel;
                 let rid = right.id;
+                let group = right.group;
                 track.clips.push(right);
                 track.sort();
+                if let Some(g) = group {
+                    split_group(p, g, at);
+                }
                 Ok(OpOutput::Clip(rid))
             }
             EditOp::TrimClip { clip, edge, to } => {
@@ -467,6 +477,7 @@ impl EditOp {
                     );
                     (source_length(p, c), c.kind() == TrackKind::Audio, has_source, prev_end, next_start)
                 };
+                let magnet_main = p.timeline.tracks[ti].main && p.settings.main_track_magnet;
                 let track = &mut p.timeline.tracks[ti];
                 ensure_unlocked(track)?;
                 let c = track
@@ -482,7 +493,9 @@ impl EditOp {
                 let rev = c.fx.reverse;
                 match edge {
                     Edge::Start => {
-                        let mut to = Time(to.0.clamp(0, Time::LIMIT.0));
+                        // main track with magnet: the edge may go before 0, compaction puts the clip back
+                        let first = if magnet_main { (c.end().0 - Time::LIMIT.0).min(0) } else { 0 };
+                        let mut to = Time(to.0.clamp(first, Time::LIMIT.0));
                         if let Some(len) = src_len {
                             // not past the source: clamp silently
                             let room = if rev {
@@ -587,9 +600,7 @@ impl EditOp {
                     }
                 }
                 c.clamp_fades();
-                after_change(p, ti);
-                resolve_overlaps(p, ti);
-                Ok(OpOutput::None)
+                settle_length(p, clip, old)
             }
             EditOp::SetFx { clip, fx } => {
                 clip_mut(p, clip)?.fx = fx;
@@ -770,6 +781,18 @@ impl EditOp {
                     vec![track]
                 };
                 let d = to - from;
+                // groups with a clip that keeps a piece on both sides of the range: they part there
+                let mut parted: Vec<u64> = p
+                    .timeline
+                    .tracks
+                    .iter()
+                    .filter(|t| ids.contains(&t.id))
+                    .flat_map(|t| &t.clips)
+                    .filter(|c| c.start < from && c.end() > to)
+                    .filter_map(|c| c.group)
+                    .collect();
+                parted.sort();
+                parted.dedup();
                 for id in ids {
                     // split clips at the range bounds, then everything lies fully inside or outside
                     for at in [from, to] {
@@ -779,7 +802,7 @@ impl EditOp {
                             .find(|c| c.start < at && at < c.end())
                             .map(|c| c.id);
                         if let Some(clip) = hit {
-                            EditOp::SplitClip { clip, at }.apply(p)?;
+                            split_in_group(p, clip, at)?;
                         }
                     }
                     let ti = p.timeline.tracks.iter().position(|t| t.id == id).expect("checked");
@@ -794,6 +817,9 @@ impl EditOp {
                         prune_if_empty(p, ti);
                     }
                 }
+                for g in parted {
+                    split_group(p, g, from);
+                }
                 for m in p.timeline.markers.iter_mut().filter(|_| move_markers) {
                     if m.at >= to {
                         m.at = m.at - d;
@@ -807,8 +833,17 @@ impl EditOp {
                 let mut last = OpOutput::None;
                 // ids of all clips while AddClips follow each other: thousands of captions stay linear
                 let mut ids: Option<std::collections::HashSet<ClipId>> = None;
-                for op in ops {
+                let mut ops = ops.into_iter().peekable();
+                while let Some(op) = ops.next() {
                     let out = match op {
+                        EditOp::SetSpeed { clip, speed } if matches!(ops.peek(), Some(EditOp::SetSpeed { .. })) => {
+                            ids = None;
+                            let mut run = vec![(clip, speed)];
+                            while let Some(EditOp::SetSpeed { clip, speed }) = ops.next_if(|o| matches!(o, EditOp::SetSpeed { .. })) {
+                                run.push((clip, speed));
+                            }
+                            set_speeds(p, run)?
+                        }
                         EditOp::AddClip { track, clip } => {
                             let ids = ids.get_or_insert_with(|| {
                                 p.timeline.tracks.iter().flat_map(|t| &t.clips).filter(|_| visit()).map(|c| c.id).collect()
@@ -985,6 +1020,27 @@ fn clip_mut(p: &mut Project, id: ClipId) -> Result<&mut Clip> {
         .expect("checked"))
 }
 
+/// After a cut at `at`: the clips of group `g` from there on become a group of their own, so the two
+/// sides can be selected, moved and deleted apart. While a member still crosses the cut (the uncut
+/// sound of a split video) the group stays whole: it belongs to both sides.
+fn split_group(p: &mut Project, g: u64, at: Time) {
+    let clips = p.timeline.tracks.iter_mut().flat_map(|t| &mut t.clips);
+    let members: Vec<&mut Clip> = clips.filter(|c| c.group == Some(g)).collect();
+    if !members.iter().any(|c| c.start < at && at < c.end()) {
+        crate::paste::fresh_groups(members.into_iter().filter(|c| c.start >= at));
+    }
+}
+
+/// Split where one of the pieces goes anyway: both stay in the clip's group.
+fn split_in_group(p: &mut Project, clip: ClipId, at: Time) -> Result<()> {
+    let group = clip_mut(p, clip)?.group.take();
+    let OpOutput::Clip(right) = (EditOp::SplitClip { clip, at }).apply(p)? else { unreachable!("SplitClip returns the right clip") };
+    for id in [clip, right] {
+        clip_mut(p, id)?.group = group;
+    }
+    Ok(())
+}
+
 /// Push the main track together without gaps (ripple, main track magnet).
 /// The order in the vector is kept (it is the cut order).
 fn compact(t: &mut Track) {
@@ -1005,23 +1061,109 @@ fn prune_if_empty(p: &mut Project, ti: usize) {
     }
 }
 
-/// After a length change on secondary tracks: push following clips that now
-/// overlap to the back.
-fn resolve_overlaps(p: &mut Project, ti: usize) {
+/// The one rule for a clip whose length changed from `was` at the same start (speed, typed length). If
+/// it now runs into the next clip on its track, it leaves the track and keeps its start: to the nearest
+/// track above that is free for all of it, else to a new one directly above; sound to a free or new
+/// sound track. The clips behind it never make room; on the main track the magnet closes the gap, as
+/// for every clip that leaves it. Returns the track the clip went to, if it did.
+fn settle_length(p: &mut Project, clip: ClipId, was: Time) -> Result<OpOutput> {
+    let ti = clip_track_index(p, clip)?;
+    let half_frame = Time::from_secs_f64(0.5 / p.settings.fps.as_f64().max(1.0));
     let magnet = p.settings.main_track_magnet;
     let t = &mut p.timeline.tracks[ti];
-    // main track with magnet is already pushed together without gaps; without magnet like secondary tracks
-    if t.main && magnet {
-        return;
-    }
-    t.sort();
-    let mut cursor = Time::ZERO;
-    for c in &mut t.clips {
-        if c.start < cursor {
-            c.start = cursor;
+    let i = t.clips.iter().position(|c| c.id == clip).expect("checked");
+    let next = t.clips.get(i + 1).map(|n| n.start);
+    let c = &mut t.clips[i];
+    let over = next.map_or(Time::ZERO, |n| c.end() - n);
+    if c.duration <= was || over <= Time::ZERO || (over < half_frame && over < c.duration) {
+        // a sliver from rounding (twice as fast and back) is no lack of room
+        if c.duration > was && over > Time::ZERO && !(t.main && magnet) {
+            c.duration = c.duration - over;
+            c.clamp_fades();
         }
-        cursor = c.end();
+        after_change(p, ti);
+        return Ok(OpOutput::None);
     }
+    let mut c = t.clips.remove(i);
+    // no cut to the neighbours any more; with the magnet the clip before gets a new neighbour
+    c.transition_out = None;
+    if i > 0 && !(t.main && magnet) {
+        t.clips[i - 1].transition_out = None;
+    }
+    after_change(p, ti);
+    Ok(OpOutput::Track(put_on_free_track(p, ti, c)))
+}
+
+/// `c`, which has no room on its track `ti`, onto the nearest free track above or a new one directly
+/// above; sound onto a free or new sound track. Returns that track.
+fn put_on_free_track(p: &mut Project, ti: usize, c: Clip) -> TrackId {
+    let home = &p.timeline.tracks[ti];
+    let (kind, look) = (home.kind, (home.hidden, home.muted, home.volume_db));
+    let from = if kind == TrackKind::Audio { 0 } else { ti + 1 };
+    // the clip must not vanish or change its loudness on the way
+    let free = |t: &Track| t.kind == kind && !t.main && !t.locked && (t.hidden, t.muted, t.volume_db) == look && free_sorted(t, c.start, c.duration);
+    let to = match p.timeline.tracks[from..].iter().position(free) {
+        Some(k) => from + k,
+        None => {
+            let to = if kind == TrackKind::Audio { p.timeline.tracks.len() } else { ti + 1 };
+            let mut t = Track::new(kind);
+            (t.hidden, t.muted, t.volume_db) = look;
+            p.timeline.tracks.insert(to, t);
+            to
+        }
+    };
+    let t = &mut p.timeline.tracks[to];
+    let at = t.clips.partition_point(|o| o.start <= c.start);
+    t.clips.insert(at, c);
+    t.id
+}
+
+/// Speed of several clips: from the back, so each still has its own start and sees its new gap. What
+/// the magnet then moved on the main track takes along the clips grouped with it that are set here, too.
+fn set_speeds(p: &mut Project, mut run: Vec<(ClipId, f32)>) -> Result<OpOutput> {
+    run.sort_by_cached_key(|(id, _)| std::cmp::Reverse(p.find_clip(*id).map(|(_, c)| c.start)));
+    let ids: std::collections::HashSet<ClipId> = run.iter().map(|r| r.0).collect();
+    // pictures on the main track: (clip, group, start before)
+    let main = p.timeline.tracks.iter().filter(|t| t.main && p.settings.main_track_magnet).flat_map(|t| &t.clips);
+    let pics: Vec<(ClipId, u64, Time)> = main.filter(|c| ids.contains(&c.id)).filter_map(|c| Some((c.id, c.group?, c.start))).collect();
+    let mut last = OpOutput::None;
+    for (clip, speed) in run {
+        let out = EditOp::SetSpeed { clip, speed }.apply(p)?;
+        if out != OpOutput::None {
+            last = out;
+        }
+    }
+    // (group, start before, moved by); also the ones that did not move, their sound stays with them
+    let moved: Vec<(u64, Time, Time)> = pics.iter().filter_map(|(id, g, was)| Some((*g, *was, p.find_clip(*id)?.1.start - *was))).collect();
+    if moved.iter().all(|m| m.2 == Time::ZERO) {
+        return Ok(last);
+    }
+    // all off their tracks first, so none is in the way of another
+    let mut along = Vec::new();
+    for t in &mut p.timeline.tracks {
+        let clips = std::mem::take(&mut t.clips);
+        for mut c in clips {
+            // of several pictures in the group the one it starts closest to
+            let by = moved.iter().filter(|m| Some(m.0) == c.group).min_by_key(|m| (m.1 - c.start).0.abs()).map_or(Time::ZERO, |m| m.2);
+            if by == Time::ZERO || !ids.contains(&c.id) || pics.iter().any(|x| x.0 == c.id) {
+                t.clips.push(c);
+            } else {
+                c.start = Time((c.start + by).0.max(0));
+                along.push((t.id, c));
+            }
+        }
+    }
+    along.sort_by_key(|(_, c)| c.start);
+    for (home, c) in along {
+        let ti = track_index(p, home);
+        if free_sorted(&p.timeline.tracks[ti], c.start, c.duration) {
+            p.timeline.tracks[ti].clips.push(c);
+            p.timeline.tracks[ti].sort();
+        } else {
+            last = OpOutput::Track(put_on_free_track(p, ti, c));
+        }
+    }
+    Ok(last)
 }
 
 pub(crate) fn after_change(p: &mut Project, ti: usize) {
@@ -1056,8 +1198,11 @@ fn add_clip(
     if !clip.sanitize_times() || clip.duration > Time::LIMIT || clip.start > Time::LIMIT {
         return Err(CoreError::InvalidDuration);
     }
-    let len = source_length(p, &clip);
-    clamp_to_source(&mut clip, len);
+    // audio may be longer than its file (silence), as `TrimClip` allows
+    if clip.kind() != TrackKind::Audio {
+        let len = source_length(p, &clip);
+        clamp_to_source(&mut clip, len);
+    }
     // a duplicate id (e.g. the same op twice) would otherwise give two clips one ID
     let taken = match &ids {
         Some(ids) => ids.contains(&clip.id),
@@ -1333,7 +1478,7 @@ fn dissolve_compound(p: &mut Project, clip: ClipId) -> Result<OpOutput> {
         for at in [from, to] {
             let hit = tmp.timeline.tracks[k].clips.iter().find(|c| c.start < at && at < c.end()).map(|c| c.id);
             if let Some(clip) = hit {
-                EditOp::SplitClip { clip, at }.apply(&mut tmp)?;
+                split_in_group(&mut tmp, clip, at)?;
             }
         }
         let t = &mut tmp.timeline.tracks[k];

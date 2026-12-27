@@ -100,7 +100,8 @@ impl<'a> Slider<'a> {
         let (rect, resp) = ui.allocate_exact_size(vec2(w, 18.0), Sense::click_and_drag());
         let track = Rect::from_center_size(rect.center(), vec2(rect.width() - 10.0, 2.0));
         if let Some(p) = resp.interact_pointer_pos() {
-            if resp.dragged() || resp.clicked() || resp.drag_started() {
+            // also on release: callers that take the value only on `commit` hand in the old one each frame
+            if resp.dragged() || resp.clicked() || resp.drag_started() || resp.drag_stopped() {
                 let n = ((p.x - track.left()) / track.width()).clamp(0.0, 1.0);
                 let nv = self.value_at(n);
                 if (nv - *self.value).abs() > f32::EPSILON {

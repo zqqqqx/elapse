@@ -21,9 +21,13 @@
 
 **Fixed**
 - **The preview matches the export.** Filters and effects are there from the first frame after a cut, several on top of each other all count, and blur, other effects and text shadows have the same strength in every size.
-- After splitting grouped clips you can move or delete the left and right parts separately.
-- The start of the first clip can be dragged out to the left again, and sound that is longer than its file keeps its length when you move or copy it.
-- Final Cut Pro timelines that start at 01:00:00:00 no longer begin with an hour of black.
+- **Slower clips no longer push others away.** If a clip no longer fits before the next one, it moves to a free or new track above and keeps its start. The same goes for a longer duration typed under **Timing**.
+- The speed slider works while you drag it, as one undo step and for all selected videos and sounds.
+- With the magnet on, the start of the first clip can be dragged out to the left again.
+- After a split, each side of a group is a group of its own once every clip across the cut is split.
+- Audio extended beyond its file keeps its length when moved, copied, slipped or retimed.
+- FCPXML timelines that start at 01:00:00:00 no longer import behind an hour of black.
+- The zoom slider no longer disappears at some window widths.
 - An export never overwrites a file used in the project, no longer waits forever while proxies are paused, and its sound no longer ends a few milliseconds early.
 - Canceled captions really stop and can be started again at once.
 - An interrupted model download can be completed.
@@ -47,9 +51,13 @@
 
 **Behoben**
 - **Die Vorschau entspricht dem Export.** Filter und Effekte sind ab dem ersten Bild nach einem Schnitt da, mehrere übereinander zählen alle, und Unschärfe, andere Effekte und Textschatten sind in jeder Größe gleich stark.
-- Nach dem Teilen gruppierter Clips lassen sich linke und rechte Teile getrennt verschieben und löschen.
-- Der Anfang des ersten Clips lässt sich wieder nach links aufziehen, und Ton, der länger ist als seine Datei, behält beim Verschieben und Kopieren seine Länge.
-- Timelines aus Final Cut Pro, die bei 01:00:00:00 beginnen, starten nicht mehr mit einer Stunde Schwarz.
+- **Langsamere Clips schieben andere nicht mehr weg.** Passt ein Clip nicht mehr vor den nächsten, wandert er auf eine freie oder neue Spur darüber und behält seinen Anfang. Das gilt auch für eine längere Dauer, die du unter **Zeit** eintippst.
+- Der Tempo-Regler wirkt schon beim Ziehen, als ein Rückgängig-Schritt und für alle ausgewählten Videos und Töne.
+- Mit Magnet lässt sich der Anfang des ersten Clips wieder nach links herausziehen.
+- Nach dem Teilen ist jede Seite einer Gruppe eine eigene Gruppe, sobald alle Clips über dem Schnitt geteilt sind.
+- Über die Datei hinaus verlängerter Ton behält beim Verschieben, Kopieren und Ändern der Zeiten seine Länge.
+- FCPXML-Timelines mit Start bei 01:00:00:00 kommen nicht mehr mit einer Stunde Schwarz davor.
+- Der Zoom-Regler verschwindet nicht mehr bei manchen Fensterbreiten.
 - Ein Export überschreibt nie eine Datei, die im Projekt verwendet wird, wartet bei pausierten Proxys nicht mehr endlos, und sein Ton endet nicht mehr ein paar Millisekunden zu früh.
 - Abgebrochene Untertitel hören wirklich auf und lassen sich sofort neu starten.
 - Ein unterbrochener Modell-Download lässt sich abschließen.

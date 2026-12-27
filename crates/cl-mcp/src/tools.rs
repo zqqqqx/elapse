@@ -377,7 +377,7 @@ pub(crate) const TOOLS: &[Tool] = &[
             "volume_db": { "type": "number", "description": "-60 … 20, 0 = unchanged" },
             "fade_in": { "type": "number", "description": "Audio fade in seconds" },
             "fade_out": { "type": "number", "description": "Audio fade out seconds" },
-            "speed": { "type": "number", "description": "1 = normal; the duration follows" },
+            "speed": { "type": "number", "description": "1 = normal; the duration follows. A clip that would run into the next one moves to a free or new track above (track_id in the answer)" },
             "opacity": { "type": "number", "description": "0 … 1" },
             "x": { "type": "number", "description": "Pixels from the center, right positive" },
             "y": { "type": "number", "description": "Pixels from the center, down positive" },
@@ -778,7 +778,7 @@ fn with_groups(was: &Project, now: &Project, list: &[ClipId], target: TrackId) -
         for c in &t.clips {
             let Some((with, by)) = c.group.and_then(|g| far.get(&g)) else { continue };
             let no = |why: &str| err(format!("Clip {} is grouped with {with} and has to move along, but {why}. Nothing was moved.", c.id));
-            let Some(by) = by else { return no("it belongs to several clips that go different ways: ungroup it, or give each its own part") };
+            let Some(by) = by else { return no("it belongs to several clips that go different ways: split it with split_clip at the same times as those clips, then shuffle again") };
             if *by == Time::ZERO {
                 continue;
             }
@@ -1283,6 +1283,8 @@ impl McpServer {
                     return err(format!("'source_in' is behind the end of the file ({} s)", m.duration.as_secs_f64()));
                 }
                 let dur = opt_secs(a, "duration").unwrap_or(if still { Time::from_secs_f64(5.0) } else { m.duration - source_in });
+                // the core lets audio run on in silence
+                let dur = if m.kind == MediaKind::Audio && m.duration > Time::ZERO { dur.min(m.duration - source_in) } else { dur };
                 let mut clip = Clip::new(ClipContent::Media { media: mid, kind: m.kind }, opt_secs(a, "start").unwrap_or(end), dur);
                 if !still {
                     clip.source_in = source_in;
@@ -1459,13 +1461,27 @@ impl McpServer {
                 let mut at = 0;
                 let label = if ops.len() == 1 { ops[0].label() } else { "Multiple changes".into() };
                 let r = self.change(expected(a), Some(&label), |d, src| {
-                    ops.into_iter()
-                        .enumerate()
-                        .map(|(i, op)| {
-                            at = i;
-                            d.apply(op, src.clone())
-                        })
-                        .collect::<cl_core::Result<Vec<_>>>()
+                    let mut out = Vec::with_capacity(ops.len());
+                    // speeds in a row are one batch: the core sets those together
+                    for run in ops.chunk_by(|a, b| matches!((a, b), (EditOp::SetSpeed { .. }, EditOp::SetSpeed { .. }))) {
+                        at = out.len();
+                        if let [op] = run {
+                            out.push(d.apply(op.clone(), src.clone())?);
+                            continue;
+                        }
+                        let on = |d: &Document| -> Vec<Option<(TrackId, bool)>> {
+                            let clip = |op: &EditOp| if let EditOp::SetSpeed { clip, .. } = op { d.project().find_clip(*clip).map(|(t, _)| (t.id, t.locked)) } else { None };
+                            run.iter().map(clip).collect()
+                        };
+                        let before = on(d);
+                        at += before.iter().position(|t| t.is_none_or(|t| t.1)).unwrap_or(0);
+                        d.apply(EditOp::Batch { label: String::new(), ops: run.to_vec() }, src.clone())?;
+                        out.extend(on(d).iter().zip(&before).map(|(now, was)| match now {
+                            Some((t, _)) if now != was => OpOutput::Track(*t),
+                            _ => OpOutput::None,
+                        }));
+                    }
+                    Ok(out)
                 });
                 match r {
                     Ok(o) => Ok(json!({ "results": o }).into()),
@@ -1825,19 +1841,35 @@ impl McpServer {
         let list = clip_list(a)?;
         let p = self.project();
         let mut ops = Vec::new();
+        let mut found = Vec::new();
         for clip in &list {
-            let c = p.find_clip(*clip).ok_or_else(|| ToolErr(format!("Clip {clip} not found. Nothing was changed.")))?.1;
+            found.push(p.find_clip(*clip).ok_or_else(|| ToolErr(format!("Clip {clip} not found. Nothing was changed.")))?);
+        }
+        for (_, c) in &found {
             ops.extend(self.clip_ops(&p, c, a)?);
         }
+        // all speeds in a row: the core sets those together (keyframes before, they scale along)
+        ops.sort_by_key(|o| match o {
+            EditOp::SetKeyframes { .. } => 0,
+            EditOp::SetSpeed { .. } => 1,
+            _ => 2,
+        });
         if ops.is_empty() {
             return err("Nothing to change: pass at least one property");
         }
         let op = if ops.len() == 1 { ops.remove(0) } else { EditOp::Batch { label: String::new(), ops } };
         self.apply(a, op)?;
-        if let [clip] = list[..] {
-            return Ok(self.where_is(clip).into());
+        let was = tracks_of(&p, &list);
+        let mut v = self.brief(&list, &was);
+        for (v, (_, t)) in v["clips"].as_array_mut().into_iter().flatten().zip(&was) {
+            // also a sound that went along with its picture: its start may be another one
+            if v["track_id"].as_str().is_some_and(|now| now != t.to_string()) {
+                v["note"] = json!("There was no room for it on its track any more: it is on the track in track_id now");
+            }
         }
-        let mut v = self.brief(&list, &tracks_of(&p, &list));
+        if list.len() == 1 {
+            return Ok(v["clips"][0].take().into());
+        }
         if v.get("count").is_some() {
             v["changed"] = json!(a.as_object().into_iter().flatten().map(|x| x.0).filter(|k| !matches!(k.as_str(), "clip_id" | "clip_ids" | "expected_revision" | "request_id")).collect::<Vec<_>>());
         }

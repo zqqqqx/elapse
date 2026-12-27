@@ -1098,3 +1098,71 @@ fn the_serious_cuts_are_described_first() {
     assert!(cuts.len() == 20 && cuts[19]["left_clip"] == i[29] && cuts[19]["problems"][0].as_str().unwrap().starts_with("gap"), "{v}");
     assert!(at.is_sorted() && v["cuts_left_out"] == 10, "{v}");
 }
+
+/// Bug: the note of a clip that changed track promised the same start, also for a sound that had
+/// moved along with its picture.
+#[test]
+fn a_sound_that_moved_along_is_not_said_to_keep_its_start() {
+    let (s, _) = stills_of(&[1.0]);
+    alter(&s, |p| {
+        p.settings.main_track_magnet = true;
+        let mut m = MediaRef { id: MediaId::new(), path: "a.mp4".into(), kind: MediaKind::Video, duration: Time::from_secs_f64(100.0), has_audio: true, ..p.media[0].clone() };
+        m.audio_streams = 1;
+        let mut sound = Track::new(TrackKind::Audio);
+        p.timeline.tracks[0].clips.clear();
+        for n in 0..3 {
+            let mut c = Clip::new(ClipContent::Media { media: m.id, kind: MediaKind::Video }, Time::from_secs_f64(n as f64 * 4.0), Time::from_secs_f64(4.0));
+            c.group = Some(n + 1);
+            sound.clips.push(Clip { id: ClipId::new(), content: ClipContent::Media { media: m.id, kind: MediaKind::Audio }, ..c.clone() });
+            p.timeline.tracks[0].clips.push(c);
+        }
+        p.media.push(m);
+        p.timeline.tracks.push(sound);
+    });
+    let row = |t: usize| s.project().timeline.tracks[t].clips.iter().map(|c| c.id.to_string()).collect::<Vec<_>>();
+    let (v, a) = (row(0), row(1));
+    // the first picture leaves the main track, the last one closes up and takes its sound along,
+    // which finds the sound in the middle in its way
+    let r = ok(&s, "set_clip", json!({"clip_ids": [v[0], v[2], a[2]], "speed": 0.5}));
+    let c = r["clips"].as_array().unwrap();
+    assert!(c[0]["note"].is_string() && c[0]["start"] == 0.0 && c[1].get("note").is_none() && c[1]["start"] == 4.0, "{r}");
+    assert_eq!(c[2]["start"], 4.0, "{r}");
+    assert!(c[2]["note"].as_str().is_some_and(|n| n.contains("track_id") && !n.contains("start")), "{r}");
+}
+
+/// A split video whose grouped sound is still whole: refused, and the message names the way out.
+/// With the sound split at the same places each piece takes its own part along.
+#[test]
+fn shuffling_split_clips_asks_to_split_their_sound_first() {
+    let (s, i) = stills_of(&[4.0]);
+    alter(&s, |p| {
+        p.settings.main_track_magnet = true;
+        let m = MediaRef { id: MediaId::new(), path: "a.wav".into(), kind: MediaKind::Audio, duration: Time::from_secs_f64(60.0), has_audio: true, ..p.media[0].clone() };
+        let c = &mut p.timeline.tracks[0].clips[0];
+        c.group = Some(1);
+        let mut t = Track::new(TrackKind::Audio);
+        t.clips.push(Clip { id: ClipId::new(), content: ClipContent::Media { media: m.id, kind: m.kind }, ..c.clone() });
+        p.media.push(m);
+        p.timeline.tracks.push(t);
+    });
+    let row = |s: &McpServer, t: usize| s.project().timeline.tracks[t].clips.iter().map(|c| c.id.to_string()).collect::<Vec<_>>();
+    let sound = row(&s, 1)[0].clone();
+    ok(&s, "split_clip", json!({"clip_id": i[0], "times": [1.0, 2.5]}));
+    let pieces = row(&s, 0);
+    let before = s.project();
+    let e = fails(&s, "move_clip", json!({"clip_ids": pieces, "shuffle": true}));
+    assert!(e.contains(&sound) && e.contains("split_clip at the same times") && e.contains("Nothing was moved"), "{e}");
+    assert_eq!(s.project(), before);
+
+    ok(&s, "split_clip", json!({"clip_id": sound, "times": [1.0, 2.5]}));
+    let sounds = row(&s, 1);
+    assert_eq!((pieces.len(), sounds.len()), (3, 3));
+    ok(&s, "move_clip", json!({"clip_ids": pieces, "shuffle": true}));
+    assert_ne!(row(&s, 0), pieces);
+    let p = s.project();
+    let clip = |id: &String| p.find_clip(id.parse().unwrap()).unwrap().1.clone();
+    for (a, b) in pieces.iter().zip(&sounds) {
+        let (a, b) = (clip(a), clip(b));
+        assert_eq!((a.start, a.duration), (b.start, b.duration));
+    }
+}

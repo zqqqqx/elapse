@@ -1537,10 +1537,7 @@ impl App {
                     if theme::cat_chip(ui, &format!("{}×", theme::local_num(v.to_string())), (c.speed - v).abs() < 1e-3).clicked()
                     {
                         self.commit_live();
-                        self.apply(EditOp::SetSpeed {
-                            clip: c.id,
-                            speed: v,
-                        });
+                        self.set_speed_selection(v);
                         return;
                     }
                 }
@@ -1553,10 +1550,7 @@ impl App {
             });
             if r.commit && (s - c.speed).abs() > 1e-4 {
                 self.commit_live();
-                self.apply(EditOp::SetSpeed {
-                    clip: c.id,
-                    speed: s,
-                });
+                self.set_speed_selection(s);
                 return;
             }
         } else {
