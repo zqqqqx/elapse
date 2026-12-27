@@ -12,6 +12,11 @@ fn graph(st: &TextStyle) -> String {
 }
 
 fn graph_lines(st: &TextStyle, keep: impl Fn(&str) -> bool) -> String {
+    graph_at(st, 1.0, keep)
+}
+
+/// As [`graph_lines`], exported at `k` times the project size
+fn graph_at(st: &TextStyle, k: f32, keep: impl Fn(&str) -> bool) -> String {
     let dir = tempfile::tempdir().unwrap();
     let font = dir.path().join("font.ttf");
     std::fs::write(&font, b"no real font").unwrap();
@@ -22,7 +27,9 @@ fn graph_lines(st: &TextStyle, keep: impl Fn(&str) -> bool) -> String {
     t.clips.push(Clip::new(ClipContent::Text(st.clone()), Time::ZERO, Time::from_secs_f64(2.0)));
     p.timeline.tracks.push(t);
     let resolver = move |_: Option<&str>| Some((font.clone(), 0));
-    let job = build(&p, &ExportSettings::from_project(&p), &resolver, &dir.path().join("o.mp4")).unwrap();
+    let mut s = ExportSettings::from_project(&p);
+    (s.width, s.height) = ((640.0 * k) as u32, (360.0 * k) as u32);
+    let job = build(&p, &s, &resolver, &dir.path().join("o.mp4")).unwrap();
     let g = std::fs::read_to_string(job.workdir.path().join("graph.txt")).unwrap();
     // only the text layers (sprite size and every drawtext); the rest of the graph is not about text
     let g: String = g.lines().filter(|l| keep(l)).map(|l| format!("{l}\n")).collect();
@@ -94,6 +101,28 @@ fn sprite(g: &str) -> (u32, u32) {
     let s = &g[g.find(":s=").unwrap() + 3..];
     let (w, h) = s[..s.find(':').unwrap()].split_once('x').unwrap();
     (w.parse().unwrap(), h.parse().unwrap())
+}
+
+/// Bug: an export larger or smaller than the project scaled the text but not its shadow, which then
+/// sat too close or too far. Offset and softness scale like in the preview: limited in project
+/// pixels first (so a far shadow is not cut off in 4K); also the plain switch without a style.
+#[test]
+fn shadow_scales_with_the_export_size() {
+    let base = TextStyle { text: "Hallo Welt".into(), size: 44.0, ..Default::default() };
+    let at = |st: &TextStyle, k: f32| graph_at(st, k, |l| l.contains("drawtext="));
+    for (k, dt) in [(1.0, ":shadowx=3:shadowy=3:"), (2.0, ":shadowx=6:shadowy=6:"), (0.5, ":shadowx=2:shadowy=2:")] {
+        let g = at(&TextStyle { shadow: true, ..base.clone() }, k);
+        assert!(g.contains(dt), "switch only, {k}: {g}");
+    }
+    let hard = TextStyle { shadow: true, shadow_style: Some(Shadow { color: [0, 0, 0, 153], dx: 80.0, dy: -7.0, blur: 0.0 }), ..base.clone() };
+    assert!(at(&hard, 2.0).contains(":shadowx=160:shadowy=-14:"), "{}", at(&hard, 2.0));
+    // the layer has room for the scaled offset
+    assert!(sprite(&at(&hard, 2.0)).0 >= 2 * sprite(&at(&hard, 1.0)).0 - 40);
+    let soft = TextStyle { shadow_style: Some(Shadow { color: [0, 0, 0, 153], dx: 10.0, dy: 4.0, blur: 40.0 }), ..hard };
+    for (k, sigma, dx) in [(1.0, "gblur=sigma=20.00", "+10.0:"), (2.0, "gblur=sigma=40.00", "+20.0:"), (0.5, "gblur=sigma=10.00", "+5.0:")] {
+        let g = at(&soft, k);
+        assert!(g.contains(sigma) && g.contains(dx), "{k}: {g}");
+    }
 }
 
 #[test]

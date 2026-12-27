@@ -14,6 +14,8 @@ use crate::{default_font, f, ExportError, FontResolver, Result};
 pub(crate) struct Ctx<'a> {
     pub w: u32,
     pub h: u32,
+    /// Export pixels per project pixel (see [`export_scale`])
+    pub scale: f32,
     pub fps: String,
     pub start: Time,
     pub workdir: &'a Path,
@@ -375,7 +377,7 @@ pub(crate) fn memory_lead(p: &Project, a: Time, from: Time, step: Time) -> Time 
 /// Does the clip's effect chain have filters with memory ([`STATEFUL`])?
 pub(crate) fn fx_has_memory(fx: &ClipFx) -> bool {
     let opts = ChainOpts { t_offset: 0.0, apply_reverse: false, lut: None, matte: None };
-    let g = fx_graph(fx, Src { w: 64, h: 64, has_alpha: false }, &opts, "i", "o", "u").join(";");
+    let g = fx_graph(fx, Src::full(64, 64, false), &opts, "i", "o", "u").join(";");
     STATEFUL.iter().any(|s| g.contains(s)) || counts_frames(&g)
 }
 
@@ -548,6 +550,8 @@ fn media_sprite(ctx: &mut Ctx, c: &Clip, m: &MediaRef, image: bool, skip: f64) -
             w: bw,
             h: bh,
             has_alpha: image || m.has_alpha,
+            px: cl_fx::canvas_px(w, h),
+            element: false,
         },
         &opts,
         &pl,
@@ -631,13 +635,21 @@ fn text_sprite(ctx: &mut Ctx, c: &Clip, st: &TextStyle) -> Result<Option<Sprite>
     let block = pitch * lines.len() as f32;
     let th = (size * 1.3 * ls * lines.len() as f32).max(block);
     let outline = st.outline.map(|o| o.0).unwrap_or(0.0);
+    // like the preview: whole project pixels, then times the export scale (`drawtext` takes integers)
+    let scale = ctx.scale;
+    let offset = |s: Shadow| {
+        let ((dx, dy), r) = (s.offset(), |v: i32| (v as f32 * scale).round() as i32);
+        (r(dx), r(dy))
+    };
+    let (def_dx, def_dy) = offset(Shadow::default());
     // a set shadow style may point far away: room for its offset (`None` keeps the old pad)
-    let shadow = st.shadow_style.filter(|_| st.shadow).map(|s| (s.offset(), s.color));
+    let shadow = st.shadow_style.filter(|_| st.shadow).map(|s| (offset(s), s.color));
     let reach = shadow.map_or(0, |((dx, dy), _)| dx.abs().max(dy.abs()));
     // soft shadow: its own blurred layer under the text (hard ones stay drawtext's own shadow);
     // the blur fades out within about 3 sigma
     let soft = st.shadow_style.filter(|s| st.shadow && s.sigma() > 0.0);
-    let fade = soft.map_or(0.0, |s| (3.0 * s.sigma()).ceil());
+    let sigma = soft.map_or(0.0, |s| s.sigma() * scale);
+    let fade = (3.0 * sigma).ceil();
     let pad = (size * 0.4 + outline * 2.0 + 8.0).ceil() + reach as f32 + fade;
     // very long lines without wrap: limit the area (the rest is outside the image anyway)
     // italic: shearing needs room at the sides
@@ -720,7 +732,7 @@ fn text_sprite(ctx: &mut Ctx, c: &Clip, st: &TextStyle) -> Result<Option<Sprite>
     // grey video 58 % instead of 60 %, over black 70 %; √a would give 73 % / 81 %). On a translucent box
     // √a is the closer value (white 50 % box: 30 % → 36 %, 60 % → 59 %).
     let on_box = st.background.is_some_and(|bg| bg[3] == 255) && {
-        let (dx, dy) = st.shadow_style.map_or((3, 3), |s| s.offset());
+        let (dx, dy) = offset(st.shadow_style.unwrap_or_default());
         dx.abs().max(dy.abs()) as f32 <= (size * 0.25).max(4.0)
     };
     let shadow_alpha = |a: f32| if on_box { a } else { a.sqrt() };
@@ -742,7 +754,7 @@ fn text_sprite(ctx: &mut Ctx, c: &Clip, st: &TextStyle) -> Result<Option<Sprite>
                 c[2],
                 shadow_alpha(c[3] as f32 / 255.0)
             )),
-            None if st.shadow => dt.push_str(&format!(":shadowx=3:shadowy=3:shadowcolor=black@{}", if on_box { "0.6".into() } else { format!("{:.3}", shadow_alpha(0.6)) })),
+            None if st.shadow => dt.push_str(&format!(":shadowx={def_dx}:shadowy={def_dy}:shadowcolor=black@{}", if on_box { "0.6".into() } else { format!("{:.3}", shadow_alpha(0.6)) })),
             None => {}
         }
         // bold and italic like the preview (`draw_text` in the player) from the style's switches, not
@@ -835,11 +847,11 @@ fn text_sprite(ctx: &mut Ctx, c: &Clip, st: &TextStyle) -> Result<Option<Sprite>
         }
         _ => ctx.graph.push(format!("{layer},{}{shear_text}[{out}]", draw(st.color, true))),
     }
-    if let Some(sh) = soft {
+    if let (Some(sh), Some(((dx, dy), _))) = (soft, shadow) {
         // the text in the shadow colour, opaque (outline as border, bold print included, so overlaps
         // do not add up), blurred, then the shadow's opacity; the layer's own colour is the shadow
         // colour so the blur only fades the alpha
-        let ((dx, dy), [r, g, b, a]) = (sh.offset(), sh.color);
+        let [r, g, b, a] = sh.color;
         let ink = [r, g, b, 255];
         let prints: Vec<String> = files
             .iter()
@@ -863,7 +875,7 @@ fn text_sprite(ctx: &mut Ctx, c: &Clip, st: &TextStyle) -> Result<Option<Sprite>
             f(dur + 1.0 / fps_value(&ctx.fps)),
             if prints.is_empty() { "" } else { "," },
             prints.join(","),
-            sh.sigma(),
+            sigma,
             a as f32 / 255.0,
         ));
         // box: the shadow of the text only lies on it, as with the hard shadow
@@ -1151,11 +1163,7 @@ fn effect_layer(ctx: &mut Ctx, cur: &str, c: &Clip, r: &FxRef, filter: bool) -> 
         lut: None,
         matte: None,
     };
-    let src = Src {
-        w: ctx.w,
-        h: ctx.h,
-        has_alpha: ctx.alpha,
-    };
+    let src = Src::full(ctx.w, ctx.h, ctx.alpha);
     ctx.graph.extend(fx_graph(&fx, src, &opts, &bw, &fo, &uniq));
     let fmt = over(ctx);
     let (pre, top, out) = (ctx.label("ep"), ctx.label("et"), ctx.label("base"));
@@ -1376,6 +1384,7 @@ fn shader_pass(
     let mut sub = Ctx {
         w: ctx.w,
         h: ctx.h,
+        scale: ctx.scale,
         fps: ctx.fps.clone(),
         start: ctx.start,
         workdir: ctx.workdir,
@@ -1430,11 +1439,17 @@ fn shader_pass(
     Ok(Some(res))
 }
 
-/// Convert the project to export size (positions/font sizes in project pixels).
-fn scaled_project(p: &Project, w: u32) -> Project {
+/// Export pixels per project pixel for an export `w` wide; exactly 1 when they differ by rounding only.
+pub(crate) fn export_scale(p: &Project, w: u32) -> f32 {
     let k = w as f32 / p.settings.width.max(1) as f32;
+    if (k - 1.0).abs() > 1e-3 { k } else { 1.0 }
+}
+
+/// Convert the project to export size (positions/font sizes in project pixels). The text shadow stays
+/// in project pixels: its limits apply there, `text_sprite` scales it.
+fn scaled_project(p: &Project, k: f32) -> Project {
     let mut proj = p.clone();
-    if (k - 1.0).abs() > 1e-3 {
+    if k != 1.0 {
         for tr in &mut proj.timeline.tracks {
             for c in &mut tr.clips {
                 c.transform.x *= k;
@@ -1473,7 +1488,7 @@ pub(crate) fn video_part(ctx: &mut Ctx, p: &Project, end: Time, dur: Time) -> Re
         if ctx.alpha { ",format=rgba" } else { "" }
     ));
     let mut cur = "base0".to_string();
-    let proj = scaled_project(p, w);
+    let proj = scaled_project(p, ctx.scale);
     for tr in proj.timeline.tracks.iter().filter(|t| !t.hidden) {
         if matches!(tr.kind, TrackKind::Effect | TrackKind::Filter) {
             for c in tr.clips.iter().filter(|c| !c.disabled) {

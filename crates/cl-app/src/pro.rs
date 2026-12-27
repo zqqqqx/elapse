@@ -812,12 +812,7 @@ impl App {
                         .default(0.08)
                         .show(ui)
                 });
-                *e |= theme::row(ui, "Spill", |ui| {
-                    Slider::new(&mut k.spill, 0.0..=1.0)
-                        .percent()
-                        .default(0.5)
-                        .show(ui)
-                });
+                *e |= spill_row(ui, k);
             }
             if mode != CutMode::Off {
                 // shared by all ways: what happens to the background, then the mask edge
@@ -1852,10 +1847,55 @@ fn strength_row(ui: &mut egui::Ui, amount: &mut f32) -> Edit {
     theme::row(ui, "Strength", |ui| Slider::new(amount, 0.0..=1.0).percent().default(1.0).show(ui))
 }
 
+/// Spill slider of the color key; off for keys it does nothing for (the row stays, the value too).
+fn spill_row(ui: &mut egui::Ui, k: &mut ChromaKey) -> Edit {
+    let r = ui.add_enabled_ui(cl_fx::has_spill(k), |ui| {
+        theme::row(ui, "Spill", |ui| {
+            Slider::new(&mut k.spill, 0.0..=1.0)
+                .percent()
+                .default(0.5)
+                .show(ui)
+        })
+    });
+    r.response.on_disabled_hover_text(crate::tr("Only for green and blue screens"));
+    r.inner
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use cl_analyze::asr::Engine;
+
+    /// Bug: the spill slider could be moved for every key color but only does something for green
+    /// and blue screens.
+    #[test]
+    fn spill_slider_only_moves_for_green_and_blue_screens() {
+        let click = |color: [u8; 3]| -> f32 {
+            let ctx = egui::Context::default();
+            let mut k = ChromaKey { color, ..Default::default() };
+            let at = egui::pos2(300.0, 20.0);
+            let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            for events in [vec![], vec![egui::Event::PointerMoved(at)], vec![button(true)], vec![button(false)], vec![]] {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(Default::default(), egui::vec2(400.0, 100.0))),
+                    events,
+                    ..Default::default()
+                };
+                let _ = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        spill_row(ui, &mut k);
+                    });
+                });
+            }
+            k.spill
+        };
+        for screen in [[0x00, 0xb1, 0x40], [0x00, 0x47, 0xbb]] {
+            assert!(click(screen) > 0.6, "{screen:?}: {}", click(screen));
+        }
+        for other in [[0xe0, 0x20, 0x20], [0xff; 3], [0; 3]] {
+            assert_eq!(click(other), 0.5, "{other:?}");
+        }
+    }
 
     /// Bug: the eyedropper read the graded picture, but the key runs before the grading: on a clip
     /// with adjustments, filter or LUT the picked colour was not the one to key out.

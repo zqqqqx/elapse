@@ -596,6 +596,7 @@ fn build_single(p: &Project, s: &ExportSettings, fonts: FontResolver, out: &Path
     let mut ctx = graph::Ctx {
         w,
         h,
+        scale: graph::export_scale(p, w),
         fps: format!("{}/{}", s.fps.num, s.fps.den),
         start,
         workdir: workdir.path(),
@@ -873,6 +874,7 @@ fn build_sections(
         let mut ctx = graph::Ctx {
             w,
             h,
+            scale: graph::export_scale(p, w),
             fps: fps.clone(),
             start: a - lead,
             workdir: workdir.path(),
@@ -3410,6 +3412,55 @@ mod tests {
         let px = |x: usize, y: usize| &f[(y * 320 + x) * 4..(y * 320 + x) * 4 + 3];
         assert!(px(20, 20)[2] > 180 && px(20, 20)[0] < 60 && px(20, 20)[1] < 60, "background blue: {:?}", px(20, 20));
         assert!(px(160, 90)[0] > 150 && px(160, 90)[1] < 90, "red box stays: {:?}", px(160, 90));
+    }
+
+    /// Bug: a color key turned the transparent area of a PNG black. In a real export the clip below
+    /// shows through there, the key is gone and the rest of the logo stays.
+    #[test]
+    fn color_key_on_a_transparent_image_exports_its_transparency() {
+        if !cl_media::test_tools() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let make = |name: &str, src: &str, frames: &str| {
+            let path = dir.path().join(name);
+            let st = cl_media::ffmpeg_command().unwrap().args(["-v", "error", "-y", "-f", "lavfi", "-i", src, "-frames:v", frames]).arg(&path).status().unwrap();
+            assert!(st.success(), "{name}");
+            cl_media::probe(&path).unwrap()
+        };
+        let below = make("below.mkv", "color=0x00a0a0:s=320x64:r=30:d=0.5", "15");
+        for color in [[0x00, 0xb1, 0x40], [0xe0, 0x20, 0x20]] {
+            let [r, g, b] = color;
+            // transparent | key | light violet | transparent
+            let logo = make(
+                &format!("logo{r:02x}.png"),
+                &format!("color=black@0:s=320x64:d=0.1,format=rgba,drawbox=x=80:w=80:h=64:c=0x{r:02x}{g:02x}{b:02x}:t=fill:replace=1,drawbox=x=160:w=80:h=64:c=0xe0c0e0:t=fill:replace=1"),
+                "1",
+            );
+            for feather in [0.0, 0.01] {
+                let mut p = Project::new("Logo");
+                (p.settings.width, p.settings.height, p.settings.fps) = (320, 64, Rational::new(30, 1));
+                p.media.extend([below.clone(), logo.clone()]);
+                for (m, kind) in [(&below, MediaKind::Video), (&logo, MediaKind::Image)] {
+                    let mut t = Track::new(TrackKind::Video);
+                    let mut c = Clip::new(ClipContent::Media { media: m.id, kind }, Time::ZERO, Time::from_secs_f64(0.5));
+                    if kind == MediaKind::Image {
+                        c.fx.chroma = Some(ChromaKey { color, ..Default::default() });
+                        c.fx.edge.feather = feather;
+                    }
+                    t.clips.push(c);
+                    p.timeline.tracks.push(t);
+                }
+                let out = dir.path().join("out.mp4");
+                let job = build(&p, &ExportSettings::from_project(&p), &no_fonts, &out).unwrap();
+                run(&job, Arc::new(AtomicBool::new(false)), |_| {}).unwrap();
+                let f = cl_media::decode_frame(&out, Time::from_secs_f64(0.2), 320, 64).unwrap().data;
+                for (x, want) in [(40, [0x00, 0xa0, 0xa0]), (120, [0x00, 0xa0, 0xa0]), (200, [0xe0, 0xc0, 0xe0]), (280, [0x00, 0xa0, 0xa0])] {
+                    let got = &f[(32 * 320 + x) * 4..][..3];
+                    assert!(got.iter().zip(want).all(|(a, w)| a.abs_diff(w) <= 8), "key {color:02x?}, feather {feather}, x {x}: {got:02x?}, want {want:02x?}");
+                }
+            }
+        }
     }
 
     /// Color key in a real export: for every key colour the export shows what the preview shows,

@@ -326,6 +326,7 @@ Chroma key (green screen)	Chroma-Key (Greenscreen)
 Pick color in the player	Farbe im Player aufnehmen
 Tolerance	Toleranz
 Spill	Farbsaum
+Only for green and blue screens	Nur für Green- und Bluescreens
 Motion	Bewegung
 Stabilize	Stabilisieren
 Stabilization is skipped while the background is removed	Bei entferntem Hintergrund wird nicht stabilisiert

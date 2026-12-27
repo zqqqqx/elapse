@@ -26,6 +26,27 @@ pub struct Src {
     pub w: u32,
     pub h: u32,
     pub has_alpha: bool,
+    /// Factor for sizes in pixels. The chain runs at decode size in the preview and at export size in
+    /// the export; with this factor from the canvas both look the same.
+    pub px: f32,
+    /// Preview of an effect element: the export runs it on the whole canvas, not on the clip's frame
+    pub element: bool,
+}
+
+/// Mark in [`FxRef::params`] of an element's effect that the preview runs in the chain of a clip.
+pub const ELEMENT: &str = "element";
+
+impl Src {
+    /// A picture `w`×`h` that fills a canvas of its own size.
+    pub fn full(w: u32, h: u32, has_alpha: bool) -> Self {
+        Self { w, h, has_alpha, px: canvas_px(w, h), element: false }
+    }
+}
+
+/// [`Src::px`] of a layer at its size on the canvas `w`×`h` (project output): 1 when its short side
+/// has 1080 pixels, whatever the shape of the layer.
+pub fn canvas_px(w: u32, h: u32) -> f32 {
+    w.min(h).max(1) as f32 / 1080.0
 }
 
 /// A catalog entry: `build(strength 0…1, source)` returns a simple filter chain
@@ -49,6 +70,15 @@ fn ev(w: u32) -> u32 {
     (w.max(2)) & !1
 }
 
+/// `unsharp` with a matrix of `n` pixels in Full HD, at the pixel factor `px`. Its blur is binomial
+/// (variance (n − 1)/4), so the matrix grows with the square of `px`; where it cannot (odd sizes from 3
+/// to 13, FFmpeg's limit) the amount makes up for the difference.
+fn unsharp(n: u32, amount: f32, px: f32) -> String {
+    let want = (n - 1) as f32 * px * px;
+    let m = ((want / 2.0).round() as u32 * 2 + 1).clamp(3, 13);
+    format!("unsharp={m}:{m}:{:.2}", (amount * want / (m - 1) as f32).min(5.0))
+}
+
 pub const EFFECT_CATEGORIES: [&str; 5] = ["Basic", "Retro", "Motion", "Light", "Style"];
 
 pub static EFFECTS: &[FxDef] = &[
@@ -58,14 +88,14 @@ pub static EFFECTS: &[FxDef] = &[
         name: "Blur",
         category: "Basic",
         native_intensity: true,
-        build: |i, _| format!("gblur=sigma={:.2}", 1.0 + 14.0 * i),
+        build: |i, s| format!("gblur=sigma={:.2}", (1.0 + 14.0 * i) * s.px),
     },
     FxDef {
         id: "sharpen",
         name: "Sharpen",
         category: "Basic",
         native_intensity: true,
-        build: |i, _| format!("unsharp=5:5:{:.2}", 0.4 + 2.0 * i),
+        build: |i, s| unsharp(5, 0.4 + 2.0 * i, s.px),
     },
     FxDef {
         id: "bw",
@@ -87,7 +117,8 @@ pub static EFFECTS: &[FxDef] = &[
         category: "Basic",
         native_intensity: true,
         build: |i, s| {
-            let f = 4.0 + 36.0 * i;
+            // blocks below one pixel: the picture stays as it is
+            let f = ((4.0 + 36.0 * i) * s.px).max(1.0);
             let (w, h) = (
                 ((s.w as f32 / f).round() as u32).max(2),
                 ((s.h as f32 / f).round() as u32).max(2),
@@ -128,7 +159,8 @@ pub static EFFECTS: &[FxDef] = &[
         // pixel sizes relative to 1080 lines: the preview computes the chain on its smaller
         // image, otherwise color shift and lines would be much stronger there than in the export
         build: |_, s| {
-            let k = s.w.min(s.h).max(1) as f32 / 1080.0;
+            // on a clip its own frame counts, not the canvas: exports of existing projects stay
+            let k = if s.element { s.px } else { s.w.min(s.h).max(1) as f32 / 1080.0 };
             let shift = (5.0 * k).round() as i32;
             // lines: ¹⁄₁₈ darkening on average; too small for 1 px lines → even
             let lines = if 3.0 * k >= 2.0 {
@@ -166,7 +198,16 @@ pub static EFFECTS: &[FxDef] = &[
         name: "Scanlines",
         category: "Retro",
         native_intensity: true,
-        build: |i, _| format!("drawgrid=w=0:h=4:t=1:c=black@{:.2}", 0.15 + 0.6 * i),
+        build: |i, s| {
+            let (k, a) = (s.px, 0.15 + 0.6 * i);
+            // same average darkening at every size (`a` on a quarter of the rows), as with VHS
+            if 4.0 * k >= 2.0 {
+                let (t, h) = ((k.round() as i32).max(1), (4.0 * k).round() as i32);
+                format!("drawgrid=w=0:h={h}:t={t}:c=black@{:.2}", (a / 4.0 * h as f32 / t as f32).min(1.0))
+            } else {
+                format!("drawbox=c=black@{:.2}:t=fill", a / 4.0)
+            }
+        },
     },
     FxDef {
         id: "posterize",
@@ -183,8 +224,11 @@ pub static EFFECTS: &[FxDef] = &[
         name: "Comic",
         category: "Retro",
         native_intensity: false,
-        build: |_, _| {
-            "lutrgb=r='trunc(val/64)*64':g='trunc(val/64)*64':b='trunc(val/64)*64',unsharp=7:7:2.5,eq=saturation=1.4".into()
+        build: |_, s| {
+            format!(
+                "lutrgb=r='trunc(val/64)*64':g='trunc(val/64)*64':b='trunc(val/64)*64',{},eq=saturation=1.4",
+                unsharp(7, 2.5, s.px)
+            )
         },
     },
     // motion
@@ -230,9 +274,9 @@ pub static EFFECTS: &[FxDef] = &[
         name: "Glitch",
         category: "Motion",
         native_intensity: false,
-        build: |_, _| {
-            "rgbashift=rh=-8:bh=8:gv=3,hue=h='if(lt(mod(t,1.1),0.12),120,0)',noise=alls=20:allf=t+u"
-                .into()
+        build: |_, s| {
+            let (h, v) = ((8.0 * s.px).round() as i32, (3.0 * s.px).round() as i32);
+            format!("rgbashift=rh={}:bh={h}:gv={v},hue=h='if(lt(mod(t,1.1),0.12),120,0)',noise=alls=20:allf=t+u", -h)
         },
     },
     FxDef {
@@ -272,8 +316,11 @@ pub static EFFECTS: &[FxDef] = &[
         name: "Dreamy",
         category: "Light",
         native_intensity: false,
-        build: |_, _| {
-            "gblur=sigma=3,eq=brightness=0.05:contrast=0.92:saturation=1.15,colortemperature=temperature=5600".into()
+        build: |_, s| {
+            format!(
+                "gblur=sigma={:.2},eq=brightness=0.05:contrast=0.92:saturation=1.15,colortemperature=temperature=5600",
+                3.0 * s.px
+            )
         },
     },
     FxDef {
@@ -281,8 +328,11 @@ pub static EFFECTS: &[FxDef] = &[
         name: "Glow edges",
         category: "Light",
         native_intensity: false,
-        build: |_, _| {
-            "edgedetect=mode=colormix:high=0.15:low=0.04,eq=saturation=2.2:brightness=0.06,gblur=sigma=1.2".into()
+        build: |_, s| {
+            format!(
+                "edgedetect=mode=colormix:high=0.15:low=0.04,eq=saturation=2.2:brightness=0.06,gblur=sigma={:.2}",
+                1.2 * s.px
+            )
         },
     },
     FxDef {
@@ -300,9 +350,9 @@ pub static EFFECTS: &[FxDef] = &[
         name: "Color shift",
         category: "Light",
         native_intensity: true,
-        build: |i, _| {
-            let px = (2.0 + 10.0 * i).round() as i32;
-            format!("rgbashift=rh=-{px}:bh={px}")
+        build: |i, s| {
+            let px = ((2.0 + 10.0 * i).round() * s.px).round() as i32;
+            format!("rgbashift=rh={}:bh={px}", -px)
         },
     },
     // style
@@ -813,7 +863,7 @@ pub struct ChainOpts {
 }
 
 /// Adjustments as a filter chain (empty when neutral).
-pub fn adjust_chain(a: &Adjust) -> Vec<String> {
+pub fn adjust_chain(a: &Adjust, src: Src) -> Vec<String> {
     let mut v = Vec::new();
     if a.is_identity() {
         return v;
@@ -866,9 +916,9 @@ pub fn adjust_chain(a: &Adjust) -> Vec<String> {
         ));
     }
     if a.sharpen > 0.0 {
-        v.push(format!("unsharp=5:5:{:.2}", a.sharpen * 2.0));
+        v.push(unsharp(5, a.sharpen * 2.0, src.px));
     } else if a.sharpen < 0.0 {
-        v.push(format!("gblur=sigma={:.2}", -a.sharpen * 6.0));
+        v.push(format!("gblur=sigma={:.2}", -a.sharpen * 6.0 * src.px));
     }
     if a.vignette > 0.0 {
         v.push(format!("vignette=angle={:.3}", a.vignette * 1.2));
@@ -946,6 +996,9 @@ pub fn fx_graph(
         .chroma
         .filter(|_| o.matte.is_none() && fx.cutout.is_none() && (fx.person.is_some() || !edge.is_identity()));
     let mut matte = o.matte.clone();
+    // a transparent source keeps its own alpha under the key; not next to a person mask (as above)
+    let keep_alpha = src.has_alpha && o.matte.is_none();
+    let mut own_alpha = None;
     // stabilization is skipped with a person mask (it would no longer fit)
     if matte.is_none() && fx.stabilize > 0.0 {
         let k = fx.stabilize.clamp(0.0, 1.0);
@@ -962,8 +1015,13 @@ pub fn fx_graph(
     }
     if let Some(k) = &chroma_matte {
         let cur = g.current();
-        let (main, key, km) = (g.next_label("ck"), g.next_label("cka"), g.next_label("ckm"));
+        let (main, mut key, km) = (g.next_label("ck"), g.next_label("cka"), g.next_label("ckm"));
         g.lines.push(format!("[{cur}]split[{main}][{key}]"));
+        if keep_alpha {
+            g.set_current(key);
+            own_alpha = Some(split_alpha(&mut g, key_formats(k)));
+            key = g.current();
+        }
         g.lines.push(format!("[{key}]{},format=rgba,alphaextract[{km}]", chroma_filter(k)));
         g.set_current(main);
         if let Some(d) = despill_filter(k) {
@@ -973,6 +1031,10 @@ pub fn fx_graph(
     }
     if let Some(m) = matte.as_mut().filter(|_| !edge.is_identity()) {
         *m = edge_graph(&mut g, m, &edge, src);
+    }
+    // after the edge: `invert` must not bring transparent areas back
+    if let Some((m, a)) = matte.as_mut().zip(own_alpha) {
+        *m = multiply_masks(&mut g, m, &a);
     }
     let mut person_done = false;
     if let (Some(m), Some(pf)) = (&matte, &fx.person) {
@@ -995,9 +1057,17 @@ pub fn fx_graph(
         g.push("vflip");
     }
     if let Some(k) = fx.chroma.as_ref().filter(|_| chroma_matte.is_none()) {
+        let own = keep_alpha.then(|| split_alpha(&mut g, key_formats(k)));
         g.push(chroma_filter(k));
         if let Some(d) = despill_filter(k) {
             g.push(d);
+        }
+        if let Some(own) = own {
+            let key = split_alpha(&mut g, "rgba");
+            let m = multiply_masks(&mut g, &key, &own);
+            let (cur, l) = (g.current(), g.next_label("cm"));
+            g.lines.push(format!("[{cur}][{m}]alphamerge[{l}]"));
+            g.set_current(l);
         }
     }
     let src = Src {
@@ -1022,7 +1092,7 @@ pub fn fx_graph(
         g.set_current(c);
         alpha = Some(am);
     }
-    for f in adjust_chain(&fx.adjust) {
+    for f in adjust_chain(&fx.adjust, src) {
         g.push(f);
     }
     if let Some(f) = &fx.filter {
@@ -1034,6 +1104,7 @@ pub fn fx_graph(
     }
     for e in &fx.effects {
         if let Some(def) = effect(&e.id) {
+            let src = Src { element: src.element || e.params.contains_key(ELEMENT), ..src };
             let i = e.intensity.clamp(0.0, 1.0);
             if def.native_intensity {
                 g.push((def.build)(i, src));
@@ -1064,12 +1135,42 @@ pub fn fx_graph(
     g.finish(output)
 }
 
+/// Formats the key filter takes, so that a `format` before it adds no conversion.
+fn key_formats(k: &ChromaKey) -> &'static str {
+    if screen_type(k.color).is_some() { "yuva420p|yuva422p|yuva444p" } else { "rgba" }
+}
+
+/// Alpha of the current picture as a gray mask (its label); the picture itself goes on in one of
+/// `formats` (FFmpeg cannot choose one by itself across the `split`).
+fn split_alpha(g: &mut GraphBuilder, formats: &str) -> String {
+    g.push(format!("format={formats}"));
+    let cur = g.current();
+    let (c, a, m) = (g.next_label("oc"), g.next_label("oa"), g.next_label("om"));
+    g.lines.push(format!("[{cur}]split[{c}][{a}]"));
+    g.lines.push(format!("[{a}]alphaextract[{m}]"));
+    g.set_current(c);
+    m
+}
+
+/// Both gray masks multiplied: `chromakey` and `colorkey` replace the alpha of the picture.
+fn multiply_masks(g: &mut GraphBuilder, a: &str, b: &str) -> String {
+    let m = g.next_label("mm");
+    g.lines.push(format!("[{a}][{b}]blend=all_mode=multiply[{m}]"));
+    m
+}
+
 /// `despill` type when the key is a green or blue screen: that channel clearly above both others,
-/// by a quarter of its value and 24 levels (muted, unevenly lit screens still count).
+/// by a fifth of its value and 24 levels (muted, pale and unevenly lit screens still count; see
+/// [`screen_tolerance`] for what keeps the rest of the picture).
 fn screen_type(color: [u8; 3]) -> Option<&'static str> {
     let [r, g, b] = color;
     let (ty, top, next) = if b > g { ("blue", b, r.max(g)) } else { ("green", g, r.max(b)) };
-    (top.saturating_sub(next) >= (top / 4).max(24)).then_some(ty)
+    (top.saturating_sub(next) >= (top / 5).max(24)).then_some(ty)
+}
+
+/// Does the spill of this key do anything? Only for green and blue screens, see [`despill_filter`].
+pub fn has_spill(k: &ChromaKey) -> bool {
+    screen_type(k.color).is_some()
 }
 
 /// Green and blue screens by hue only (`chromakey`: shadows on the screen go too). Every other key
@@ -1077,12 +1178,32 @@ fn screen_type(color: [u8; 3]) -> Option<&'static str> {
 /// pale along, and red or yellow take skin.
 fn chroma_filter(k: &ChromaKey) -> String {
     let [r, gg, b] = k.color;
-    let filter = if screen_type(k.color).is_some() { "chromakey" } else { "colorkey" };
-    format!(
-        "{filter}=color=0x{r:02x}{gg:02x}{b:02x}:similarity={:.3}:blend={:.3}",
-        k.similarity.clamp(0.01, 1.0),
-        k.blend.clamp(0.0, 1.0)
-    )
+    let (mut similarity, mut blend) = (k.similarity.clamp(0.01, 1.0), k.blend.clamp(0.0, 1.0));
+    let screen = screen_type(k.color).is_some();
+    if screen {
+        (similarity, blend) = screen_tolerance(k.color, similarity, blend);
+    }
+    let filter = if screen { "chromakey" } else { "colorkey" };
+    format!("{filter}=color=0x{r:02x}{gg:02x}{b:02x}:similarity={similarity:.3}:blend={blend:.3}")
+}
+
+/// By hue white, gray and black are one colour. For a muted or pale screen the default tolerance
+/// already reaches it (#4A7A50) and would erase nearly the whole picture: there tolerance and blend
+/// end before neutral. Neither falls back when a slider goes up. Strong screens stay as set.
+fn screen_tolerance(color: [u8; 3], similarity: f32, blend: f32) -> (f32, f32) {
+    let neutral = neutral_distance(color);
+    if neutral > ChromaKey::default().similarity {
+        return (similarity, blend);
+    }
+    let similarity = similarity.min(neutral * 0.7);
+    (similarity, blend.min(neutral * 0.9 - similarity))
+}
+
+/// Distance of a key colour to neutral as `chromakey` measures it.
+fn neutral_distance(color: [u8; 3]) -> f32 {
+    let [r, g, b] = color.map(f32::from);
+    let (u, v) = (-0.169 * r - 0.331 * g + 0.5 * b, 0.5 * r - 0.419 * g - 0.081 * b);
+    u.hypot(v) / (255.0 * std::f32::consts::SQRT_2)
 }
 
 /// Only for green and blue screens: FFmpeg knows no other spill, and removing green or blue for
@@ -1407,6 +1528,10 @@ pub fn preview_graph(
         matte = Some("mt".to_string());
     }
     let has_alpha = true;
+    // the layer lies fitted into the canvas: its pixels per canvas pixel
+    let px = fx.canvas.map_or(canvas_px(w, h), |(cw, ch)| {
+        (w as f32 / cw.max(1) as f32).max(h as f32 / ch.max(1) as f32) * canvas_px(cw, ch)
+    });
     let mut fx2 = fx.clone();
     fx2.reverse = false;
     // single frame: only the position at this time (short graph on the command line)
@@ -1419,7 +1544,7 @@ pub fn preview_graph(
     };
     lines.extend(fx_graph(
         &fx2,
-        Src { w, h, has_alpha },
+        Src { w, h, has_alpha, px, element: false },
         &o,
         "pre",
         "fx",
@@ -1531,7 +1656,7 @@ mod tests {
         }
         // image after the chain at 480×270: (line pattern, red−blue color shift at the vertical edge)
         let look = |w: u32, h: u32| -> (f64, f64) {
-            let vhs = (effect("vhs").unwrap().build)(1.0, Src { w, h, has_alpha: false });
+            let vhs = (effect("vhs").unwrap().build)(1.0, Src::full(w, h, false));
             let out = cl_media::ffmpeg_command()
                 .unwrap()
                 .args(["-v", "error", "-nostdin", "-threads", "2", "-f", "lavfi", "-i"])
@@ -1553,6 +1678,93 @@ mod tests {
         let (export, preview) = (look(1920, 1080), look(480, 270));
         assert!((export.0 - preview.0).abs() < 4.0, "lines: export {export:?}, preview {preview:?}");
         assert!((export.1 - preview.1).abs() < 4.0, "color offset: export {export:?}, preview {preview:?}");
+    }
+
+    /// Bug: pixel sizes were fixed, but the preview runs the chain on its smaller image: blur, blocks,
+    /// lines and color shift were up to four times as strong there as in the export. The picture
+    /// after the chain, brought to 480×270, is the same whatever size the chain ran at.
+    #[test]
+    fn pixel_sizes_look_the_same_at_every_size() {
+        if !cl_media::test_tools() {
+            return;
+        }
+        let look = |fx: &ClipFx, w: u32, h: u32, sharpen: bool| -> Vec<u8> {
+            let o = ChainOpts { t_offset: 0.0, apply_reverse: false, lut: None, matte: None };
+            // without the grain of the glitch: it is per pixel and random
+            let mut g = fx_graph(fx, Src::full(w, h, false), &o, "in", "fx", "p").join(";").replace(",noise=alls=20:allf=t+u", "");
+            if let Some(a) = g.find("unsharp=").filter(|_| !sharpen) {
+                let end = a + g[a..].find([',', '[']).unwrap();
+                // amount 0 instead of leaving it out: the same pixel formats
+                g.replace_range(a..end, "unsharp=3:3:0");
+            }
+            let out = cl_media::ffmpeg_command()
+                .unwrap()
+                .args(["-v", "error", "-nostdin", "-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=10:d=0.1", "-filter_complex"])
+                .arg(format!("[0:v]format=rgb24,scale={w}:{h}:flags=area[in];{g};[fx]format=rgb24,scale=480:270:flags=area,format=rgb24[out]"))
+                .args(["-map", "[out]", "-frames:v", "1", "-f", "rawvideo", "-"])
+                .stdin(Stdio::null())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            out.stdout
+        };
+        let mut cases: Vec<(String, ClipFx)> = Vec::new();
+        for id in ["blur", "pixelate", "scanlines", "glitch", "dreamy", "glow-edges", "chroma", "sharpen", "comic"] {
+            for intensity in [0.5, 1.0] {
+                let r = FxRef { id: id.into(), intensity, params: Default::default() };
+                cases.push((format!("{id} {intensity}"), ClipFx { effects: vec![r], ..Default::default() }));
+            }
+        }
+        for (name, sharpen) in [("soften", -1.0), ("adjust sharpen", 1.0)] {
+            cases.push((name.into(), ClipFx { adjust: Adjust { sharpen, ..Default::default() }, ..Default::default() }));
+        }
+        let off = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b) as f64).sum::<f64>() / a.len() as f64;
+        let (mut fails, mut table) = (Vec::new(), String::new());
+        for (name, fx) in &cases {
+            let export = look(fx, 1920, 1080, true);
+            for (w, h) in [(480, 270), (960, 540), (3840, 2160)] {
+                let diff = off(&look(fx, w, h, true), &export);
+                table += &format!("{name} {w}x{h}: {diff:.2}\n");
+                // sharpening changes only edges: a fixed matrix is off by 1 to 2 levels in the mean
+                let limit = if name.contains("sharpen") { 0.5 } else if name.contains("comic") { 1.25 } else { PIXEL_LIMIT };
+                // nor may it be missing at a small size
+                let without = (name.contains("sharpen") || name.contains("comic")).then(|| off(&look(fx, w, h, false), &export));
+                table += &without.map_or(String::new(), |d| format!("{name} {w}x{h} without sharpening: {d:.2}\n"));
+                if diff > limit || without.is_some_and(|d| diff >= d) {
+                    fails.push(format!("{name} {w}x{h}: {diff:.2}"));
+                }
+            }
+        }
+        assert!(fails.is_empty(), "off from Full HD: {fails:?}\n{table}");
+    }
+
+    /// Exports with a short side of 1080 keep their chains to the letter, whatever the clip's shape.
+    #[test]
+    fn pixel_sizes_stay_as_they_were_in_full_hd() {
+        let want = [
+            ("blur", "gblur=sigma=8.00"),
+            ("scanlines", "drawgrid=w=0:h=4:t=1:c=black@0.45"),
+            ("glitch", "rgbashift=rh=-8:bh=8:gv=3,hue=h='if(lt(mod(t,1.1),0.12),120,0)',noise=alls=20:allf=t+u"),
+            ("dreamy", "gblur=sigma=3.00,eq=brightness=0.05:contrast=0.92:saturation=1.15,colortemperature=temperature=5600"),
+            ("glow-edges", "edgedetect=mode=colormix:high=0.15:low=0.04,eq=saturation=2.2:brightness=0.06,gblur=sigma=1.20"),
+            ("chroma", "rgbashift=rh=-7:bh=7"),
+            ("sharpen", "unsharp=5:5:1.40"),
+            ("comic", "lutrgb=r='trunc(val/64)*64':g='trunc(val/64)*64':b='trunc(val/64)*64',unsharp=7:7:2.50,eq=saturation=1.4"),
+        ];
+        for (w, h) in [(1920, 1080), (1080, 1920), (1920, 804), (1080, 608)] {
+            let src = Src { w, h, has_alpha: false, px: canvas_px(1920, 1080), element: false };
+            for (id, chain) in want {
+                assert_eq!((effect(id).unwrap().build)(0.5, src), chain, "{id} {w}x{h}");
+            }
+            let soft = Adjust { sharpen: -1.0, ..Default::default() };
+            assert_eq!(adjust_chain(&soft, src), ["gblur=sigma=6.00"], "{w}x{h}");
+            assert_eq!(adjust_chain(&Adjust { sharpen: 0.5, ..Default::default() }, src), ["unsharp=5:5:1.00"], "{w}x{h}");
+        }
+        let pixelate = |w, h| (effect("pixelate").unwrap().build)(1.0, Src::full(w, h, false));
+        assert_eq!(pixelate(1920, 1080), "scale=48:27:flags=area,scale=1920:1080:flags=neighbor");
+        // the same blocks in the preview; never more blocks than pixels
+        assert_eq!(pixelate(480, 270), "scale=48:27:flags=area,scale=480:270:flags=neighbor");
+        assert_eq!(pixelate(33, 17), "scale=33:17:flags=area,scale=33:17:flags=neighbor");
     }
 
     fn run_graph(graph: &str, extra_inputs: &[&str]) -> std::result::Result<(), String> {
@@ -1592,10 +1804,15 @@ mod tests {
         }
     }
 
+    /// Largest mean difference (levels) between the sizes in `pixel_sizes_look_the_same_at_every_size`
+    const PIXEL_LIMIT: f64 = 2.5;
+
     const SRC: Src = Src {
         w: 160,
         h: 90,
         has_alpha: false,
+        px: 90.0 / 1080.0,
+        element: false,
     };
 
 
@@ -1662,11 +1879,7 @@ mod tests {
                 lut: Some(cl_media::escape_path(&lut.to_string_lossy())),
                 matte: None,
             };
-            let src = Src {
-                w: 160,
-                h: 90,
-                has_alpha: true,
-            };
+            let src = Src::full(160, 90, true);
             let g = fx_graph(&fx, src, &o, "0:v", "out", "y").join(";\n");
             run_graph(&g, &[]).unwrap_or_else(|e| panic!("{shape:?}: {e}\n{g}"));
         }
@@ -1674,7 +1887,7 @@ mod tests {
 
     #[test]
     fn censor_never_goes_below_the_minimum() {
-        let src = Src { w: 1920, h: 1080, has_alpha: false };
+        let src = Src::full(1920, 1080, false);
         let graph = |blur: bool, strength: f32| {
             let mut g = GraphBuilder::new("i", "u");
             let path = vec![CensorKey { t: Time::ZERO, cx: 0.5, cy: 0.5, w: 0.2, h: 0.3 }];
@@ -2060,7 +2273,7 @@ mod tests {
         let mut failed = Vec::new();
         // (width, height, frames, strengths)
         for &(w, h, n, strengths) in sizes {
-            let src = Src { w, h, has_alpha: false };
+            let src = Src::full(w, h, false);
             let mut graphs: Vec<(String, String)> = Vec::new();
             for &i in strengths {
                 for def in EFFECTS.iter().chain(FILTERS.iter()) {
@@ -2112,7 +2325,7 @@ mod tests {
             return;
         }
         let def = effect("zoom-pulse").unwrap();
-        let chain = (def.build)(1.0, Src { w: 320, h: 180, has_alpha: false });
+        let chain = (def.build)(1.0, Src::full(320, 180, false));
         let out = cl_media::ffmpeg_command()
             .unwrap()
             .args(["-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=60:d=1", "-vf", &chain])
@@ -2287,7 +2500,7 @@ mod tests {
                         c.fx.edge.feather = 0.05;
                     }
                     let g = preview_graph(&c, w, h, 0.0, None, None).unwrap();
-                    assert_eq!(g.contains("alphaextract"), branch == "mask", "{g}");
+                    assert_eq!(g.contains("[pckm"), branch == "mask", "{g}");
                     let f = cl_media::decode_frame_fx(&v, Time::ZERO, w, h, Some(&g)).unwrap().data;
                     table += &format!("{matrix} {branch} {key}:");
                     for (i, (name, _)) in KEY_PATCHES.iter().enumerate() {
@@ -2311,11 +2524,153 @@ mod tests {
         assert!(fails.is_empty(), "{}\n{table}", fails.join("\n"));
     }
 
+    /// Bug: the key replaced the alpha of the picture, so the transparent area of a PNG turned opaque
+    /// black. Both key methods, as alpha and through the mask branch, also with an inverted edge.
+    #[test]
+    fn color_key_keeps_the_transparency_of_the_picture() {
+        if !cl_media::test_tools() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let img = dir.path().join("logo.png");
+        // transparent | half transparent gray | key | opaque blue
+        for (key, name) in [([0x00, 0xb1, 0x40], "chromakey"), ([0xe0, 0x20, 0x20], "colorkey")] {
+            let [r, g, b] = key;
+            let src = format!(
+                "color=black@0:s=128x32:d=0.1,format=rgba,drawbox=x=32:w=32:h=32:c=0xe0c0e0@0.5:t=fill:replace=1,\
+                 drawbox=x=64:w=32:h=32:c=0x{r:02x}{g:02x}{b:02x}:t=fill:replace=1,drawbox=x=96:w=32:h=32:c=0x3030e0:t=fill:replace=1"
+            );
+            let st = cl_media::ffmpeg_command().unwrap().args(["-v", "error", "-y", "-f", "lavfi", "-i", &src, "-frames:v", "1"]).arg(&img).status().unwrap();
+            assert!(st.success());
+            let mut c = Clip::new(ClipContent::Media { media: MediaId::new(), kind: MediaKind::Image }, Time::ZERO, Time::from_secs_f64(1.0));
+            c.fx.chroma = Some(ChromaKey { color: key, ..Default::default() });
+            let feather = MatteEdge { feather: 0.01, ..Default::default() };
+            let cases = [
+                (MatteEdge::default(), [0, 127, 0, 255]),
+                (feather, [0, 127, 0, 255]),
+                (MatteEdge { invert: true, ..feather }, [0, 0, 255, 0]),
+            ];
+            for (edge, want) in cases {
+                c.fx.edge = edge;
+                let g = preview_graph(&c, 128, 32, 0.0, None, None).unwrap();
+                assert!(g.contains(name), "{g}");
+                let f = cl_media::decode_frame_fx(&img, Time::ZERO, 128, 32, Some(&g)).unwrap().data;
+                let got = [16, 48, 80, 112].map(|x| f[(16 * 128 + x) * 4 + 3]);
+                assert!(got.iter().zip(want).all(|(a, w)| a.abs_diff(w) <= 2), "{name} {edge:?}: alpha {got:?}, want {want:?}\n{g}");
+            }
+        }
+    }
+
+    /// Bug: the hue of a muted or pale screen is so close to neutral that the default tolerance
+    /// erased white, gray, black and skin with it. Screens lit from 65 to 110 %, default settings and
+    /// a tolerance turned down: the screen goes everywhere, the rest stays opaque.
+    #[test]
+    fn muted_and_pale_screens_leave_the_picture() {
+        if !cl_media::test_tools() {
+            return;
+        }
+        let mut fails = Vec::new();
+        for color in [[0x78, 0xaa, 0x82], [0x82, 0xb4, 0x8c], [0x5a, 0x7d, 0x60], [0x4a, 0x7a, 0x50], [0x6e, 0xaa, 0x78], [0x5a, 0xa0, 0x5a], [0x3c, 0x96, 0x50], [0x30, 0x50, 0x38], [0x78, 0xa0, 0xc8], [0x30, 0x48, 0x78]] {
+            let [r, g, b] = color;
+            // top half screen, below skin | white | gray | black
+            let light = "(0.65+0.45*X/W)";
+            let src = format!(
+                "color=black:s=160x90:r=10:d=0.1,format=rgb24,geq=r='{r}*{light}':g='{g}*{light}':b='{b}*{light}',\
+                 drawbox=y=45:w=40:h=45:c=0xd8a080:t=fill,drawbox=x=40:y=45:w=40:h=45:c=0xebebeb:t=fill,\
+                 drawbox=x=80:y=45:w=40:h=45:c=0x808080:t=fill,drawbox=x=120:y=45:w=40:h=45:c=0x191919:t=fill"
+            );
+            for (similarity, blend) in [(0.18, 0.08), (0.6, 0.5), (0.03, 0.0)] {
+                let fx = ClipFx { chroma: Some(ChromaKey { color, similarity, blend, spill: 0.5 }), ..Default::default() };
+                let out = cl_media::ffmpeg_command()
+                    .unwrap()
+                    .args(["-v", "error", "-nostdin", "-f", "lavfi", "-i", &src, "-filter_complex"])
+                    .arg(format!("[0:v]format=yuv420p[in];{};[out]format=rgba[end]", matte_case(&fx, false).replacen("[0:v]", "[in]", 1)))
+                    .args(["-map", "[end]", "-frames:v", "1", "-f", "rawvideo", "-"])
+                    .stdin(Stdio::null())
+                    .output()
+                    .unwrap();
+                assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+                let alpha = |x: usize, y: usize| out.stdout[(y * 160 + x) * 4 + 3];
+                let screen = [4, 40, 80, 120, 156].map(|x| alpha(x, 20));
+                let rest = [20, 60, 100, 140].map(|x| alpha(x, 70));
+                // the turned down tolerance is the user's own: not every screen is even enough for it
+                if (similarity > 0.1 && screen != [0; 5]) || rest != [255; 4] {
+                    fails.push(format!("{color:02x?} {similarity}/{blend}: screen {screen:?}, skin/white/gray/black {rest:?}"));
+                }
+            }
+        }
+        assert!(fails.is_empty(), "{}", fails.join("\n"));
+    }
+
+    /// Bug: the limit for muted screens set in at once and lower than the tolerance before it, so
+    /// raising the slider brought the screen back. No colour gets more opaque when a slider goes up,
+    /// and neutral colours never fade on muted screens.
+    #[test]
+    fn a_higher_tolerance_never_brings_the_screen_back() {
+        let alpha = |d: f32, (s, b): (f32, f32)| if b > 1e-4 { ((d - s) / b).clamp(0.0, 1.0) } else { (d > s) as u8 as f32 };
+        let muted = [[0x78, 0xaa, 0x82], [0x82, 0xb4, 0x8c], [0x5a, 0x7d, 0x60], [0x4a, 0x7a, 0x50], [0x5a, 0xa0, 0x5a], [0x3c, 0x96, 0x50], [0x30, 0x50, 0x38], [0x78, 0xa0, 0xc8], [0x30, 0x48, 0x78]];
+        for color in muted.into_iter().chain([[0x00, 0xb1, 0x40], [0x00, 0x47, 0xbb], [0x20, 0x80, 0xd0]]) {
+            let neutral = neutral_distance(color);
+            assert_eq!(neutral <= 0.18, muted.contains(&color), "{color:02x?}: {neutral}");
+            for blend in [0.0, 0.01, 0.03, 0.08, 0.2, 0.5] {
+                let mut before = (0.0, 0.0);
+                for i in 1..=60 {
+                    let now = screen_tolerance(color, i as f32 / 100.0, blend);
+                    assert!(now.0 >= before.0 && now.1 >= 0.0, "{color:02x?} {i} %, blend {blend}: {before:?} to {now:?}");
+                    for d in (0..100).map(|d| d as f32 / 200.0) {
+                        assert!(i == 1 || alpha(d, now) <= alpha(d, before) + 1e-3, "{color:02x?} {i} %, blend {blend}: distance {d} comes back, {before:?} to {now:?}");
+                    }
+                    if muted.contains(&color) {
+                        assert_eq!(alpha(neutral, now), 1.0, "{color:02x?} {i} %, blend {blend}: neutral fades");
+                    }
+                    before = now;
+                }
+            }
+        }
+    }
+
+    /// The preview does not know whether a video has alpha and always keeps it, the export only when
+    /// there is some: on an opaque video both give the same picture.
+    #[test]
+    fn keeping_the_alpha_changes_nothing_on_an_opaque_video() {
+        if !cl_media::test_tools() {
+            return;
+        }
+        let o = ChainOpts { t_offset: 0.0, apply_reverse: false, lut: None, matte: None };
+        let frame = |fx: &ClipFx, has_alpha: bool| {
+            let g = fx_graph(fx, Src { has_alpha, ..SRC }, &o, "in", "fx", "p").join(";");
+            let out = cl_media::ffmpeg_command()
+                .unwrap()
+                .args(["-v", "error", "-nostdin", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=10:d=0.1", "-filter_complex"])
+                .arg(format!("[0:v]format=yuv420p[in];{g};[fx]format=rgba[out]"))
+                .args(["-map", "[out]", "-frames:v", "1", "-f", "rawvideo", "-"])
+                .stdin(Stdio::null())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}\n{g}", String::from_utf8_lossy(&out.stderr));
+            out.stdout
+        };
+        for color in [[0x00, 0xff, 0x00], [0xff, 0x00, 0x00]] {
+            for (spill, feather) in [(0.5, 0.0), (0.0, 0.0), (0.5, 0.2)] {
+                let fx = ClipFx {
+                    chroma: Some(ChromaKey { color, spill, ..Default::default() }),
+                    edge: MatteEdge { feather, ..Default::default() },
+                    ..Default::default()
+                };
+                let (with, without) = (frame(&fx, true), frame(&fx, false));
+                assert!(without.chunks_exact(4).any(|p| p[3] == 0) && without.chunks_exact(4).any(|p| p[3] == 255));
+                let max = with.iter().zip(&without).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+                assert!(max <= 2, "{color:?} spill {spill} feather {feather}: off by {max}");
+            }
+        }
+    }
+
     /// Green and blue screens keep their graph to the letter (projects render as before), also as
     /// picked from real, unevenly lit footage; all other keys go by RGB distance without despill.
     #[test]
     fn green_and_blue_screens_keep_their_graph() {
-        let graph = |color: [u8; 3]| matte_case(&ClipFx { chroma: Some(ChromaKey { color, ..Default::default() }), ..Default::default() }, false);
+        let keyed = |k: ChromaKey| matte_case(&ClipFx { chroma: Some(k), ..Default::default() }, false);
+        let graph = |color: [u8; 3]| keyed(ChromaKey { color, ..Default::default() });
         let screens = [
             ([0x00, 0xb1, 0x40], "green"),
             ([0x00, 0xff, 0x00], "green"),
@@ -2323,6 +2678,11 @@ mod tests {
             ([0x4a, 0x7a, 0x50], "green"),
             ([0x30, 0x50, 0x38], "green"),
             ([0x5a, 0xa0, 0x5a], "green"),
+            // pale and dim ones
+            ([0x78, 0xaa, 0x82], "green"),
+            ([0x82, 0xb4, 0x8c], "green"),
+            ([0x5a, 0x7d, 0x60], "green"),
+            ([0x78, 0xa0, 0xc8], "blue"),
             ([0x00, 0x47, 0xbb], "blue"),
             ([0x00, 0x00, 0xff], "blue"),
             ([0x20, 0x80, 0xd0], "blue"),
@@ -2330,12 +2690,20 @@ mod tests {
         ];
         for (color, ty) in screens {
             let [r, g, b] = color;
+            // muted ones as far as tolerance and blend end before neutral, see `muted_and_pale_screens_…`
+            let muted = neutral_distance(color) <= 0.18;
+            let (similarity, blend) = if muted { (0.02, 0.01) } else { (0.18, 0.08) };
             assert_eq!(
-                graph(color),
-                format!("[0:v]setpts=PTS-STARTPTS+round(0.000000/TB),chromakey=color=0x{r:02x}{g:02x}{b:02x}:similarity=0.180:blend=0.080,format=rgba,despill=type={ty}:mix=0.50:expand=0.1[uc1];[uc1]null[out]")
+                keyed(ChromaKey { color, similarity, blend, ..Default::default() }),
+                format!("[0:v]setpts=PTS-STARTPTS+round(0.000000/TB),chromakey=color=0x{r:02x}{g:02x}{b:02x}:similarity={similarity:.3}:blend={blend:.3},format=rgba,despill=type={ty}:mix=0.50:expand=0.1[uc1];[uc1]null[out]")
             );
         }
-        for color in [[0xff; 3], [0x80; 3], [0; 3], [0, 6, 0], [0xe0, 0x20, 0x20], [0xe0, 0xe0, 0x20], [0xe0, 0x20, 0xe0], [0, 0xc0, 0xc0], [0xe8, 0xf4, 0xe8]] {
+        // strong screens at any tolerance
+        for color in [[0x00, 0xb1, 0x40], [0x00, 0x47, 0xbb]] {
+            let g = keyed(ChromaKey { color, similarity: 0.5, ..Default::default() });
+            assert!(g.contains(":similarity=0.500:blend=0.080"), "{g}");
+        }
+        for color in [[0xff; 3], [0x80; 3], [0; 3], [0, 6, 0], [0xe0, 0x20, 0x20], [0xe0, 0xe0, 0x20], [0xe0, 0x20, 0xe0], [0, 0xc0, 0xc0], [0xe8, 0xf4, 0xe8], [0xd8, 0xc8, 0xa8], [0xff, 0xff, 0xe0], [0xc8, 0xe6, 0xc9]] {
             let g = graph(color);
             assert!(g.contains("colorkey=") && !g.contains("chromakey") && !g.contains("despill"), "{color:?}: {g}");
         }

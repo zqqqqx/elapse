@@ -143,6 +143,10 @@ pub struct ClipFx {
     /// How the clip mixes with the layers below it; Normal = field missing in the file
     #[serde(skip_serializing_if = "Blend::is_normal")]
     pub blend: Blend,
+    /// Project size, only set on the copies of clips the player asks frames for: pixel sizes of the
+    /// effects refer to it. Never set in a project; serialized because the frame keys hash that.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub canvas: Option<(u32, u32)>,
 }
 
 /// Blend mode of a layer. The layer is first faded by its alpha (sprite alpha × opacity) towards the

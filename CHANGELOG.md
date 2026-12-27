@@ -8,7 +8,7 @@
 ### English
 
 **New**
-- **Chroma key for every color.** Besides green and blue screens you can now remove white, black, red or any other color, without losing skin or half the picture along with it. The eyedropper also picks the right color on clips with a filter or adjustments.
+- **Cut out any color.** Besides green and blue screens, **Smart → Cutout → Color** now removes white, black, red or any other color, without taking skin or half the picture along. Muted and pale green screens work better, transparent images stay transparent, and the eyedropper picks the right color on clips with a filter or adjustments. **Spill** can be set for green and blue screens only, where it has an effect.
 - **Crop with one click.** Select a video or image and click **Crop** above the timeline. You can give it a shortcut, too.
 - **Side buttons of the mouse.** Hold back or forward to scroll the timeline, or assign the buttons to other actions in **Settings → Keyboard shortcuts**.
 - **Agents can do more.** They shuffle clips together with their sound and captions, take unused media out of the project, turn a complicated range into one clip, compare frames, and find dark stretches and dangerously fast flicker.
@@ -20,7 +20,7 @@
 - **The connection to agents is more robust.** Long calls return a job number, and a repeated call with the same `request_id` is done only once. Canceling an agent's job also stops the export or cut it started. Once you switch to read-only or off, no late changes come in.
 
 **Fixed**
-- **The preview matches the export.** Filters and effects are there from the first frame after a cut, several on top of each other all count, and blur, other effects and text shadows have the same strength in every size.
+- **The preview matches the export.** Effects look the same in both, and 4K and 720p exports now look like Full HD, text shadows included. Filters and effects are there from the first frame after a cut, and several on top of each other all count.
 - **Slower clips no longer push others away.** If a clip no longer fits before the next one, it moves to a free or new track above and keeps its start. The same goes for a longer duration typed under **Timing**.
 - The speed slider works while you drag it, as one undo step and for all selected videos and sounds.
 - With the magnet on, the start of the first clip can be dragged out to the left again.
@@ -38,7 +38,7 @@
 ### Deutsch
 
 **Neu**
-- **Chroma-Key für jede Farbe.** Neben Green- und Bluescreens entfernst du jetzt auch Weiß, Schwarz, Rot oder jede andere Farbe, ohne dass Haut oder das halbe Bild mit verschwindet. Die Pipette nimmt auch bei Clips mit Filter oder Anpassungen die richtige Farbe.
+- **Jede Farbe freistellen.** Neben Green- und Bluescreens entfernt **Smart → Freistellen → Farbe** jetzt auch Weiß, Schwarz, Rot oder jede andere Farbe, ohne Haut oder das halbe Bild mitzunehmen. Matte und blasse Greenscreens klappen besser, transparente Bilder bleiben transparent, und die Pipette nimmt auch bei Clips mit Filter oder Anpassungen die richtige Farbe. **Farbsaum** lässt sich nur bei Green- und Bluescreens einstellen, wo er wirkt.
 - **Zuschneiden mit einem Klick.** Wähle ein Video oder Bild und klicke über der Zeitleiste auf **Zuschneiden**. Ein eigenes Tastenkürzel geht auch.
 - **Seitentasten der Maus.** Halte Zurück oder Vor gedrückt, um die Zeitleiste zu scrollen, oder belege die Tasten unter **Einstellungen → Tastenkürzel** mit anderen Aktionen.
 - **Agenten können mehr.** Sie mischen Clips samt Ton und Untertiteln, nehmen unbenutzte Medien aus dem Projekt, machen aus einem aufwendigen Bereich einen einzigen Clip, vergleichen Bilder und finden dunkle Stellen und gefährlich schnelles Flackern.
@@ -50,7 +50,7 @@
 - **Die Verbindung zu Agenten ist robuster.** Lange Aufrufe liefern eine Auftragsnummer, und ein wiederholter Aufruf mit derselben `request_id` wird nur einmal ausgeführt. Brichst du den Auftrag eines Agenten ab, stoppt auch der Export oder Schnitt, den er gestartet hat. Sobald du auf Nur-Lesen oder Aus stellst, kommen keine späten Änderungen mehr an.
 
 **Behoben**
-- **Die Vorschau entspricht dem Export.** Filter und Effekte sind ab dem ersten Bild nach einem Schnitt da, mehrere übereinander zählen alle, und Unschärfe, andere Effekte und Textschatten sind in jeder Größe gleich stark.
+- **Die Vorschau entspricht dem Export.** Effekte sehen in beiden gleich aus, und 4K- und 720p-Exporte sehen jetzt aus wie Full HD, auch bei Textschatten. Filter und Effekte sind ab dem ersten Bild nach einem Schnitt da, und mehrere übereinander zählen alle.
 - **Langsamere Clips schieben andere nicht mehr weg.** Passt ein Clip nicht mehr vor den nächsten, wandert er auf eine freie oder neue Spur darüber und behält seinen Anfang. Das gilt auch für eine längere Dauer, die du unter **Zeit** eintippst.
 - Der Tempo-Regler wirkt schon beim Ziehen, als ein Rückgängig-Schritt und für alle ausgewählten Videos und Töne.
 - Mit Magnet lässt sich der Anfang des ersten Clips wieder nach links herausziehen.

@@ -67,6 +67,9 @@ fn fx_tile_graph(id: &str, filters: bool) -> String {
             w: THUMB.0,
             h: THUMB.1,
             has_alpha: false,
+            // Full HD pixel sizes on the small tile: at its real size blur or shift would hardly show
+            px: 1.0,
+            element: false,
         },
         &cl_fx::ChainOpts {
             t_offset: 0.3,
@@ -80,6 +83,15 @@ fn fx_tile_graph(id: &str, filters: bool) -> String {
     ));
     lines.push("[fx]format=rgba[out]".into());
     lines.join(";")
+}
+
+/// Bug: with pixel sizes for the real size of the tile (108 lines) blur and color shift hardly showed.
+#[test]
+fn effect_tiles_show_full_hd_pixel_sizes() {
+    for (id, part) in [("blur", "gblur=sigma=12.20"), ("chroma", "rgbashift=rh=-10:bh=10"), ("scanlines", "drawgrid=w=0:h=4:t=1"), ("sharpen", "unsharp=5:5:2.00")] {
+        let g = fx_tile_graph(id, false);
+        assert!(g.contains(part), "{id}: {g}");
+    }
 }
 
 /// Transition from image A (beach) to image B (lake) as a film strip: `STRIP` frames over 1 s

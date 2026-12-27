@@ -522,6 +522,8 @@ pub(crate) fn needs(project: &Project, layers: &[Layer], now: Time, playing: boo
             }
         }
     }
+    let canvas = Some((project.settings.width, project.settings.height));
+    out.iter_mut().for_each(|n| n.clip.fx.canvas = canvas);
     out
 }
 
@@ -694,6 +696,7 @@ fn fx_version(c: &Clip, e: &Clip, now: Time) -> Option<(Clip, f32)> {
     if animated {
         r.intensity = 1.0;
     }
+    r.params.insert(cl_fx::ELEMENT.into(), 1.0);
     let mut x = c.clone();
     if filter {
         x.fx.filter = Some(r);
@@ -1503,7 +1506,8 @@ pub(crate) mod still {
     /// RGBA `cw`×`ch` of the project at time `t` on black.
     pub(crate) fn render(project: &Project, t: Time, cw: u32, ch: u32) -> Vec<u8> {
         let (pw, ph) = (project.settings.width.max(2) as f32, project.settings.height.max(2) as f32);
-        let layers = layers_in(project, None, t);
+        let mut layers = layers_in(project, None, t);
+        layers.iter_mut().for_each(|l| l.clip.fx.canvas = Some((project.settings.width, project.settings.height)));
         let pairs = mix_pairs(project, &layers, t);
         let mut out = [0u8, 0, 0, 255].repeat((cw * ch) as usize);
         for (i, l) in layers.iter().enumerate() {
@@ -1702,6 +1706,10 @@ mod transition_tests {
         d / n
     }
 
+    /// Mean difference per column (levels) in `vhs_element_matches_export_in_a_portrait_project`: the
+    /// same chain on both sides (as a clip effect) makes about 6, the clip's own frame size made 18
+    const VHS_LIMIT: f64 = 9.0;
+
     fn still_vs_export(tr: &str, mask_b: bool, filter: Option<&str>, t: f64) -> f64 {
         let dir = tempfile::tempdir().unwrap();
         let p = project(dir.path(), tr, mask_b, filter);
@@ -1751,6 +1759,118 @@ mod transition_tests {
             q.timeline.tracks[0].clips.iter_mut().for_each(|c| c.crop = Crop::default());
             let d0 = block_diff(&still::render(&q, Time::from_secs_f64(t), 320, 180), &ex);
             assert!(d0 > 2.0 * d.max(2.0), "at {t} s: without crop {d0:.1}, with {d:.1}");
+        }
+    }
+
+    /// Bug: pixel sizes followed the clip's own frame, so a landscape clip in a portrait or square
+    /// project was blurred weaker than before in the export, and an effect element (whole canvas there)
+    /// looked different in the preview (clip frame). Both refer to the project now.
+    #[test]
+    fn pixel_effects_match_export_when_the_clip_does_not_fill_the_canvas() {
+        if !cl_media::test_tools() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lines.mkv");
+        let st = cl_media::ffmpeg_command()
+            .unwrap()
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=white:s=1920x1080:r=30:d=0.2,drawgrid=w=120:h=2000:t=60:c=black", "-c:v", "libx264", "-pix_fmt", "yuv420p"])
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(st.success());
+        let m = cl_media::probe(&path).unwrap();
+        let effect = |id: &str| FxRef { id: id.into(), intensity: 0.5, params: Default::default() };
+        for (w, h) in [(1080, 1920), (1080, 1080)] {
+            for element in [false, true] {
+                for (id, chain) in [("blur", "gblur=sigma=8.00"), ("scanlines", "drawgrid=w=0:h=4:t=1:")] {
+                    let mut p = Project::new("Fit");
+                    (p.settings.width, p.settings.height, p.settings.fps) = (w, h, Rational::new(30, 1));
+                    let mut t = Track::new(TrackKind::Video);
+                    let mut c = Clip::new(ClipContent::Media { media: m.id, kind: MediaKind::Video }, Time::ZERO, Time::from_secs_f64(0.2));
+                    if !element {
+                        c.fx.effects.push(effect(id));
+                    }
+                    t.clips.push(c);
+                    p.media = vec![m.clone()];
+                    p.timeline.tracks.push(t);
+                    if element {
+                        let mut t = Track::new(TrackKind::Effect);
+                        t.clips.push(Clip::new(ClipContent::Effect(effect(id)), Time::ZERO, Time::from_secs_f64(0.2)));
+                        p.timeline.tracks.push(t);
+                    }
+                    let name = format!("{id} {w}x{h} element {element}");
+                    let out = dir.path().join("out.mp4");
+                    let job = cl_export::build(&p, &cl_export::ExportSettings::from_project(&p), &|_| None, &out).unwrap();
+                    let g = std::fs::read_to_string(job.workdir.path().join("graph.txt")).unwrap();
+                    assert!(g.contains(chain), "{name}: export as before: {g}");
+                    cl_export::run(&job, std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)), |_| {}).unwrap();
+                    let (cw, ch) = (w / 3, h / 3);
+                    let at = Time::from_secs_f64(0.1);
+                    let ex = cl_media::decode_frame(&out, at, cw, ch).unwrap().data;
+                    let pv = still::render(&p, at, cw, ch);
+                    // inside the clip, away from its edges (there the export blurs into the black around it)
+                    let (y0, y1) = (ch / 2 - 60, ch / 2 + 60);
+                    let row = |img: &[u8], x: u32| (y0..y1).map(|y| img[((y * cw + x) * 4 + 1) as usize] as f64).sum::<f64>() / (y1 - y0) as f64;
+                    let d = (30..cw - 30).map(|x| (row(&pv, x) - row(&ex, x)).abs()).sum::<f64>() / (cw - 60) as f64;
+                    eprintln!("{name}: {d:.2}");
+                    assert!(d < 4.0, "{name}: preview differs from the export: {d:.1}");
+                    // the player's own requests carry the project size too
+                    let n = needs(&p, &layers_in(&p, None, at), at, false, |_| {});
+                    assert!(!n.is_empty() && n.iter().all(|n| n.clip.fx.canvas == Some((w, h))), "{name}");
+                    assert!(!p.to_json().contains("canvas"), "never in the file");
+                }
+            }
+        }
+    }
+
+    /// Bug: VHS as an element took its pixel sizes from the clip's frame in the preview, from the whole
+    /// canvas in the export: over a landscape clip in a portrait project the color shift was weaker in
+    /// the preview. On the clip itself the export stays as it always was (its own frame counts).
+    #[test]
+    fn vhs_element_matches_export_in_a_portrait_project() {
+        if !cl_media::test_tools() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lines.mkv");
+        let st = cl_media::ffmpeg_command()
+            .unwrap()
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=white:s=1920x1080:r=30:d=0.2,drawgrid=w=120:h=2000:t=60:c=black", "-c:v", "libx264", "-pix_fmt", "yuv420p"])
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(st.success());
+        let m = cl_media::probe(&path).unwrap();
+        let at = Time::from_secs_f64(0.1);
+        for (element, shift) in [(true, "rgbashift=rh=-5:bh=5:"), (false, "rgbashift=rh=-3:bh=3:")] {
+            let mut p = Project::new("VHS");
+            (p.settings.width, p.settings.height, p.settings.fps) = (1080, 1920, Rational::new(30, 1));
+            let mut t = Track::new(TrackKind::Video);
+            let mut c = Clip::new(ClipContent::Media { media: m.id, kind: MediaKind::Video }, Time::ZERO, Time::from_secs_f64(0.2));
+            if !element {
+                c.fx.effects.push(FxRef::new("vhs"));
+            }
+            t.clips.push(c);
+            p.media = vec![m.clone()];
+            p.timeline.tracks.push(t);
+            if element {
+                let mut t = Track::new(TrackKind::Effect);
+                t.clips.push(Clip::new(ClipContent::Effect(FxRef::new("vhs")), Time::ZERO, Time::from_secs_f64(0.2)));
+                p.timeline.tracks.push(t);
+            }
+            let out = dir.path().join("out.mp4");
+            let job = cl_export::build(&p, &cl_export::ExportSettings::from_project(&p), &|_| None, &out).unwrap();
+            let g = std::fs::read_to_string(job.workdir.path().join("graph.txt")).unwrap();
+            assert!(g.contains(shift), "element {element}: export as before: {g}");
+            cl_export::run(&job, std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)), |_| {}).unwrap();
+            let ex = cl_media::decode_frame(&out, at, 1080, 1920).unwrap().data;
+            let pv = still::render(&p, at, 1080, 1920);
+            // red and blue per column, averaged over the clip's rows (grain and lines cancel out)
+            let col = |img: &[u8], x: usize, c: usize| (760..1160).map(|y| img[(y * 1080 + x) * 4 + c] as f64).sum::<f64>() / 400.0;
+            let d = (60..1020).map(|x| (col(&pv, x, 0) - col(&ex, x, 0)).abs() + (col(&pv, x, 2) - col(&ex, x, 2)).abs()).sum::<f64>() / 960.0 / 2.0;
+            eprintln!("vhs element {element}: {d:.2}");
+            assert!(d < VHS_LIMIT, "element {element}: preview differs from the export: {d:.2}");
         }
     }
 
