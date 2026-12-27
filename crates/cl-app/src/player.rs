@@ -2552,7 +2552,7 @@ mod transition_tests {
         let (done, rx) = std::sync::mpsc::channel();
         app.shader_preview.mixer = Some(Mixer { tx, rx });
         let frame = cl_media::RgbaFrame { width: 32, height: 18, data: vec![200; 32 * 18 * 4] };
-        let mut show = |app: &mut App, key: u64| {
+        let show = |app: &mut App, key: u64| {
             tick(app, &ctx, 1.21);
             app.set_frame(&ctx, a, key, &frame);
             app.set_frame(&ctx, b, key + 1, &frame);
@@ -2605,7 +2605,9 @@ mod transition_tests {
         let left: Vec<_> = (0..2 + AHEAD_STILLS).map(|_| calls.recv_timeout(std::time::Duration::from_secs(10)).expect("decode started").1).collect();
         request(&mut app, &ctx, 1.0);
         while calls.recv_timeout(std::time::Duration::from_millis(300)).is_ok() {}
-        left.iter().for_each(|c| drop(c.send(())));
+        left.iter().for_each(|c| {
+            let _ = c.send(());
+        });
         std::thread::sleep(std::time::Duration::from_millis(300));
         let late = app.decoder.rx.try_iter().filter(|d| matches!(d, crate::preview::Done::Frame { .. })).count();
         assert_eq!(late, 0, "decoded for clips left behind");
