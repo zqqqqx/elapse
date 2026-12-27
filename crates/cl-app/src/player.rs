@@ -455,8 +455,9 @@ pub(crate) struct Need {
 
 /// What the preview needs at `now` (shared by app and measurement test): all visible media
 /// layers, active or about-to-start effect elements as their own versions and during playback
-/// clips that begin within 1.5 s (open streams ahead so nothing hitches at cuts).
-/// `adjust` changes the clip before the request (eyedropper: without chroma key).
+/// clips that begin within 1.5 s, with their element versions (open streams ahead so nothing
+/// hitches at cuts and no filter is missing there).
+/// `adjust` changes the clip before the request (eyedropper: see [`before_key`]).
 pub(crate) fn needs(project: &Project, layers: &[Layer], now: Time, playing: bool, adjust: impl Fn(&mut Clip)) -> Vec<Need> {
     const AHEAD: f64 = 1.5;
     let mut out = Vec::new();
@@ -492,9 +493,9 @@ pub(crate) fn needs(project: &Project, layers: &[Layer], now: Time, playing: boo
             .tracks
             .iter()
             .filter(|tr| !tr.hidden && matches!(tr.kind, TrackKind::Video | TrackKind::Sticker))
-            .flat_map(|tr| tr.clips.iter())
-            .filter(|c| !c.disabled && c.start > now && (c.start - now).as_secs_f64() <= AHEAD);
-        for c in upcoming {
+            .flat_map(|tr| tr.clips.iter().enumerate().map(move |(i, c)| (tr, i, c)))
+            .filter(|(_, _, c)| !c.disabled && c.start > now && (c.start - now).as_secs_f64() <= AHEAD);
+        for (tr, i, c) in upcoming {
             let ClipContent::Media { media, .. } = &c.content else {
                 continue;
             };
@@ -503,9 +504,35 @@ pub(crate) fn needs(project: &Project, layers: &[Layer], now: Time, playing: boo
             };
             let layer = Layer { clip: c.clone(), t_rel: Time::ZERO, alpha: 1.0, from: None };
             out.push(Need { id: c.id, clip: c.clone(), media: m.clone(), layer, prefetch: Some(c.start), overlay: None });
+            // already visible in its transition: the loop above requested its versions
+            if layers.iter().any(|l| l.clip.id == c.id) {
+                continue;
+            }
+            // Bug (0.30.0): the versions with effect elements were requested only once the clip was
+            // visible, so after each cut the picture stood without its filter until they delivered.
+            let visible_from = c.start - Time::from_secs_f64(transition_spans(&tr.clips, i, c).0.unwrap_or(0.0) / 2.0);
+            for e in fx_elements_over(project, c.id) {
+                if e.end() <= visible_from || e.start >= c.end() || (e.start - now).as_secs_f64() > AHEAD {
+                    continue;
+                }
+                let Some((x, _)) = fx_version(c, e, now) else { continue };
+                let start = e.start.max(c.start);
+                let layer = Layer { clip: x.clone(), t_rel: start - c.start, alpha: 1.0, from: None };
+                out.push(Need { id: c.id.derived(e.id.0.as_u128()), clip: x, media: m.clone(), layer, prefetch: Some(start), overlay: None });
+            }
         }
     }
     out
+}
+
+/// The clip as the color key sees it, for the eyedropper: without the key itself (the colour stays
+/// visible) and without everything `cl_fx::fx_graph` applies after it, which would change the colour.
+pub(crate) fn before_key(c: &mut Clip) {
+    c.fx.chroma = None;
+    c.fx.adjust = Adjust::default();
+    c.fx.filter = None;
+    c.fx.effects.clear();
+    c.fx.lut = None;
 }
 
 /// Preview speeds offered in the player
@@ -696,6 +723,158 @@ fn mix_pairs(project: &Project, layers: &[Layer], t: Time) -> Vec<(usize, usize,
 
 #[cfg(test)]
 mod play_measure;
+
+/// Versions of clips with effect/filter elements on top are opened ahead of the cut.
+#[cfg(test)]
+mod prefetch_tests {
+    use super::*;
+
+    fn secs(s: f64) -> Time {
+        Time::from_secs_f64(s)
+    }
+
+    /// Clip A 0–5 s, clip B 5–10 s from two files; one filter track per range in `filters`
+    fn project(filters: &[(f64, f64)]) -> Project {
+        let mut p = Project::new("prefetch");
+        p.settings.fps = Rational::new(30, 1);
+        let mut v = Track::new(TrackKind::Video);
+        for (i, name) in ["a.mp4", "b.mp4"].into_iter().enumerate() {
+            let m = MediaRef {
+                id: MediaId::new(),
+                path: name.into(),
+                kind: MediaKind::Video,
+                duration: secs(20.0),
+                width: 64,
+                height: 36,
+                fps: Some(Rational::new(30, 1)),
+                has_audio: false,
+                audio_streams: 0,
+                video_codec: Some("h264".into()),
+                audio_codec: None,
+                has_alpha: false,
+            };
+            v.clips.push(Clip::new(ClipContent::Media { media: m.id, kind: MediaKind::Video }, secs(5.0 * i as f64), secs(5.0)));
+            p.media.push(m);
+        }
+        p.timeline.tracks.push(v);
+        for &(a, b) in filters {
+            let mut t = Track::new(TrackKind::Filter);
+            t.clips.push(Clip::new(ClipContent::Filter(FxRef::new("noir")), secs(a), secs(b - a)));
+            p.timeline.tracks.push(t);
+        }
+        p
+    }
+
+    /// Version of clip B with the element of the first clip on track `track`
+    fn version(p: &Project, track: usize) -> ClipId {
+        p.timeline.tracks[0].clips[1].id.derived(p.timeline.tracks[track].clips[0].id.0.as_u128())
+    }
+
+    /// Start places at which the version of B with element track `track` is opened ahead at `now`
+    fn ahead(p: &Project, track: usize, now: f64, playing: bool) -> Vec<Time> {
+        let now = secs(now);
+        let id = version(p, track);
+        needs(p, &layers_in(p, None, now), now, playing, |_| {})
+            .into_iter()
+            .filter(|n| n.id == id)
+            .map(|n| {
+                assert!(n.overlay.is_none(), "not drawn before its turn");
+                assert!(n.clip.fx.filter.is_some(), "the version carries the filter");
+                n.prefetch.expect("opened ahead only")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn filter_over_a_cut_is_opened_ahead_for_the_next_clip() {
+        let p = project(&[(1.0, 9.0), (0.0, 10.0)]);
+        // stacked elements: a version each
+        assert_eq!(ahead(&p, 1, 4.0, true), [secs(5.0)]);
+        assert_eq!(ahead(&p, 2, 4.0, true), [secs(5.0)]);
+        assert!(ahead(&p, 1, 3.0, true).is_empty(), "cut more than 1.5 s away");
+        assert!(ahead(&p, 1, 4.0, false).is_empty(), "stopped: nothing ahead");
+        // masked and with animated strength (0 at the playhead) alike
+        let mut q = p.clone();
+        let e = &mut q.timeline.tracks[1].clips[0];
+        e.fx.mask = Some(Mask::new(MaskShape::Circle));
+        e.keyframes.set(Prop::Strength, Time::ZERO, 0.0);
+        e.keyframes.set(Prop::Strength, secs(8.0), 1.0);
+        assert_eq!(ahead(&q, 1, 4.0, true), [secs(5.0)]);
+    }
+
+    #[test]
+    fn only_elements_over_the_next_clip_are_opened_ahead() {
+        let at = |a: f64, b: f64| ahead(&project(&[(a, b)]), 1, 4.0, true);
+        assert_eq!(at(5.0, 9.0), [secs(5.0)], "starts at the cut");
+        // the clip becomes visible too late to begin opening only then
+        assert_eq!(at(5.2, 9.0), [secs(5.2)], "starts shortly after the cut");
+        assert!(at(6.0, 9.0).is_empty(), "more than 1.5 s away");
+        assert!(at(1.0, 4.5).is_empty(), "ends before the cut");
+        assert!(at(1.0, 5.0).is_empty(), "ends at the cut");
+        let p = project(&[(1.0, 9.0)]);
+        let mut q = p.clone();
+        q.timeline.tracks[1].hidden = true;
+        assert!(ahead(&q, 1, 4.0, true).is_empty(), "hidden track");
+        let mut q = p.clone();
+        q.timeline.tracks[1].clips[0].disabled = true;
+        assert!(ahead(&q, 1, 4.0, true).is_empty(), "disabled element");
+        let mut q = p.clone();
+        q.timeline.tracks.swap(0, 1);
+        let id = q.timeline.tracks[1].clips[1].id.derived(q.timeline.tracks[0].clips[0].id.0.as_u128());
+        assert!(needs(&q, &layers_in(&q, None, secs(4.0)), secs(4.0), true, |_| {}).iter().all(|n| n.id != id), "element below the clip");
+    }
+
+    /// With a transition the next clip shows before its start (here from 4.5 s): an element that ends
+    /// in between is needed for the blend; once visible, the version is not opened ahead a second time.
+    #[test]
+    fn transition_into_the_next_clip_opens_its_versions_ahead() {
+        let with = |filter: (f64, f64)| {
+            let mut p = project(&[filter]);
+            p.timeline.tracks[0].clips[0].transition_out = Some(TransitionRef { id: "fade".into(), duration: secs(1.0) });
+            p
+        };
+        assert_eq!(ahead(&with((1.0, 9.0)), 1, 4.0, true), [secs(5.0)]);
+        assert_eq!(ahead(&with((1.0, 4.8)), 1, 4.0, true), [secs(5.0)], "ends during the transition");
+        assert!(ahead(&with((1.0, 4.4)), 1, 4.0, true).is_empty(), "ends before the transition");
+        let p = with((1.0, 9.0));
+        let id = version(&p, 1);
+        let now = secs(4.7);
+        let n: Vec<_> = needs(&p, &layers_in(&p, None, now), now, true, |_| {}).into_iter().filter(|n| n.id == id).collect();
+        assert!(n.len() == 1 && n[0].prefetch.is_none() && n[0].overlay.is_some(), "visible: requested once");
+    }
+
+    /// The stream opened ahead is the one the visible clip asks for: same key and fingerprint,
+    /// beginning at the clip start, so nothing is opened anew at the cut.
+    #[test]
+    fn version_opened_ahead_is_kept_at_the_cut() {
+        let ctx = egui::Context::default();
+        let mut app = crate::saving::tests::test_app_with(ctx.clone());
+        let (starter, jobs) = crate::preview::Starter::capture();
+        app.starter = starter;
+        app.project = project(&[(1.0, 9.0)]);
+        let present = app.project.media.iter().map(|m| (m.path.clone(), true)).collect();
+        app.presence.set_all(present, 1);
+        let id = lid(version(&app.project, 1));
+        app.playing = true;
+        app.core.play(secs(4.0), 0, 0.0);
+        let show = |app: &mut App, at: f64| {
+            app.playhead = secs(at);
+            let layers = app.layers_at(app.playhead);
+            app.update_layers(&ctx, &layers, egui::vec2(64.0, 36.0));
+            jobs.try_iter().filter(|j| j.open.id == id).collect::<Vec<_>>()
+        };
+        let ahead = show(&mut app, 4.0);
+        assert_eq!(ahead.len(), 1, "opened before the cut");
+        assert_eq!((ahead[0].open.at, ahead[0].source_at), (secs(5.0), Time::ZERO));
+        assert!(ahead[0].graph.is_some(), "with the filter");
+        assert!(show(&mut app, 5.1).is_empty(), "nothing opened anew at the cut");
+        // what the visible clip would request by itself
+        app.core.invalidate();
+        let own = show(&mut app, 5.1);
+        assert_eq!(own.len(), 1);
+        assert_eq!((own[0].open.key, own[0].alias), (ahead[0].open.key, ahead[0].alias));
+    }
+}
 
 #[cfg(test)]
 mod presence_tests {
@@ -2800,14 +2979,14 @@ impl App {
                 None => self.core.open_failed(o, now),
             }
         }
-        // eyedropper: show the frame without chroma key so the colour stays visible
+        // eyedropper: show the frame as the chroma key gets it
         let pick = match self.pick {
             Some(crate::pro::Pick::Chroma(id)) => Some(id),
             _ => None,
         };
         let needs = needs(&self.project, layers, self.playhead, self.playing, |c| {
             if pick == Some(c.id) {
-                c.fx.chroma = None;
+                before_key(c);
             }
         });
         let mut visible = Vec::with_capacity(needs.len());

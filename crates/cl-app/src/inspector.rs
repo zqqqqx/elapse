@@ -743,7 +743,12 @@ impl App {
             }
         });
         if matches!(c.content, ClipContent::Media { .. }) {
+            let top = ui.cursor().min;
             *e |= crop_ui(ui, &mut c.crop);
+            if self.crop_focus.take() == Some(c.id) {
+                let end = egui::pos2(ui.max_rect().right(), ui.cursor().top());
+                ui.scroll_to_rect(egui::Rect::from_min_max(top, end), Some(egui::Align::TOP));
+            }
         }
         theme::section(ui, "Blend");
         *e |= self.prop_slider(

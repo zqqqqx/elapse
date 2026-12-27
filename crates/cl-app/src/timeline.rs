@@ -1161,6 +1161,22 @@ impl TimelineState {
     fn scroll_to(&mut self, scroll: f64, now: f64) {
         self.glide_view(self.pps, Anchor::Scroll(self.scroll, scroll), now);
     }
+    /// Length of the visible part in seconds
+    pub(crate) fn visible_secs(&self) -> f64 {
+        (self.view_w / self.pps) as f64
+    }
+    /// Scroll by a share of the visible width at once (held key or side button); to the left with
+    /// the limit of the wheel: 0:00 or the margin left by „Fit timeline“
+    pub(crate) fn scroll_view(&mut self, share: f64, now: f64) {
+        self.user_scroll = now;
+        self.view_glide = None;
+        self.scroll = (self.scroll + share * self.visible_secs()).max(self.scroll.min(0.0));
+    }
+    /// Like [`Self::scroll_view`] as one smooth step
+    pub(crate) fn scroll_step(&mut self, share: f64, now: f64) {
+        self.user_scroll = now;
+        self.scroll_to((self.scroll + share * self.visible_secs()).max(self.scroll.min(0.0)), now);
+    }
     /// Scroll a new track smoothly into view
     pub(crate) fn reveal_track(&mut self, t: TrackId) {
         self.reveal = Some((t, self.now, self.vscroll));
@@ -1245,6 +1261,24 @@ fn clip_visible(cr: Rect, view: Rect) -> bool {
 const TINY_PX: f32 = 3.0;
 /// Minimum width of a clip or bar (px) so it stays visible when far zoomed out
 const BAR_MIN: f32 = 1.5;
+/// Gap (px) drawn at the end of every clip, so clips that touch are told apart. Display only:
+/// hits, trimming, snapping and times use the real end.
+const CLIP_GAP: f32 = 2.0;
+
+/// Visible area of the clip whose real area is `cr`. The start stays, film strip and waveform hang
+/// on it. The gap is whole physical pixels, so it keeps its width while scrolling; narrow clips give
+/// up at most about a quarter, those shown as plain bars nothing.
+fn shown_rect(cr: Rect, ppp: f32) -> Rect {
+    let w = cr.width();
+    let gap = if w < TINY_PX { 0.0 } else { round_px((w * 0.25).min(CLIP_GAP), ppp) };
+    Rect::from_min_max(cr.min, pos2(cr.right() - gap, cr.bottom()))
+}
+
+/// Height of the waveform at the bottom of a video clip whose picture area is `body_h` high: at most
+/// 13 px up to the main track at normal height, on taller tracks the same share as there.
+fn video_wave_h(body_h: f32) -> f32 {
+    (body_h * 0.32).min(13.0 * (body_h / (MAIN_ROW_H - BAND_H)).max(1.0))
+}
 
 /// Attach narrow clip `r` to the running bar (touches it and same colour), otherwise return the
 /// old bar for drawing and start anew with `r`.
@@ -1344,6 +1378,13 @@ fn head_galleys(h: &mut Head, ctx: &egui::Context, room: f32, body_room: f32) ->
     // do not even output empty texts as a shape
     let some = |g: &std::sync::Arc<egui::Galley>| (!g.text().is_empty()).then(|| g.clone());
     (h.shown.as_ref().and_then(|s| some(&s.1)), h.body_shown.as_ref().and_then(|b| some(&b.1)))
+}
+
+/// „Crop“ in the toolbar at `room` px of free width before it: (show it, with its label). The five
+/// icons after it and the toggles always stay; the label must not cost the zoom slider its room
+/// (see [`toolbar_room`]).
+fn crop_room(room: f32) -> (bool, bool) {
+    (room >= 345.0, room >= 570.0)
 }
 
 /// Right group of the toolbar at `room` px of free width: (show zoom slider, show zoom buttons).
@@ -1501,6 +1542,19 @@ impl App {
             }
             if theme::icon_text_button(ui, icon::TRASH, "Delete", with_key("Delete", &self.key_of("delete")), sel).clicked() {
                 self.delete_selected();
+            }
+            let (show, label) = crop_room(ui.available_width());
+            if show {
+                let (on, tip) = (self.action_enabled("crop"), with_key("Crop~verb", &self.key_of("crop")));
+                let r = if label {
+                    theme::icon_text_button(ui, icon::CROP, "Crop~verb", tip, on)
+                } else {
+                    theme::icon_button(ui, icon::CROP, tip, on, false)
+                };
+                if r.clicked() {
+                    let ctx = ui.ctx().clone();
+                    self.run_action(&ctx, "crop");
+                }
             }
             ui.add(egui::Separator::default().vertical().spacing(10.0));
             let video_sel = self.selected.and_then(|s| self.project.find_clip(s)).is_some_and(|(_, c)| matches!(c.content, ClipContent::Media { kind: MediaKind::Video, .. }));
@@ -2924,12 +2978,13 @@ impl App {
             if !clip_visible(cr, lanes_clip) {
                 continue;
             }
+            let (end, cr) = (cr.right(), shown_rect(cr, ui.ctx().pixels_per_point()));
             let mut q = p.clone();
             q.multiply_opacity(fade_alpha((now_s - g.t0) as f32, fast, false));
             let rooms = clip_rooms(cr, lanes_clip, false);
             let mut h = make_head(ui.ctx(), &mut self.timeline.cache.kern, &g.clip, &self.project, None);
             let labels = head_galleys(&mut h, ui.ctx(), rooms.1, rooms.2);
-            self.draw_clip(&q, &g.clip, &g.track, cr, lanes_clip, rect.right(), x0, false, false, rooms.0, labels, None);
+            self.draw_clip(&q, &g.clip, &g.track, cr, end, lanes_clip, rect.right(), x0, false, false, rooms.0, labels, None);
         }
         for row in rows.iter().filter(|r| r.track != REC_ROW) {
             let tr = &tracks[row.track];
@@ -2969,6 +3024,8 @@ impl App {
                 if let Some((b, col)) = bar.take() {
                     p.rect_filled(b, 1.0, col);
                 }
+                // from here on `cr` is the visible area, `end` the real end of the clip
+                let (end, cr) = (cr.right(), shown_rect(cr, ui.ctx().pixels_per_point()));
                 let live = self.live.as_ref().is_some_and(|l| l.id == c0.id);
                 let missing = matches!(&c0.content, ClipContent::Media { media, .. } if self.timeline.cache.missing.contains(media));
                 let rooms = clip_rooms(cr, lanes_clip, missing);
@@ -3019,7 +3076,7 @@ impl App {
                     }
                     None => &p,
                 };
-                self.draw_clip(pc, &c, tr, cr, lanes_clip, rect.right(), x0, is_ghost, missing, rooms.0, labels, w);
+                self.draw_clip(pc, &c, tr, cr, end, lanes_clip, rect.right(), x0, is_ghost, missing, rooms.0, labels, w);
                 self.proxy_line(ctx, pc, &c, cr);
                 self.compound_line(pc, &c, cr);
                 self.agent_glow(pc, cr, c.id, now_s);
@@ -3030,10 +3087,11 @@ impl App {
                 }
                 if has_audio(&c)
                     && !is_ghost
-                    && cr.width() >= 24.0
+                    && end - cr.left() >= 24.0
                     && (hovered_clip == Some(c.id) || audio_drag.is_some())
                 {
-                    let body = Rect::from_min_max(pos2(cr.left(), cr.top() + BAND_H), cr.max);
+                    // up to the real end, like the hit areas of the handles
+                    let body = Rect::from_min_max(pos2(cr.left(), cr.top() + BAND_H), pos2(end, cr.bottom()));
                     let ap = p.with_clip_rect(body.intersect(lanes_clip));
                     let vy = vol_y(body, c.volume_db);
                     let under = pointer.and_then(audio_hit);
@@ -3042,7 +3100,7 @@ impl App {
                     };
                     let strong = hot(AudioHandle::Volume);
                     ap.line_segment(
-                        [pos2(body.left(), vy), pos2(body.right(), vy)],
+                        [pos2(body.left(), vy), pos2(cr.right(), vy)],
                         Stroke::new(
                             if strong { 2.0_f32 } else { 1.2 },
                             if strong { Color32::WHITE } else { Color32::from_white_alpha(170) },
@@ -3130,7 +3188,7 @@ impl App {
                         for kt in c.keyframes.times() {
                             let shown = moving.filter(|m| near(m.0, kt)).map_or(kt, |m| m.1);
                             let kx = tx(s + shown.as_secs_f64());
-                            if kx >= cr.left() && kx <= cr.right() {
+                            if kx >= cr.left() && kx <= end {
                                 let sel = picked.is_some_and(|k| near(k, kt));
                                 let hot = sel || key_hover.is_some_and(|k| near(k, kt));
                                 let here = (self.playhead - c.start - kt).0.abs() < 20_000;
@@ -3664,6 +3722,7 @@ impl App {
         self.playhead = t.snap_to_frame(fps);
     }
 
+    /// `cr`: visible area ([`shown_rect`]); `end`: x of the real end, which times are drawn against
     #[allow(clippy::too_many_arguments)]
     fn draw_clip(
         &self,
@@ -3671,6 +3730,7 @@ impl App {
         c: &Clip,
         tr: &Track,
         cr: Rect,
+        end: f32,
         lanes_clip: Rect,
         right: f32,
         x0: f32,
@@ -3715,8 +3775,8 @@ impl App {
                 crate::navigate::marker_color(l).gamma_multiply(0.85),
             );
         }
-        let body = Rect::from_min_max(pos2(cr.left(), band.bottom()), cr.max);
-        let inner = p.with_clip_rect(body.intersect(lanes_clip));
+        let body = Rect::from_min_max(pos2(cr.left(), band.bottom()), pos2(end, cr.bottom()));
+        let inner = p.with_clip_rect(body.intersect(cr).intersect(lanes_clip));
         if let ClipContent::Media { media, kind: mk } = &c.content {
             if matches!(mk, MediaKind::Video | MediaKind::Image) {
                 if let Some(tex) = self.thumbs.get(media) {
@@ -3755,7 +3815,7 @@ impl App {
                 let wave_h = if audio {
                     body.height() - 4.0
                 } else {
-                    (body.height() * 0.32).min(13.0)
+                    video_wave_h(body.height())
                 };
                 let base = body.bottom() - 2.0;
                 let wcol = if audio {
@@ -3861,7 +3921,7 @@ impl App {
             let bx = x0 + (((b.as_secs_f64() - self.timeline.scroll) as f32) * pps)
                 - (cr.left()
                     - (x0 + ((c.start.as_secs_f64() - self.timeline.scroll) as f32) * pps));
-            if bx >= cr.left() && bx <= cr.right() {
+            if bx >= cr.left() && bx <= end {
                 inner.circle_filled(
                     pos2(bx, cr.bottom() - 4.0),
                     2.2,
@@ -4445,6 +4505,75 @@ mod tests {
         assert_eq!(toolbar_room(150.0), (false, false));
     }
 
+    /// „Crop“ in the toolbar: with a label where there is room, otherwise only the icon and still
+    /// clear of the right group, gone in a very narrow one; a click opens the Basic tab. A side button pressed and released
+    /// while a clip is dragged scrolls the view and does not end the drag.
+    #[test]
+    fn crop_button_and_side_button_during_a_drag() {
+        use egui::{Event, PointerButton};
+        let (p, ids) = lanes(Rational::new(30, 1), false, &[(TrackKind::Video, true, &[(1.0, 4.0)])]);
+        let id = ids[0][0];
+        let ctx = egui::Context::default();
+        let mut app = crate::saving::tests::test_app_with(ctx.clone());
+        app.set_doc(p);
+        app.select_only(Some(id));
+        let mut t = 0.0;
+        let mut step = |app: &mut App, w: f32, events: Vec<Event>| {
+            t += 0.02;
+            let mut raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w, 1000.0))), time: Some(t), events, ..Default::default() };
+            eframe::App::raw_input_hook(app, &ctx, &mut raw);
+            let out = ctx.run(raw, |ctx| {
+                app.shortcuts(ctx);
+                egui::TopBottomPanel::bottom("tl").exact_height(bench::PANEL_H).show(ctx, |ui| app.timeline_panel(ui));
+            });
+            let texts: Vec<(String, Pos2)> = out.shapes.iter().filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.pos)),
+                _ => None,
+            }).collect();
+            texts
+        };
+        let btn = |pos, button, pressed| Event::PointerButton { pos, button, pressed, modifiers: Default::default() };
+        step(&mut app, 640.0, vec![]);
+        assert!(!step(&mut app, 640.0, vec![]).iter().any(|t| t.0.starts_with(icon::CROP)));
+        for (w, label) in [(740.0, false), (900.0, false), (1000.0, true), (1600.0, true)] {
+            step(&mut app, w, vec![]);
+            let texts = step(&mut app, w, vec![]);
+            let at = |s: &str| texts.iter().find(|t| t.0.starts_with(s)).unwrap_or_else(|| panic!("{s} at {w}")).clone();
+            let crop = at(icon::CROP);
+            assert_eq!(crop.0.contains("Crop"), label, "{w}: {}", crop.0);
+            assert!(at(icon::WAVEFORM).1.x + 20.0 < at(icon::MICROPHONE).1.x, "{w}: the groups do not overlap");
+            app.clip_tab = crate::app::ClipTab::Smart;
+            let c = crop.1 + vec2(5.0, 5.0);
+            step(&mut app, w, vec![Event::PointerMoved(c)]);
+            step(&mut app, w, vec![btn(c, PointerButton::Primary, true)]);
+            step(&mut app, w, vec![btn(c, PointerButton::Primary, false)]);
+            assert!(app.clip_tab == crate::app::ClipTab::Basic, "{w}: clicked");
+        }
+
+        (app.timeline.pps, app.timeline.scroll) = (100.0, 0.0);
+        let y = {
+            let m = &app.timeline.motion;
+            let (top, h) = m.rows[&m.order[0]];
+            top + h * 0.5
+        };
+        let at = |dx: f32| pos2(HEADER_W + 300.0 + dx, y);
+        step(&mut app, 1600.0, vec![Event::PointerMoved(at(0.0))]);
+        step(&mut app, 1600.0, vec![btn(at(0.0), PointerButton::Primary, true)]);
+        step(&mut app, 1600.0, vec![Event::PointerMoved(at(30.0))]);
+        step(&mut app, 1600.0, vec![Event::PointerMoved(at(40.0))]);
+        assert!(!matches!(app.timeline.drag, Drag::None), "a clip drag runs");
+        let before = app.timeline.scroll;
+        step(&mut app, 1600.0, vec![btn(at(40.0), PointerButton::Extra2, true)]);
+        step(&mut app, 1600.0, vec![]);
+        step(&mut app, 1600.0, vec![btn(at(40.0), PointerButton::Extra2, false)]);
+        step(&mut app, 1600.0, vec![]);
+        assert!(app.timeline.scroll > before, "scrolled");
+        assert!(!matches!(app.timeline.drag, Drag::None), "the drag goes on");
+        step(&mut app, 1600.0, vec![btn(at(40.0), PointerButton::Primary, false)]);
+        step(&mut app, 1600.0, vec![]);
+        assert!(matches!(app.timeline.drag, Drag::None));
+    }
+
     #[test]
     fn volume_line_round_trip() {
         let body = Rect::from_min_size(pos2(0.0, 100.0), vec2(200.0, 60.0));
@@ -4938,6 +5067,102 @@ mod tests {
         assert_eq!(merge_bar(&mut bar, r(20.0, 21.5), red), Some((r(10.0, 13.5), red)), "gap: old bar finished");
         assert_eq!(merge_bar(&mut bar, r(21.0, 22.5), blue), Some((r(20.0, 21.5), red)), "other colour");
         assert_eq!(bar, Some((r(21.0, 22.5), blue)));
+    }
+
+    #[test]
+    fn shown_clip_ends_before_the_next_one() {
+        let r = |a: f32, w: f32| Rect::from_min_max(pos2(a, 0.0), pos2(a + w, 10.0));
+        assert_eq!(shown_rect(r(10.0, 100.0), 1.0), r(10.0, 98.0));
+        // whole physical pixels at every scaling, the same wherever the clip lies
+        for ppp in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            let px = (100.0 - shown_rect(r(0.0, 100.0), ppp).width()) * ppp;
+            assert!((px - px.round()).abs() < 1e-3 && px >= 2.0, "{px} px at {ppp}");
+            // from the narrowest clip on: starts in place, stays visible, never wider than it is
+            let mut w = BAR_MIN;
+            while w < 40.0 {
+                let s = shown_rect(r(7.3, w), ppp);
+                assert_eq!(s.min, r(7.3, w).min);
+                assert!(s.width() >= BAR_MIN - 1e-3 && s.width() <= w + 1e-3, "{w} px -> {} at {ppp}", s.width());
+                assert!(w < TINY_PX + 0.1 || s.right() < r(7.3, w).right(), "{w} px has a gap at {ppp}");
+                w += 0.1;
+            }
+        }
+        assert_eq!(shown_rect(r(10.0, 2.0), 1.0), r(10.0, 2.0), "plain bars merge, no gap");
+    }
+
+    #[test]
+    fn video_waveform_grows_with_the_track() {
+        let h = |row: f32, f: f32| (video_wave_h(row * f - BAND_H) * 10.0).round() / 10.0;
+        // small, normal, large, extra large
+        assert_eq!([0.7, 1.0, 1.5, 2.2].map(|f| h(MAIN_ROW_H, f)), [8.5, 13.0, 21.6, 33.6]);
+        assert_eq!([0.7, 1.0, 1.5, 2.2].map(|f| h(ROW_H, f)), [3.1, 6.4, 11.8, 18.0]);
+    }
+
+    /// Drawn frame: two touching clips show the gap, and the cached waveform follows the track height
+    #[test]
+    fn touching_clips_are_drawn_apart_and_waveform_follows_height() {
+        let ctx = egui::Context::default();
+        let mut app = crate::saving::tests::test_app_with(ctx.clone());
+        let m = MediaRef {
+            id: MediaId::new(),
+            path: "none.mp4".into(),
+            kind: MediaKind::Video,
+            duration: Time::from_secs_f64(60.0),
+            width: 1920,
+            height: 1080,
+            fps: None,
+            has_audio: true,
+            audio_streams: 1,
+            video_codec: None,
+            audio_codec: None,
+            has_alpha: false,
+        };
+        let mut p = Project::new("Gap");
+        let mut t = Track::new(TrackKind::Video);
+        t.main = true;
+        for i in 0..2 {
+            let content = ClipContent::Media { media: m.id, kind: MediaKind::Video };
+            t.clips.push(Clip::new(content, Time::from_secs_f64(i as f64 * 3.0), Time::from_secs_f64(3.0)));
+        }
+        let (track, first) = (t.id, t.clips[0].id);
+        app.waves.insert((m.id, 0), vec![1.0; 60 * WAVE_PER_SEC as usize]);
+        p.media.push(m);
+        p.timeline.tracks.push(t);
+        app.set_doc(p);
+        let mut time = 0.0;
+        // a second of frames, so every movement has ended: areas of the clips, height of the waveform
+        let mut settle = |app: &mut App| {
+            let mut out = None;
+            for _ in 0..60 {
+                time += 1.0 / 60.0;
+                let raw = egui::RawInput { time: Some(time), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 600.0))), ..Default::default() };
+                out = Some(ctx.run(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| app.timeline_panel(ui));
+                }));
+                app.sync_project();
+            }
+            let col = theme::clip_color(TrackKind::Video);
+            let mut clips: Vec<Rect> = out.unwrap().shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.fill == col && r.rect.height() > BAND_H => Some(r.rect),
+                _ => None,
+            }).collect();
+            clips.sort_by(|a, b| a.left().total_cmp(&b.left()));
+            (clips, app.timeline.cache.waves[&first].1.calc_bounds().height())
+        };
+        let mut waves = Vec::new();
+        for height in [1.0, 1.5, 2.2] {
+            app.apply(EditOp::SetTrackView { track, collapsed: false, height });
+            app.sync_project();
+            let (clips, wave) = settle(&mut app);
+            assert_eq!(clips.len(), 2, "{clips:?}");
+            assert!((clips[1].left() - clips[0].right() - CLIP_GAP).abs() < 0.01, "{clips:?}");
+            assert!((clips[1].left() - clips[0].left() - 3.0 * app.timeline.pps).abs() < 0.01, "starts stay in place");
+            waves.push(wave);
+        }
+        // up to 1 px of smoothing at the ends of the bars
+        for (w, want) in waves.iter().zip([13.0, 21.6, 33.6]) {
+            assert!((w - want).abs() <= 1.5, "{waves:?}");
+        }
     }
 
     #[test]

@@ -925,7 +925,7 @@ Premiere-like	Premiere-ähnlich
 Resolve-like	Resolve-ähnlich
 Press a key …	Taste drücken …
 Restore default	Standard wiederherstellen
-Also: Ctrl+C / X / V copy, cut, paste · Ctrl+wheel zooms the timeline · Shift+wheel scrolls horizontally · Alt+Shift+Z fits the player	Außerdem: Strg+C / X / V kopieren, ausschneiden, einfügen · Strg+Mausrad zoomt die Zeitleiste · Umschalt+Mausrad scrollt waagerecht · Alt+Umschalt+Z passt den Player ein
+Also: Ctrl+C / X / V copy, cut, paste · Ctrl+wheel zooms the timeline · Shift+wheel scrolls horizontally · Alt+Shift+Z fits the player · The side buttons of the mouse can be assigned like keys	Außerdem: Strg+C / X / V kopieren, ausschneiden, einfügen · Strg+Mausrad zoomt die Zeitleiste · Umschalt+Mausrad scrollt waagerecht · Alt+Umschalt+Z passt den Player ein · Die Seitentasten der Maus lassen sich wie Tasten belegen
 Loop on	Schleife an
 Loop off	Schleife aus
 In/Out range only ({} – {})	Nur In/Out-Bereich ({} – {})
@@ -1831,6 +1831,9 @@ Search commands	Befehl suchen
 Previous frame	Ein Bild zurück
 Next frame	Ein Bild vor
 Crop	Zuschnitt
+Crop~verb	Zuschneiden
+Scroll timeline left	Zeitleiste nach links scrollen
+Scroll timeline right	Zeitleiste nach rechts scrollen
 Left	Links
 Right	Rechts
 Bottom	Unten

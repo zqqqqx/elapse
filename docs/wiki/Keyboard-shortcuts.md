@@ -37,6 +37,7 @@ These are the defaults of the **Elapse** preset.
 | <kbd>I</kbd> / <kbd>O</kbd> | Set In / Out point |
 | <kbd>R</kbd> | Record a voiceover |
 | <kbd>Ctrl</kbd> + mouse wheel | Zoom the timeline |
+| Mouse side buttons (back / forward) | Scroll the timeline left / right; hold to keep scrolling |
 
 ## Project
 
@@ -54,4 +55,4 @@ In a value field, <kbd>Enter</kbd> applies what you typed and <kbd>Esc</kbd> dis
 
 ![Keyboard shortcuts in the settings](https://raw.githubusercontent.com/zqqqqx/elapse/main/docs/images/settings-shortcuts.jpg)
 
-**Settings → Keyboard shortcuts.** Click the field next to an action and press the new key. Every command of the menu and the Quick Actions is listed and can get a key of its own. Three presets are included: **Elapse**, **Premiere-like** and **Resolve-like**, for hands that are used to those editors. The arrow at the top right restores the defaults.
+**Settings → Keyboard shortcuts.** Click the field next to an action and press the new key or a side button of the mouse. Every command of the menu and the Quick Actions is listed and can get a key of its own. Three presets are included: **Elapse**, **Premiere-like** and **Resolve-like**, for hands that are used to those editors. The arrow at the top right restores the defaults.

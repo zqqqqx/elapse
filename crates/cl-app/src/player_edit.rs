@@ -7,7 +7,7 @@
 //! - bars in the middle of the edges (image, video, element) crop
 //! - only a preview while dragging; exactly one undo step on release
 
-use cl_core::{ClipContent, ClipId, Crop, EditOp, Transform};
+use cl_core::{ClipContent, ClipId, Crop, EditOp, MediaKind, Transform};
 use eframe::egui::{self, pos2, vec2, Color32, Pos2, Rect, Stroke, Vec2};
 
 use crate::app::App;
@@ -136,6 +136,8 @@ pub struct Gizmo {
     /// Active guides (project pixels relative to the frame center): vertical at x, horizontal at y
     guides_x: Vec<f32>,
     guides_y: Vec<f32>,
+    /// „Crop“ was called for this clip: its handles stay visible until the pointer comes into the player
+    pinned: Option<ClipId>,
 }
 
 /// Axis-aligned hull of the visible (cropped, rotated) area relative to
@@ -177,6 +179,41 @@ const HANDLE: f32 = 9.0;
 const SNAP_PX: f32 = 10.0;
 
 impl App {
+    /// The selected clip if it can be cropped: a video or an image
+    pub fn crop_target(&self) -> Option<ClipId> {
+        self.selected.filter(|s| {
+            self.project
+                .find_clip(*s)
+                .is_some_and(|(_, c)| matches!(c.content, ClipContent::Media { kind: MediaKind::Video | MediaKind::Image, .. }))
+        })
+    }
+
+    /// Lead to the crop of the selected clip: its sliders in the inspector and the bars in the player.
+    pub fn start_crop(&mut self, ctx: &egui::Context) {
+        let Some(c) = self.crop_target().and_then(|id| self.clip_view(id)) else {
+            return;
+        };
+        self.commit_live();
+        self.selected_transition = None;
+        self.clip_tab = crate::app::ClipTab::Basic;
+        // a tool that picks something in the player hides the handles
+        self.pick = None;
+        self.roto_watch(ctx);
+        // the large player hides the inspector, a zoomed one the edges
+        self.player_max = false;
+        if self.player_zoom > 1.0 {
+            self.player_zoom = 1.0;
+            self.player_pan = egui::Vec2::ZERO;
+        }
+        // the player only shows the clip with the playhead on it
+        if !self.playhead_in(&c) {
+            let last = c.end().step_frames(self.project.settings.fps, -1).max(c.start);
+            self.playhead = if self.playhead < c.start { c.start } else { last };
+        }
+        self.gizmo.pinned = Some(c.id);
+        self.crop_focus = Some(c.id);
+    }
+
     /// Handles mouse input in the player and draws the edit frame.
     /// `regions` from bottom to top; `px_per_unit` = screen pixels per project pixel.
     pub fn player_interact(
@@ -412,10 +449,13 @@ impl App {
 
         // Frame + handles of the selected element: only while the pointer is in the player
         // (or dragging), otherwise fade out softly – the selection itself stays
+        if resp.contains_pointer() || self.gizmo.pinned != self.selected {
+            self.gizmo.pinned = None;
+        }
         let show = theme::fade(
             ui.ctx(),
             egui::Id::new("gizmo-visible"),
-            resp.contains_pointer() || self.gizmo.drag.is_some(),
+            resp.contains_pointer() || self.gizmo.drag.is_some() || self.gizmo.pinned.is_some(),
             theme::MOTION,
         );
         let mut painter = painter;
@@ -681,6 +721,102 @@ mod tests {
             (c.x - 90.0).abs() < 0.01 && (c.y - 150.0).abs() < 0.01,
             "{c:?}"
         );
+    }
+
+    /// „Crop“: only with a selected video or image clip. It opens the Basic tab at the section, puts
+    /// the playhead on the clip and shows the handles until the pointer has been in the player.
+    #[test]
+    fn crop_action_leads_to_the_sliders_and_handles() {
+        use crate::app::ClipTab;
+        use cl_core::{Clip, MediaId, Project, TextStyle, Time, Track, TrackKind};
+        let s = Time::from_secs_f64;
+        let mut app = crate::saving::tests::test_app();
+        let mut p = Project::new("Crop");
+        let media = |kind| ClipContent::Media { media: MediaId::new(), kind };
+        let mut ids = Vec::new();
+        for (track, content) in [
+            (TrackKind::Video, media(MediaKind::Video)),
+            (TrackKind::Video, media(MediaKind::Image)),
+            (TrackKind::Audio, media(MediaKind::Audio)),
+            (TrackKind::Text, ClipContent::Text(TextStyle::default())),
+        ] {
+            let mut t = Track::new(track);
+            let c = Clip::new(content, s(2.0), s(3.0));
+            ids.push(c.id);
+            t.clips.push(c);
+            p.timeline.tracks.push(t);
+        }
+        app.set_doc(p);
+        let ctx = egui::Context::default();
+        assert!(!app.action_enabled("crop"), "nothing selected");
+        for id in &ids[2..] {
+            app.select_only(Some(*id));
+            app.clip_tab = ClipTab::Animation;
+            assert!(!app.action_enabled("crop"));
+            app.run_action(&ctx, "crop");
+            assert!(app.clip_tab == ClipTab::Animation && app.gizmo.pinned.is_none(), "nothing happens");
+        }
+        for (id, from, to) in [(ids[0], 0.0, s(2.0)), (ids[1], 9.0, s(5.0).step_frames(app.project.settings.fps, -1)), (ids[0], 3.0, s(3.0))] {
+            app.select_only(Some(id));
+            (app.clip_tab, app.player_max, app.playhead) = (ClipTab::Smart, true, s(from));
+            app.pick = Some(crate::pro::Pick::Censor(id));
+            assert!(app.action_enabled("crop"));
+            app.run_action(&ctx, "crop");
+            assert!(app.clip_tab == ClipTab::Basic && !app.player_max && app.pick.is_none());
+            assert_eq!((app.playhead, app.gizmo.pinned, app.crop_focus), (to, Some(id), Some(id)));
+        }
+
+        // a low inspector scrolls to the section
+        let id = ids[0];
+        let area = Rect::from_min_size(Pos2::ZERO, vec2(320.0, 260.0));
+        let mut time = 0.0;
+        let mut inspector = |app: &mut App| {
+            time += 0.1;
+            let raw = egui::RawInput { screen_rect: Some(area), time: Some(time), ..Default::default() };
+            let out = ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| app.inspector_panel(ui));
+            });
+            out.shapes.iter().find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text() == "Crop" && c.clip_rect.contains(t.pos) => Some(t.pos.y),
+                _ => None,
+            })
+        };
+        app.crop_focus = None;
+        assert_eq!((0..10).filter_map(|_| inspector(&mut app)).last(), None, "out of sight before");
+        app.run_action(&ctx, "crop");
+        (0..20).for_each(|_| {
+            inspector(&mut app);
+        });
+        assert!(inspector(&mut app).is_some(), "in view");
+        assert_eq!(app.crop_focus, None, "scrolls only once");
+
+        // the player shows the handles without the pointer, until it has been there
+        let r = Region { clip: id, ..region(pos2(160.0, 120.0), vec2(200.0, 100.0), 0.0, Crop::default()) };
+        let mut time = 10.0;
+        let mut bars = |app: &mut App, at: Option<Pos2>| {
+            let mut n = 0;
+            for _ in 0..10 {
+                time += 0.1;
+                let events = vec![at.map_or(egui::Event::PointerGone, egui::Event::PointerMoved)];
+                let raw = egui::RawInput { screen_rect: Some(area), time: Some(time), events, ..Default::default() };
+                let out = ctx.run(raw, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let (rect, resp) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+                        app.player_interact(ui, &resp, rect, 1.0, &[r]);
+                    });
+                });
+                n = out.shapes.iter().filter(|c| matches!(&c.shape, egui::Shape::LineSegment { stroke, .. } if stroke.width == 4.0)).count();
+            }
+            n
+        };
+        assert_eq!(bars(&mut app, None), 4, "one bar per edge");
+        assert_eq!(bars(&mut app, Some(pos2(160.0, 120.0))), 4, "pointer in the player");
+        assert_eq!(bars(&mut app, None), 0, "then as usual");
+        app.run_action(&ctx, "crop");
+        assert_eq!(bars(&mut app, None), 4);
+        app.select_only(Some(ids[1]));
+        assert_eq!(bars(&mut app, None), 0, "another clip");
+        assert_eq!(app.gizmo.pinned, None);
     }
 
     fn region(center: Pos2, size: Vec2, angle: f32, crop: Crop) -> Region {

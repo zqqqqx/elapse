@@ -3412,6 +3412,73 @@ mod tests {
         assert!(px(160, 90)[0] > 150 && px(160, 90)[1] < 90, "red box stays: {:?}", px(160, 90));
     }
 
+    /// Color key in a real export: for every key colour the export shows what the preview shows,
+    /// the key gone and skin opaque, as alpha over a lower clip and with a background colour.
+    #[test]
+    fn color_key_exports_like_the_preview() {
+        if !cl_media::test_tools() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let make = |name: &str, src: &str| {
+            let path = dir.path().join(name);
+            let vf = "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709";
+            let st = cl_media::ffmpeg_command().unwrap().args(["-v", "error", "-y", "-f", "lavfi", "-i", src, "-vf", vf, "-c:v", "ffv1"]).arg(&path).status().unwrap();
+            assert!(st.success(), "{name}");
+            cl_media::probe(&path).unwrap()
+        };
+        const TEAL: [u8; 3] = [0, 160, 160];
+        let below = make("below.mkv", "color=0x00a0a0:s=320x64:r=30:d=0.5,format=rgb24");
+        let mut fails = Vec::new();
+        for color in [[0x00, 0xb1, 0x40], [0x00, 0x47, 0xbb], [0xe0, 0x20, 0x20], [0xe0, 0xe0, 0x20], [0xff; 3], [0; 3]] {
+            let [r, g, b] = color;
+            let name = format!("{r:02x}{g:02x}{b:02x}");
+            // key | skin | gray | blue | key
+            let src = format!(
+                "color=0x{name}:s=320x64:r=30:d=0.5,format=rgb24,drawbox=x=64:y=0:w=64:h=64:color=0xd8a080:t=fill,\
+                 drawbox=x=128:y=0:w=64:h=64:color=0x808080:t=fill,drawbox=x=192:y=0:w=64:h=64:color=0x3050b0:t=fill"
+            );
+            let m = make(&format!("{name}.mkv"), &src);
+            for person in [None, Some(PersonFx::ColorBackground { color: TEAL })] {
+                let mut p = Project::new("Key");
+                (p.settings.width, p.settings.height, p.settings.fps) = (320, 64, Rational::new(30, 1));
+                p.media.extend([below.clone(), m.clone()]);
+                let clip = |m: &MediaRef| Clip::new(ClipContent::Media { media: m.id, kind: MediaKind::Video }, Time::ZERO, m.duration);
+                let mut c = clip(&m);
+                c.fx.chroma = Some(ChromaKey { color, ..Default::default() });
+                c.fx.person = person.clone();
+                for c in [clip(&below), c.clone()] {
+                    let mut t = Track::new(TrackKind::Video);
+                    t.clips.push(c);
+                    p.timeline.tracks.push(t);
+                }
+                let out = dir.path().join(format!("{name}-{}.mp4", person.is_some()));
+                let job = build(&p, &ExportSettings::from_project(&p), &no_fonts, &out).unwrap();
+                run(&job, Arc::new(AtomicBool::new(false)), |_| {}).unwrap();
+                let at = Time::from_secs_f64(0.2);
+                let export = cl_media::decode_frame(&out, at, 320, 64).unwrap().data;
+                let graph = cl_fx::preview_graph(&c, 320, 64, 0.2, None, None).unwrap();
+                let preview = cl_media::decode_frame_fx(&m.path, at, 320, 64, Some(&graph)).unwrap().data;
+                for (i, part) in ["key", "skin", "gray", "blue", "key"].into_iter().enumerate() {
+                    let k = (32 * 320 + i * 64 + 32) * 4;
+                    let (e, v) = (&export[k..k + 3], &preview[k..k + 4]);
+                    // the preview's picture over the lower clip
+                    let a = v[3] as f32 / 255.0;
+                    let shown: Vec<u8> = (0..3).map(|j| (v[j] as f32 * a + TEAL[j] as f32 * (1.0 - a)).round() as u8).collect();
+                    let near = |want: &[u8]| (0..3).all(|j| e[j].abs_diff(want[j]) <= 8);
+                    let want: Option<&[u8]> = match part {
+                        "key" => Some(&TEAL),
+                        "skin" => Some(&[0xd8, 0xa0, 0x80]),
+                        _ => None,
+                    };
+                    if !near(&shown) || want.is_some_and(|w| !near(w)) {
+                        fails.push(format!("key {name}, background {}: {part} export {e:?}, preview {shown:?} (alpha {}), want {want:?}", person.is_some(), v[3]));
+                    }
+                }
+            }
+        }
+        assert!(fails.is_empty(), "{}", fails.join("\n"));
+    }
     /// Bug (window test): the preview applied the mask at about twice the clip time – the mask
     /// stream started at 0 while the picture carried the clip time, and `alphamerge` pairs by time.
     /// A mask whose white bar moves 3 px per frame tells which mask frame was used: still frames,

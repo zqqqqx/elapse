@@ -8,11 +8,43 @@ use eframe::egui::{self, Key, Modifiers, RichText};
 use crate::app::App;
 use crate::theme;
 
-/// A key combination.
+/// What a shortcut is bound to: a key or a side button of the mouse. The other mouse buttons
+/// belong to the widgets and cannot be bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trigger {
+    Key(Key),
+    Back,
+    Forward,
+}
+
+impl Trigger {
+    /// winit's „Back“ arrives as `Extra1`, „Forward“ as `Extra2`; `None` for the other buttons
+    pub fn from_button(b: egui::PointerButton) -> Option<Self> {
+        match b {
+            egui::PointerButton::Extra1 => Some(Self::Back),
+            egui::PointerButton::Extra2 => Some(Self::Forward),
+            _ => None,
+        }
+    }
+}
+
+impl From<Key> for Trigger {
+    fn from(k: Key) -> Self {
+        Self::Key(k)
+    }
+}
+
+impl PartialEq<Key> for Trigger {
+    fn eq(&self, k: &Key) -> bool {
+        *self == Self::Key(*k)
+    }
+}
+
+/// A key combination (or a side button of the mouse with modifiers).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Chord {
     pub mods: Modifiers,
-    pub key: Key,
+    pub key: Trigger,
 }
 
 impl Chord {
@@ -24,12 +56,14 @@ impl Chord {
                 "ctrl" | "cmd" => mods |= Modifiers::COMMAND,
                 "shift" => mods |= Modifiers::SHIFT,
                 "alt" => mods |= Modifiers::ALT,
-                _ => key = Key::from_name(part),
+                "mouseback" | "mouse back" => key = Some(Trigger::Back),
+                "mouseforward" | "mouse forward" => key = Some(Trigger::Forward),
+                _ => key = Key::from_name(part).map(Trigger::Key),
             }
         }
         // „Ctrl++“ = plus
         if key.is_none() && s.ends_with("++") {
-            key = Some(Key::Plus);
+            key = Some(Key::Plus.into());
         }
         Some(Self { mods, key: key? })
     }
@@ -48,16 +82,20 @@ impl Chord {
         }
         v.push(
             match self.key {
-                Key::Space => "Space",
-                Key::Delete => "Del",
-                Key::Home => "Home",
-                Key::End => "End",
-                Key::ArrowLeft => "←",
-                Key::ArrowRight => "→",
-                Key::ArrowUp => "↑",
-                Key::ArrowDown => "↓",
-                Key::Comma => ",",
-                k => k.name(),
+                Trigger::Back => "Mouse back",
+                Trigger::Forward => "Mouse forward",
+                Trigger::Key(k) => match k {
+                    Key::Space => "Space",
+                    Key::Delete => "Del",
+                    Key::Home => "Home",
+                    Key::End => "End",
+                    Key::ArrowLeft => "←",
+                    Key::ArrowRight => "→",
+                    Key::ArrowUp => "↑",
+                    Key::ArrowDown => "↓",
+                    Key::Comma => ",",
+                    k => k.name(),
+                },
             }
             .to_string(),
         );
@@ -76,7 +114,11 @@ impl Chord {
         if self.mods.shift {
             v.push("Shift");
         }
-        v.push(self.key.name());
+        v.push(match self.key {
+            Trigger::Back => "MouseBack",
+            Trigger::Forward => "MouseForward",
+            Trigger::Key(k) => k.name(),
+        });
         v.join("+")
     }
 }
@@ -111,6 +153,7 @@ pub const ACTIONS: &[(&str, &str, &[&str])] = &[
         &["Shift+Delete", "Shift+Backspace"],
     ),
     ("delete", "Delete selection", &["Delete", "Backspace"]),
+    ("crop", "Crop~verb", &[]),
     ("nudge_left", "Nudge clip 1 frame left", &["Alt+ArrowLeft"]),
     (
         "nudge_right",
@@ -151,6 +194,9 @@ pub const ACTIONS: &[(&str, &str, &[&str])] = &[
     ("next_edit", "Next edit", &["ArrowDown"]),
     ("home", "Go to start", &["Home"]),
     ("end", "Go to end", &["End"]),
+    // held: keeps scrolling (see `App::scroll_held`)
+    ("scroll_left", "Scroll timeline left", &["MouseBack"]),
+    ("scroll_right", "Scroll timeline right", &["MouseForward"]),
     ("magnet", "Main track magnet", &["P"]),
     ("snap", "Snapping", &["N"]),
     ("voiceover", "Voiceover", &["R"]),
@@ -218,6 +264,15 @@ pub const ACTIONS: &[(&str, &str, &[&str])] = &[
     ("brand_logo", "Insert logo", &[]),
 ];
 
+/// Direction of the actions that scroll the timeline as long as they are held (-1 left, 1 right)
+pub fn scroll_dir(id: &str) -> Option<f64> {
+    match id {
+        "scroll_left" => Some(-1.0),
+        "scroll_right" => Some(1.0),
+        _ => None,
+    }
+}
+
 /// Name of an action (German, `tr()` translates), empty for unknown ones
 pub fn name(id: &str) -> &'static str {
     ACTIONS.iter().find(|a| a.0 == id).map_or("", |a| a.1)
@@ -238,6 +293,7 @@ pub fn icon(id: &str) -> &'static str {
         "del_right" => i::ARROW_LINE_RIGHT,
         "ripple_delete" => i::TRASH_SIMPLE,
         "delete" => i::TRASH,
+        "crop" => i::CROP,
         "copy" => i::COPY,
         "paste" => i::CLIPBOARD_TEXT,
         "paste_attrs" => i::CLIPBOARD,
@@ -411,6 +467,7 @@ impl App {
         ui.add_space(6.0);
         // Recording a new binding
         if let Some(id) = self.capture_key {
+            let side = std::mem::take(&mut self.side_presses).pop();
             let got = ui.ctx().input_mut(|i| {
                 let mut r = None;
                 for e in &i.events {
@@ -421,7 +478,7 @@ impl App {
                         ..
                     } = e
                     {
-                        r = Some((*key, *modifiers));
+                        r = Some((Trigger::Key(*key), *modifiers));
                     }
                 }
                 if r.is_some() {
@@ -429,10 +486,10 @@ impl App {
                 }
                 r
             });
-            if let Some((key, mods)) = got {
+            if let Some((key, mods)) = got.or(side) {
                 match key {
-                    Key::Escape => {}
-                    Key::Delete | Key::Backspace if mods.is_none() => {
+                    Trigger::Key(Key::Escape) => {}
+                    Trigger::Key(Key::Delete | Key::Backspace) if mods.is_none() => {
                         self.settings
                             .shortcuts
                             .insert(id.to_string(), String::new());
@@ -525,7 +582,7 @@ impl App {
                 }
             });
         ui.add_space(8.0);
-        ui.label(RichText::new(crate::tr("Also: Ctrl+C / X / V copy, cut, paste · Ctrl+wheel zooms the timeline · Shift+wheel scrolls horizontally · Alt+Shift+Z fits the player")).small().color(theme::TEXT_DIM()));
+        ui.label(RichText::new(crate::tr("Also: Ctrl+C / X / V copy, cut, paste · Ctrl+wheel zooms the timeline · Shift+wheel scrolls horizontally · Alt+Shift+Z fits the player · The side buttons of the mouse can be assigned like keys")).small().color(theme::TEXT_DIM()));
     }
 }
 
@@ -670,6 +727,86 @@ mod tests {
         assert_eq!(search("", &items, &["weg", "d"]), ["d", "a", "b", "c"]);
     }
 
+    /// The side buttons of the mouse are stored as text like keys, with modifiers, and shown in
+    /// the language of the interface; the other mouse buttons cannot be bound.
+    #[test]
+    fn side_buttons_parse_store_and_label() {
+        use egui::PointerButton as B;
+        for (text, key, label) in [
+            ("MouseBack", Trigger::Back, "Mouse back"),
+            ("MouseForward", Trigger::Forward, "Mouse forward"),
+            ("Ctrl+Alt+Shift+MouseBack", Trigger::Back, "Ctrl+Alt+Shift+Mouse back"),
+        ] {
+            let c = Chord::parse(text).unwrap();
+            assert_eq!((c.key, c.store().as_str(), c.label().as_str()), (key, text, label));
+            assert_eq!(Chord::parse(&c.label()), Some(c));
+            let de = cl_i18n::tr_in(cl_i18n::Lang::De, &c.label());
+            assert!(de.ends_with(if key == Trigger::Back { "Maus zurück" } else { "Maus vor" }), "{de}");
+            assert_eq!(Chord::parse(&de), Some(c), "{de}");
+        }
+        assert_eq!((Trigger::from_button(B::Extra1), Trigger::from_button(B::Extra2)), (Some(Trigger::Back), Some(Trigger::Forward)));
+        for b in [B::Primary, B::Secondary, B::Middle] {
+            assert_eq!(Trigger::from_button(b), None);
+        }
+        for s in ["MouseLeft", "Mouse", "Ctrl+Primary"] {
+            assert_eq!(Chord::parse(s), None, "{s}");
+        }
+    }
+
+    /// Back scrolls left and forward right by default, in every preset and with the bindings of an
+    /// older settings file; an own binding of a side button takes it from the scrolling.
+    #[test]
+    fn side_buttons_scroll_by_default_in_every_preset() {
+        let of = |custom: &BTreeMap<String, String>, id: &str| -> Vec<String> {
+            bindings(custom).into_iter().filter(|(_, a)| *a == id).map(|(c, _)| c.store()).collect()
+        };
+        let mut all: Vec<BTreeMap<String, String>> =
+            PRESETS.iter().map(|p| p.1.iter().map(|(a, k)| (a.to_string(), k.to_string())).collect()).collect();
+        let old: crate::settings::AppSettings = serde_json::from_str(r#"{"shortcuts":{"split":"Ctrl+K","disable":""}}"#).unwrap();
+        assert_eq!(of(&old.shortcuts, "split"), ["Ctrl+K"]);
+        assert!(of(&old.shortcuts, "disable").is_empty());
+        all.push(old.shortcuts);
+        for custom in &all {
+            assert_eq!(of(custom, "scroll_left"), ["MouseBack"]);
+            assert_eq!(of(custom, "scroll_right"), ["MouseForward"]);
+            assert!(of(custom, "crop").is_empty(), "no default key");
+        }
+        let custom = BTreeMap::from([("undo".to_string(), "MouseBack".to_string())]);
+        assert_eq!(of(&custom, "undo"), ["MouseBack"]);
+        assert!(of(&custom, "scroll_left").is_empty());
+    }
+
+    /// Recording a binding takes a side button (with modifiers) and frees it from its former
+    /// action; the left, right and middle button do not end the recording.
+    #[test]
+    fn recording_takes_side_buttons_only() {
+        use egui::{Event, PointerButton as B};
+        let mut app = crate::saving::tests::test_app();
+        app.settings_open = true;
+        let ctx = egui::Context::default();
+        let frame = |app: &mut App, button: B, modifiers: Modifiers| {
+            let events = [true, false].map(|pressed| Event::PointerButton { pos: egui::pos2(5.0, 5.0), button, pressed, modifiers });
+            let mut raw = egui::RawInput { events: events.to_vec(), ..Default::default() };
+            eframe::App::raw_input_hook(app, &ctx, &mut raw);
+            let _ = ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| app.shortcuts_settings(ui));
+            });
+        };
+        app.capture_key = Some("undo");
+        for b in [B::Primary, B::Secondary, B::Middle] {
+            frame(&mut app, b, Modifiers::NONE);
+            assert_eq!(app.capture_key, Some("undo"), "{b:?} is not taken");
+            assert!(app.settings.shortcuts.is_empty());
+        }
+        frame(&mut app, B::Extra1, Modifiers::CTRL | Modifiers::COMMAND);
+        assert_eq!(app.capture_key, None);
+        assert_eq!(app.settings.shortcuts, BTreeMap::from([("undo".to_string(), "Ctrl+MouseBack".to_string())]));
+        app.capture_key = Some("split");
+        frame(&mut app, B::Extra2, Modifiers::NONE);
+        assert_eq!(app.settings.shortcuts.get("split").map(String::as_str), Some("MouseForward"));
+        assert_eq!(app.settings.shortcuts.get("scroll_right").map(String::as_str), Some(""), "taken from the former action");
+    }
+
     #[test]
     fn odd_chords_never_panic() {
         for s in ["", "+", "++", "Ctrl+", "Ctrl++", "Ctrl+Shift+", "Ctrl+Shift+Alt+F12", "🎬", "Ctrl+🎬", "A+B", &"Ctrl+".repeat(1000)] {
@@ -678,7 +815,7 @@ mod tests {
                 assert_eq!(Chord::parse(&c.store()), Some(c), "{s:?}");
             }
         }
-        assert_eq!(Chord::parse("Ctrl++").map(|c| c.key), Some(Key::Plus));
+        assert_eq!(Chord::parse("Ctrl++").map(|c| c.key), Some(Key::Plus.into()));
         assert_eq!(Chord::parse(""), None);
     }
 }

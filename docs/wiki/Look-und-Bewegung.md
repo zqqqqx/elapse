@@ -19,7 +19,7 @@ Damit mehrere Clips denselben Look bekommen, speichere ihn mit dem Knopf **Look*
 
 ![Zuschnitt-Regler und die Zuschnitt-Leisten im Player](https://raw.githubusercontent.com/zqqqqx/elapse/main/docs/images/crop.jpg)
 
-Wähle ein Video oder Bild und öffne **Basis → Zuschnitt**: Vier Regler schneiden den linken, rechten, oberen und unteren Rand ab. Du kannst auch die kleinen Leisten in der Mitte jeder Kante direkt im Player ziehen. Der sichtbare Teil bleibt an seinem Platz und wird nicht größer, ein Zuschnitt verschiebt also nie deinen Bildausschnitt. **Zurücksetzen** bringt das ganze Bild zurück.
+Wähle ein Video oder Bild und klicke über der Zeitleiste auf **Zuschneiden**, oder öffne **Basis → Zuschnitt**: Vier Regler schneiden den linken, rechten, oberen und unteren Rand ab. Du kannst auch die kleinen Leisten in der Mitte jeder Kante direkt im Player ziehen. Der sichtbare Teil bleibt an seinem Platz und wird nicht größer, ein Zuschnitt verschiebt also nie deinen Bildausschnitt. **Zurücksetzen** bringt das ganze Bild zurück.
 
 Ein Zuschnitt wandert mit **Attribute einfügen** (Transformieren). Er hat keine Keyframes.
 

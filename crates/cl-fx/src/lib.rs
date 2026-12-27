@@ -1064,18 +1064,31 @@ pub fn fx_graph(
     g.finish(output)
 }
 
+/// `despill` type when the key is a green or blue screen: that channel clearly above both others,
+/// by a quarter of its value and 24 levels (muted, unevenly lit screens still count).
+fn screen_type(color: [u8; 3]) -> Option<&'static str> {
+    let [r, g, b] = color;
+    let (ty, top, next) = if b > g { ("blue", b, r.max(g)) } else { ("green", g, r.max(b)) };
+    (top.saturating_sub(next) >= (top / 4).max(24)).then_some(ty)
+}
+
+/// Green and blue screens by hue only (`chromakey`: shadows on the screen go too). Every other key
+/// by RGB distance: without brightness white, black and gray are one colour and take everything
+/// pale along, and red or yellow take skin.
 fn chroma_filter(k: &ChromaKey) -> String {
     let [r, gg, b] = k.color;
+    let filter = if screen_type(k.color).is_some() { "chromakey" } else { "colorkey" };
     format!(
-        "chromakey=color=0x{r:02x}{gg:02x}{b:02x}:similarity={:.3}:blend={:.3}",
+        "{filter}=color=0x{r:02x}{gg:02x}{b:02x}:similarity={:.3}:blend={:.3}",
         k.similarity.clamp(0.01, 1.0),
         k.blend.clamp(0.0, 1.0)
     )
 }
 
+/// Only for green and blue screens: FFmpeg knows no other spill, and removing green or blue for
+/// another key would discolour the picture.
 fn despill_filter(k: &ChromaKey) -> Option<String> {
-    let [_, gg, b] = k.color;
-    let ty = if b > gg { "blue" } else { "green" };
+    let ty = screen_type(k.color)?;
     (k.spill > 0.0).then(|| format!("format=rgba,despill=type={ty}:mix={:.2}:expand=0.1", k.spill.clamp(0.0, 1.0)))
 }
 
@@ -2215,6 +2228,118 @@ mod tests {
         }
     }
 
+    /// Patches of the key tests, 32 px wide each: things in a scene, then the key colours.
+    const KEY_PATCHES: [(&str, [u8; 3]); 12] = [
+        ("skin", [0xd8, 0xa0, 0x80]),
+        ("gray", [0x80, 0x80, 0x80]),
+        ("leaf", [0x30, 0xa0, 0x40]),
+        ("ochre", [0xd0, 0xc0, 0x40]),
+        ("denim", [0x30, 0x50, 0xb0]),
+        ("green", [0x00, 0xb1, 0x40]),
+        ("blue", [0x00, 0x47, 0xbb]),
+        ("red", [0xe0, 0x20, 0x20]),
+        ("yellow", [0xe0, 0xe0, 0x20]),
+        ("white", [0xff, 0xff, 0xff]),
+        ("black", [0x00, 0x00, 0x00]),
+        ("magenta", [0xe0, 0x20, 0xe0]),
+    ];
+
+    /// Bug: only green and blue could be keyed. White and black removed the whole picture, red and
+    /// yellow took skin along, and the green or blue despill discoloured what was left. Default
+    /// values, BT.709 and untagged (BT.601) video, key as alpha and through the mask branch.
+    #[test]
+    fn every_key_color_removes_only_itself() {
+        if !cl_media::test_tools() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (w, h) = (KEY_PATCHES.len() as u32 * 32, 64);
+        let mut src = format!("color=black:s={w}x{h}:r=30:d=0.2,format=rgb24");
+        for (i, (_, [r, g, b])) in KEY_PATCHES.iter().enumerate() {
+            src += &format!(",drawbox=x={}:y=0:w=32:h={h}:color=0x{r:02x}{g:02x}{b:02x}:t=fill", i * 32);
+        }
+        let bt709 = "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709";
+        // key, patches that stay opaque, patches that also keep their colour. The green and blue
+        // screens stay as they always were: gray half transparent, despill on yellow tones
+        let all = |but: &[&str]| -> Vec<&str> { KEY_PATCHES.iter().map(|p| p.0).filter(|n| !but.contains(n)).collect() };
+        let cases = [
+            ("green", vec!["skin", "ochre", "denim", "red", "magenta"], vec!["skin", "denim", "red", "magenta"]),
+            ("blue", vec!["skin", "leaf", "ochre", "red", "yellow"], vec!["skin", "leaf", "ochre", "red", "yellow"]),
+            ("red", all(&["red"]), all(&["red"])),
+            ("yellow", all(&["yellow", "ochre"]), all(&["yellow", "ochre"])),
+            ("white", all(&["white"]), all(&["white"])),
+            ("black", all(&["black"]), all(&["black"])),
+            ("magenta", all(&["magenta"]), all(&["magenta"])),
+        ];
+        let (mut fails, mut table) = (Vec::new(), String::new());
+        for (matrix, vf) in [("bt709", bt709), ("untagged", "format=yuv420p")] {
+            let v = dir.path().join(format!("{matrix}.mkv"));
+            let st = cl_media::ffmpeg_command().unwrap().args(["-v", "error", "-y", "-f", "lavfi", "-i", &src, "-vf", vf, "-c:v", "ffv1"]).arg(&v).status().unwrap();
+            assert!(st.success());
+            let plain = cl_media::decode_frame_fx(&v, Time::ZERO, w, h, None).unwrap().data;
+            let at = |f: &[u8], i: usize| -> [u8; 4] { f[(32 * w as usize + i * 32 + 16) * 4..][..4].try_into().unwrap() };
+            for branch in ["alpha", "mask"] {
+                for (key, opaque, same) in &cases {
+                    let color = KEY_PATCHES.iter().find(|p| p.0 == *key).unwrap().1;
+                    let mut c = Clip::new(ClipContent::Media { media: MediaId::new(), kind: MediaKind::Video }, Time::ZERO, Time::from_secs_f64(0.2));
+                    c.fx.chroma = Some(ChromaKey { color, ..Default::default() });
+                    if branch == "mask" {
+                        c.fx.edge.feather = 0.05;
+                    }
+                    let g = preview_graph(&c, w, h, 0.0, None, None).unwrap();
+                    assert_eq!(g.contains("alphaextract"), branch == "mask", "{g}");
+                    let f = cl_media::decode_frame_fx(&v, Time::ZERO, w, h, Some(&g)).unwrap().data;
+                    table += &format!("{matrix} {branch} {key}:");
+                    for (i, (name, _)) in KEY_PATCHES.iter().enumerate() {
+                        let (got, was) = (at(&f, i), at(&plain, i));
+                        table += &format!(" {name}={}", got[3]);
+                        let off = (0..3).map(|k| got[k].abs_diff(was[k])).max().unwrap();
+                        if name == key && got[3] > 5 {
+                            fails.push(format!("{matrix} {branch} {key}: the key colour stays, alpha {}", got[3]));
+                        }
+                        if opaque.contains(name) && got[3] < 250 {
+                            fails.push(format!("{matrix} {branch} {key}: {name} alpha {}", got[3]));
+                        }
+                        if same.contains(name) && off > 4 {
+                            fails.push(format!("{matrix} {branch} {key}: {name} {:?} became {:?}", &was[..3], &got[..3]));
+                        }
+                    }
+                    table.push('\n');
+                }
+            }
+        }
+        assert!(fails.is_empty(), "{}\n{table}", fails.join("\n"));
+    }
+
+    /// Green and blue screens keep their graph to the letter (projects render as before), also as
+    /// picked from real, unevenly lit footage; all other keys go by RGB distance without despill.
+    #[test]
+    fn green_and_blue_screens_keep_their_graph() {
+        let graph = |color: [u8; 3]| matte_case(&ClipFx { chroma: Some(ChromaKey { color, ..Default::default() }), ..Default::default() }, false);
+        let screens = [
+            ([0x00, 0xb1, 0x40], "green"),
+            ([0x00, 0xff, 0x00], "green"),
+            ([0x3c, 0x96, 0x50], "green"),
+            ([0x4a, 0x7a, 0x50], "green"),
+            ([0x30, 0x50, 0x38], "green"),
+            ([0x5a, 0xa0, 0x5a], "green"),
+            ([0x00, 0x47, 0xbb], "blue"),
+            ([0x00, 0x00, 0xff], "blue"),
+            ([0x20, 0x80, 0xd0], "blue"),
+            ([0x30, 0x48, 0x78], "blue"),
+        ];
+        for (color, ty) in screens {
+            let [r, g, b] = color;
+            assert_eq!(
+                graph(color),
+                format!("[0:v]setpts=PTS-STARTPTS+round(0.000000/TB),chromakey=color=0x{r:02x}{g:02x}{b:02x}:similarity=0.180:blend=0.080,format=rgba,despill=type={ty}:mix=0.50:expand=0.1[uc1];[uc1]null[out]")
+            );
+        }
+        for color in [[0xff; 3], [0x80; 3], [0; 3], [0, 6, 0], [0xe0, 0x20, 0x20], [0xe0, 0xe0, 0x20], [0xe0, 0x20, 0xe0], [0, 0xc0, 0xc0], [0xe8, 0xf4, 0xe8]] {
+            let g = graph(color);
+            assert!(g.contains("colorkey=") && !g.contains("chromakey") && !g.contains("despill"), "{color:?}: {g}");
+        }
+    }
     /// Mask range against a source segment: jump into the file, lead and tail outside, no overlap.
     #[test]
     fn matte_window_cuts_the_mask_range() {

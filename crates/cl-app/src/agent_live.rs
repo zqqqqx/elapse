@@ -316,7 +316,7 @@ impl App {
     pub fn agent_tick(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
         let hands = |e: &egui::Event| matches!(e, egui::Event::Key { .. } | egui::Event::MouseWheel { .. } | egui::Event::PointerButton { .. });
-        if ctx.input(|i| i.pointer.any_down() || i.events.iter().any(hands)) {
+        if !self.side_presses.is_empty() || ctx.input(|i| i.pointer.any_down() || i.events.iter().any(hands)) {
             self.agent.touched = Some(now);
         }
         if let Some(t) = self.agent.step(now) {

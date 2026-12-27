@@ -19,7 +19,7 @@ To give several clips the same look, save it with the **Look** button at the top
 
 ![Crop sliders and the crop bars in the player](https://raw.githubusercontent.com/zqqqqx/elapse/main/docs/images/crop.jpg)
 
-Select a video or image and open **Basic → Crop**: four sliders cut away the left, right, top and bottom edge. You can also drag the small bars at the middle of each edge right in the player. The part that stays visible does not move or grow, so a crop never shifts your framing. **Reset** brings the full picture back.
+Select a video or image and click **Crop** above the timeline, or open **Basic → Crop**: four sliders cut away the left, right, top and bottom edge. You can also drag the small bars at the middle of each edge right in the player. The part that stays visible does not move or grow, so a crop never shifts your framing. **Reset** brings the full picture back.
 
 A crop travels with **Paste attributes** (Transform). It has no keyframes.
 

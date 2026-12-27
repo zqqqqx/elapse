@@ -13,6 +13,7 @@ use eframe::egui::{self, vec2, Color32, Key, Modifiers, RichText};
 
 use crate::audio::AudioPlayer;
 use crate::export_ui::ExportDialog;
+use crate::keymap::Trigger;
 use crate::playcore::{AudioIn, Cmd, Mode, PlayCore, Tick};
 use crate::preview::{Decoder, Job, Starter};
 use crate::record::Recorder;
@@ -52,6 +53,9 @@ fn key_focus(typing: bool, focused: bool, space: bool) -> KeyFocus {
 const HOLD_SECS: f64 = 0.3;
 /// Speed while the play key is held
 const HOLD_RATE: f64 = 2.0;
+
+/// Visible widths of the timeline scrolled per second while a scroll key or side button is held
+const SCROLL_RATE: f64 = 1.0;
 
 /// Play key (see `keymap`) during playback: the press pauses at once; held on, playback continues
 /// from there at [`HOLD_RATE`] until release and does not end in a pause. While stopped the press
@@ -340,10 +344,16 @@ pub struct App {
     held_keys: Vec<egui::Event>,
     /// Play key: tap or hold (fast playback), and which key is held
     play_hold: PlayHold,
-    play_hold_key: Option<Key>,
+    play_hold_key: Option<Trigger>,
     /// Keys released since the shortcuts last ran (collected in `raw_input_hook`: a frame without
     /// shortcuts, e.g. behind a dialog, must not lose the end of a hold)
-    key_ups: Vec<Key>,
+    key_ups: Vec<Trigger>,
+    /// Side buttons of the mouse pressed in this frame, taken out of the input before drawing
+    pub(crate) side_presses: Vec<(Trigger, Modifiers)>,
+    /// Held key or side button that scrolls the timeline, and the direction
+    scroll_hold: Option<(Trigger, f64)>,
+    /// „Crop“ was called for this clip: the inspector scrolls to the section once
+    pub(crate) crop_focus: Option<ClipId>,
     /// Esc came while a text field had the focus: applies only to the field (see [`esc_for_field`])
     esc_field: bool,
     /// Command search (Ctrl+K)
@@ -650,6 +660,9 @@ impl App {
             play_hold: PlayHold::Idle,
             play_hold_key: None,
             key_ups: Vec::new(),
+            side_presses: Vec::new(),
+            scroll_hold: None,
+            crop_focus: None,
             esc_field: false,
             palette: Default::default(),
             playhead: Time::ZERO,
@@ -3153,10 +3166,11 @@ impl App {
         true
     }
 
-    fn shortcuts(&mut self, ctx: &egui::Context) {
+    pub(crate) fn shortcuts(&mut self, ctx: &egui::Context) {
         let ups = std::mem::take(&mut self.key_ups);
         let focused = ctx.input(|i| i.focused);
         let mut pressed = self.shortcut_keys(ctx);
+        self.scroll_held(ctx, &ups, focused);
         // voice-over window open or recording (also hidden with R): the play key is its record/stop button
         let vo = &self.voiceover;
         if pressed.is_some() && (vo.open || vo.recorder.is_some() || vo.countdown_until.is_some()) {
@@ -3183,9 +3197,27 @@ impl App {
         }
     }
 
+    /// Scroll the timeline while its key or side button is held; a press counts for at least one
+    /// frame. A dialog, a menu or the loss of the window focus ends it.
+    fn scroll_held(&mut self, ctx: &egui::Context, ups: &[Trigger], focused: bool) {
+        if !focused || self.settings_open || self.dialog_open() || ctx.is_context_menu_open() {
+            self.scroll_hold = None;
+        }
+        let Some((key, dir)) = self.scroll_hold else {
+            return;
+        };
+        let (dt, now) = ctx.input(|i| (i.stable_dt.clamp(0.001, 0.05), i.time));
+        self.timeline.scroll_view(dir * SCROLL_RATE * dt as f64, now);
+        if ups.contains(&key) {
+            self.scroll_hold = None;
+        } else {
+            ctx.request_repaint();
+        }
+    }
+
     /// Run the shortcuts of this frame. Returns the play key if it was pressed anew: tap or hold
     /// is decided in [`play_hold`].
-    fn shortcut_keys(&mut self, ctx: &egui::Context) -> Option<Key> {
+    fn shortcut_keys(&mut self, ctx: &egui::Context) -> Option<Trigger> {
         // open context menu: Esc belongs to the menu (otherwise the shortcut uses up the key)
         if self.settings_open || self.dialog_open() || ctx.is_context_menu_open() {
             return None;
@@ -3194,6 +3226,23 @@ impl App {
         #[allow(deprecated)]
         if ctx.memory(|m| m.any_popup_open()) && ctx.input(|i| i.key_pressed(Key::Escape)) {
             return None;
+        }
+        let binds = crate::keymap::bindings(&self.settings.shortcuts);
+        let mut play_key = None;
+        // side buttons need no keyboard focus; while text is being typed they only scroll
+        for (t, mods) in std::mem::take(&mut self.side_presses) {
+            let Some((_, a)) = binds.iter().find(|(c, _)| c.key == t && mods.matches_logically(c.mods)) else {
+                continue;
+            };
+            if let Some(dir) = crate::keymap::scroll_dir(a) {
+                self.scroll_hold = Some((t, dir));
+            } else if typing(ctx) {
+                continue;
+            } else if *a == "play" {
+                play_key = Some(t);
+            } else {
+                self.run_action(ctx, a);
+            }
         }
         let held = std::mem::take(&mut self.held_keys);
         let space = !held.is_empty() || ctx.input(|i| i.key_pressed(Key::Space));
@@ -3204,28 +3253,32 @@ impl App {
             crate::widgets::mark_field_esc(ctx);
         }
         match key_focus(typing(ctx), ctx.wants_keyboard_input(), space) {
-            KeyFocus::Keep => return None,
+            KeyFocus::Keep => return play_key,
             KeyFocus::Release => release_text_focus(ctx),
             KeyFocus::Shortcuts => {}
         }
         let mut actions: Vec<&str> = Vec::new();
-        let binds = crate::keymap::bindings(&self.settings.shortcuts);
         let multicam_on = self.multicam.is_some();
-        let mut play_key = None;
         ctx.input_mut(|i| {
             for (c, a) in &binds {
+                let Trigger::Key(bound) = c.key else {
+                    continue;
+                };
                 if *a == "play" {
                     // key repeats while held do nothing
                     let fresh = i.events.iter().any(|e| {
-                        matches!(e, egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } if *key == c.key && modifiers.matches_logically(c.mods))
+                        matches!(e, egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } if *key == bound && modifiers.matches_logically(c.mods))
                     });
-                    if i.consume_key(c.mods, c.key) && fresh {
+                    if i.consume_key(c.mods, bound) && fresh {
                         play_key = Some(c.key);
                     }
                     continue;
                 }
-                if i.consume_key(c.mods, c.key) {
-                    actions.push(a);
+                if i.consume_key(c.mods, bound) {
+                    match crate::keymap::scroll_dir(a) {
+                        Some(dir) => self.scroll_hold = Some((c.key, dir)),
+                        None => actions.push(a),
+                    }
                 }
             }
             if multicam_on {
@@ -3330,6 +3383,13 @@ impl App {
                 "settings" => self.settings_open = true,
                 "prev" => self.playhead = self.playhead.step_frames(self.project.settings.fps, -1),
                 "next" => self.playhead = self.playhead.step_frames(self.project.settings.fps, 1),
+                // from the command search: one step (held keys: see `scroll_held`)
+                "scroll_left" | "scroll_right" => {
+                    let dir = crate::keymap::scroll_dir(a).unwrap_or(0.0);
+                    self.timeline.scroll_step(dir * 0.25, ctx.input(|i| i.time));
+                    ctx.request_repaint();
+                }
+                "crop" => self.start_crop(ctx),
                 "home" => self.playhead = Time::ZERO,
                 "end" => self.playhead = self.last_frame(),
                 "max" => self.player_max = !self.player_max,
@@ -3478,6 +3538,7 @@ impl App {
             "censor" => self.selected.and_then(|s| self.project.find_clip(s)).is_some_and(|(_, c)| {
                 matches!(c.content, ClipContent::Media { kind: MediaKind::Video | MediaKind::Image, .. })
             }),
+            "crop" => self.crop_target().is_some(),
             "brand_logo" => self.brand.logo.is_some(),
             q if q.starts_with("quick_") => self.quick_check(q).0,
             _ => true,
@@ -3692,11 +3753,36 @@ impl eframe::App for App {
         crate::devinput::feed(ctx, raw);
         for e in &raw.events {
             if let egui::Event::Key { key, pressed: false, .. } = e {
-                if !self.key_ups.contains(key) {
-                    self.key_ups.push(*key);
+                if !self.key_ups.iter().any(|k| k == key) {
+                    self.key_ups.push((*key).into());
                 }
             }
         }
+        // The side buttons are only shortcuts: egui lets every mouse button start or end a drag of
+        // the widget under the pointer, so it does not get to see them.
+        self.side_presses.clear();
+        raw.events.retain(|e| {
+            let ups: &[Trigger] = match e {
+                egui::Event::PointerButton { button, pressed, modifiers, .. } => match Trigger::from_button(*button) {
+                    Some(t) if *pressed => {
+                        self.side_presses.push((t, *modifiers));
+                        return false;
+                    }
+                    Some(Trigger::Back) => &[Trigger::Back],
+                    Some(_) => &[Trigger::Forward],
+                    None => return true,
+                },
+                // outside the window a release may never arrive
+                egui::Event::PointerGone => &[Trigger::Back, Trigger::Forward],
+                _ => return true,
+            };
+            for t in ups {
+                if !self.key_ups.contains(t) {
+                    self.key_ups.push(*t);
+                }
+            }
+            matches!(e, egui::Event::PointerGone)
+        });
         self.held_keys = hold_space(ctx, raw);
         let esc = raw.events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Escape, pressed: true, .. }));
         self.esc_field = esc_for_field(typing(ctx), esc);
@@ -5090,11 +5176,109 @@ fn key_releases_wait_for_the_shortcuts() {
     hook(&mut app, vec![]);
     hook(&mut app, vec![up]);
     assert_eq!(app.key_ups, vec![Key::Space]);
-    (app.play_hold, app.play_hold_key) = (PlayHold::Fast, Some(Key::Space));
+    (app.play_hold, app.play_hold_key) = (PlayHold::Fast, Some(Key::Space.into()));
     let raw = hook(&mut app, vec![]);
     let _ = ctx.run(raw, |ctx| app.shortcuts(ctx));
     assert_eq!((app.play_hold, app.play_hold_key), (PlayHold::Idle, None), "the hold ends");
     assert!(app.key_ups.is_empty());
+}
+
+/// Held side buttons scroll the timeline: back to the left and never before 0:00, forward to the
+/// right, at the same speed at any frame rate; a dialog, a lost release or a lost focus ends it.
+#[test]
+fn held_side_buttons_scroll_the_timeline() {
+    use egui::{Event, PointerButton as B};
+    let mut app = crate::saving::tests::test_app();
+    app.set_doc(Project::new("Scroll"));
+    let ctx = egui::Context::default();
+    let mut time = 0.0;
+    let mut frame = |app: &mut App, dt: f64, events: Vec<Event>, focused: bool| {
+        time += dt;
+        let mut raw = egui::RawInput { events, focused, time: Some(time), ..Default::default() };
+        eframe::App::raw_input_hook(app, &ctx, &mut raw);
+        assert!(!raw.events.iter().any(|e| matches!(e, Event::PointerButton { button: B::Extra1 | B::Extra2, .. })), "hidden from the widgets");
+        let _ = ctx.run(raw, |ctx| app.shortcuts(ctx));
+    };
+    let btn = |button, pressed| Event::PointerButton { pos: egui::pos2(9.0, 9.0), button, pressed, modifiers: Modifiers::NONE };
+    let visible = app.timeline.visible_secs();
+    for fps in [30.0, 60.0, 144.0] {
+        app.timeline.scroll = 100.0;
+        frame(&mut app, 1.0, vec![], true);
+        frame(&mut app, 1.0 / fps, vec![btn(B::Extra2, true)], true);
+        for _ in 0..fps as usize {
+            frame(&mut app, 1.0 / fps, vec![], true);
+        }
+        let moved = (app.timeline.scroll - 100.0) / visible;
+        assert!((moved - SCROLL_RATE).abs() < 0.05, "{fps} fps: {moved} widths in a second");
+        frame(&mut app, 1.0 / fps, vec![btn(B::Extra2, false)], true);
+        let stop = app.timeline.scroll;
+        frame(&mut app, 1.0 / fps, vec![], true);
+        assert_eq!(app.timeline.scroll, stop, "released");
+    }
+    // left: down to 0:00 and no further, but a margin left by „Fit timeline“ stays
+    for (from, floor) in [(0.5, 0.0), (-2.0, -2.0)] {
+        app.timeline.scroll = from;
+        frame(&mut app, 0.02, vec![btn(B::Extra1, true)], true);
+        for _ in 0..100 {
+            frame(&mut app, 0.02, vec![], true);
+        }
+        assert_eq!(app.timeline.scroll, floor);
+        frame(&mut app, 0.02, vec![btn(B::Extra1, false)], true);
+    }
+    // press and release within one frame still move it
+    app.timeline.scroll = 100.0;
+    frame(&mut app, 0.02, vec![btn(B::Extra1, true), btn(B::Extra1, false)], true);
+    assert!(app.timeline.scroll < 100.0 && app.scroll_hold.is_none());
+    // a dialog, the pointer leaving the window and a lost focus end the hold
+    for how in 0..3 {
+        frame(&mut app, 0.02, vec![btn(B::Extra2, true)], true);
+        assert!(app.scroll_hold.is_some());
+        app.settings_open = how == 0;
+        frame(&mut app, 0.02, if how == 1 { vec![Event::PointerGone] } else { vec![] }, how != 2);
+        assert!(app.scroll_hold.is_none(), "{how}");
+        app.settings_open = false;
+    }
+    // no scrolling while a dialog is open
+    app.settings_open = true;
+    let before = app.timeline.scroll;
+    frame(&mut app, 0.02, vec![btn(B::Extra2, true)], true);
+    assert_eq!((app.timeline.scroll, app.scroll_hold), (before, None));
+}
+
+/// The scrolling can be bound to a key (held like the button), and a side button to any action.
+#[test]
+fn scrolling_on_a_key_and_an_action_on_a_side_button() {
+    use egui::{Event, PointerButton as B};
+    let mut app = crate::saving::tests::test_app();
+    app.set_doc(Project::new("Scroll"));
+    app.settings.shortcuts.insert("scroll_right".into(), "Shift+G".into());
+    app.settings.shortcuts.insert("magnet".into(), "Ctrl+MouseBack".into());
+    let ctx = egui::Context::default();
+    let mut time = 0.0;
+    let mut frame = |app: &mut App, events: Vec<Event>| {
+        time += 0.02;
+        let mut raw = egui::RawInput { events, time: Some(time), ..Default::default() };
+        eframe::App::raw_input_hook(app, &ctx, &mut raw);
+        let _ = ctx.run(raw, |ctx| app.shortcuts(ctx));
+        app.sync_project();
+    };
+    let key = |pressed| Event::Key { key: Key::G, physical_key: None, pressed, repeat: false, modifiers: Modifiers::SHIFT };
+    app.timeline.scroll = 10.0;
+    frame(&mut app, vec![key(true)]);
+    let first = app.timeline.scroll;
+    frame(&mut app, vec![]);
+    assert!(first > 10.0 && app.timeline.scroll > first, "held");
+    frame(&mut app, vec![key(false)]);
+    let stop = app.timeline.scroll;
+    frame(&mut app, vec![]);
+    assert_eq!(app.timeline.scroll, stop);
+    let side = |modifiers| Event::PointerButton { pos: egui::pos2(9.0, 9.0), button: B::Extra1, pressed: true, modifiers };
+    let magnet = app.project.settings.main_track_magnet;
+    frame(&mut app, vec![side(Modifiers::CTRL | Modifiers::COMMAND)]);
+    assert_eq!(app.project.settings.main_track_magnet, !magnet);
+    assert_eq!((app.timeline.scroll, app.scroll_hold), (stop, None), "Ctrl+back is not the scrolling");
+    frame(&mut app, vec![side(Modifiers::NONE)]);
+    assert!(app.timeline.scroll < stop && app.project.settings.main_track_magnet != magnet);
 }
 
 /// User wish: with the voice-over window open the play key works its record button (here with the

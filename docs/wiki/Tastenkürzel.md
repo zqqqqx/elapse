@@ -37,6 +37,7 @@ Das sind die Standardwerte der Vorlage **Elapse**.
 | <kbd>I</kbd> / <kbd>O</kbd> | Einsatzpunkt / Ausstiegspunkt setzen |
 | <kbd>R</kbd> | Sprecherkommentar aufnehmen |
 | <kbd>Strg</kbd> + Mausrad | Zeitleiste zoomen |
+| Seitentasten der Maus (zurück / vor) | Zeitleiste nach links / rechts scrollen; gehalten scrollt sie weiter |
 
 ## Projekt
 
@@ -54,4 +55,4 @@ In einem Wertefeld übernimmt <kbd>Eingabe</kbd>, was du getippt hast, und <kbd>
 
 ![Tastenkürzel in den Einstellungen](https://raw.githubusercontent.com/zqqqqx/elapse/main/docs/images/settings-shortcuts.jpg)
 
-**Einstellungen → Tastenkürzel.** Klicke in das Feld neben einer Aktion und drücke die neue Taste. Jeder Befehl des Menüs und der Schnellaktionen steht in der Liste und kann eine eigene Taste bekommen. Drei Vorlagen sind dabei: **Elapse**, **Premiere-ähnlich** und **Resolve-ähnlich**, für Hände, die an diese Programme gewöhnt sind. Der Pfeil oben rechts stellt die Standardwerte wieder her.
+**Einstellungen → Tastenkürzel.** Klicke in das Feld neben einer Aktion und drücke die neue Taste oder eine Seitentaste der Maus. Jeder Befehl des Menüs und der Schnellaktionen steht in der Liste und kann eine eigene Taste bekommen. Drei Vorlagen sind dabei: **Elapse**, **Premiere-ähnlich** und **Resolve-ähnlich**, für Hände, die an diese Programme gewöhnt sind. Der Pfeil oben rechts stellt die Standardwerte wieder her.

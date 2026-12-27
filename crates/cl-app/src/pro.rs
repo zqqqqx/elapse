@@ -1857,6 +1857,39 @@ mod tests {
     use super::*;
     use cl_analyze::asr::Engine;
 
+    /// Bug: the eyedropper read the graded picture, but the key runs before the grading: on a clip
+    /// with adjustments, filter or LUT the picked colour was not the one to key out.
+    #[test]
+    fn eyedropper_reads_the_color_the_key_sees() {
+        if !cl_media::test_tools() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let v = dir.path().join("red.mkv");
+        let st = cl_media::ffmpeg_command()
+            .unwrap()
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=0xc03028:s=64x36:r=30:d=0.2", "-pix_fmt", "yuv420p", "-c:v", "ffv1"])
+            .arg(&v)
+            .status()
+            .unwrap();
+        assert!(st.success());
+        let mut c = Clip::new(ClipContent::Media { media: MediaId::new(), kind: MediaKind::Video }, Time::ZERO, Time::from_secs_f64(0.2));
+        c.fx.adjust.hue = 90.0;
+        c.fx.adjust.brightness = 0.5;
+        c.fx.filter = Some(FxRef::new("cinematic"));
+        c.fx.chroma = Some(ChromaKey::default());
+        let pixel = |c: &Clip| -> [u8; 4] {
+            let g = cl_fx::preview_graph(c, 64, 36, 0.0, None, None);
+            cl_media::decode_frame_fx(&v, Time::ZERO, 64, 36, g.as_deref()).unwrap().data[(18 * 64 + 32) * 4..][..4].try_into().unwrap()
+        };
+        let mut shown = c.clone();
+        crate::player::before_key(&mut shown);
+        let [r, g, b, _] = pixel(&shown);
+        assert!([r, g, b].iter().zip([0xc0, 0x30, 0x28]).all(|(a, w)| a.abs_diff(w) <= 4), "picked {:?}", [r, g, b]);
+        c.fx.chroma = Some(ChromaKey { color: [r, g, b], ..Default::default() });
+        assert_eq!(pixel(&c)[3], 0, "the picked colour is gone");
+    }
+
     #[test]
     fn cut_mode_is_derived_from_clip_and_task() {
         let k = Some(ChromaKey::default());
