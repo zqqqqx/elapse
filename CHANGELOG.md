@@ -8,19 +8,51 @@
 ### English
 
 **New**
+- **Chroma key for every color.** Besides green and blue screens you can now remove white, black, red or any other color, without losing skin or half the picture along with it. The eyedropper also picks the right color on clips with a filter or adjustments.
+- **Crop with one click.** Select a video or image and click **Crop** above the timeline. You can give it a shortcut, too.
+- **Side buttons of the mouse.** Hold back or forward to scroll the timeline, or assign the buttons to other actions in **Settings → Keyboard shortcuts**.
+- **Agents can do more.** They shuffle clips together with their sound and captions, take unused media out of the project, turn a complicated range into one clip, compare frames, and find dark stretches and dangerously fast flicker.
 
 **Improved**
+- **Export remembers your choices.** Resolution, frame rate, format and the other settings of your last export are set the next time, as far as they fit the project.
+- **Clearer timeline.** A small gap separates clips that touch, and the waveform grows with taller video tracks.
+- **Agents work more reliably.** Checking cuts shows the serious problems first, the film strip is right even with very short clips, and a lost answer no longer leads to the same change twice.
 
 **Fixed**
+- **The preview matches the export.** Filters and effects are there from the first frame after a cut, several on top of each other all count, and blur, other effects and text shadows have the same strength in every size.
+- After splitting grouped clips you can move or delete the left and right parts separately.
+- The start of the first clip can be dragged out to the left again, and sound that is longer than its file keeps its length when you move or copy it.
+- Final Cut Pro timelines that start at 01:00:00:00 no longer begin with an hour of black.
+- An export never overwrites a file used in the project, no longer waits forever while proxies are paused, and its sound no longer ends a few milliseconds early.
+- Canceled captions really stop and can be started again at once.
+- An interrupted model download can be completed.
+- If a project cannot be deleted, Elapse tells you why.
+- Undoing a deletion also brings back media removed since, and large agent edits no longer push your older undo steps out.
 - **Uninstalling keeps your files.** If you updated from Cutline and keep your own files, such as notes or projects, in the program folder, uninstalling no longer deletes that folder.
 
 ### Deutsch
 
 **Neu**
+- **Chroma-Key für jede Farbe.** Neben Green- und Bluescreens entfernst du jetzt auch Weiß, Schwarz, Rot oder jede andere Farbe, ohne dass Haut oder das halbe Bild mit verschwindet. Die Pipette nimmt auch bei Clips mit Filter oder Anpassungen die richtige Farbe.
+- **Zuschneiden mit einem Klick.** Wähle ein Video oder Bild und klicke über der Zeitleiste auf **Zuschneiden**. Ein eigenes Tastenkürzel geht auch.
+- **Seitentasten der Maus.** Halte Zurück oder Vor gedrückt, um die Zeitleiste zu scrollen, oder belege die Tasten unter **Einstellungen → Tastenkürzel** mit anderen Aktionen.
+- **Agenten können mehr.** Sie mischen Clips samt Ton und Untertiteln, nehmen unbenutzte Medien aus dem Projekt, machen aus einem aufwendigen Bereich einen einzigen Clip, vergleichen Bilder und finden dunkle Stellen und gefährlich schnelles Flackern.
 
 **Verbessert**
+- **Der Export merkt sich deine Auswahl.** Auflösung, Bildrate, Format und die übrigen Einstellungen deines letzten Exports sind beim nächsten Mal schon gesetzt, soweit sie zum Projekt passen.
+- **Übersichtlichere Zeitleiste.** Eine kleine Lücke trennt Clips, die sich berühren, und die Wellenform wächst mit höheren Videospuren.
+- **Agenten arbeiten zuverlässiger.** Die Schnittprüfung zeigt ernste Probleme zuerst, der Filmstreifen stimmt auch bei sehr kurzen Clips, und eine verlorene Antwort führt nicht mehr dazu, dass dieselbe Änderung zweimal passiert.
 
 **Behoben**
+- **Die Vorschau entspricht dem Export.** Filter und Effekte sind ab dem ersten Bild nach einem Schnitt da, mehrere übereinander zählen alle, und Unschärfe, andere Effekte und Textschatten sind in jeder Größe gleich stark.
+- Nach dem Teilen gruppierter Clips lassen sich linke und rechte Teile getrennt verschieben und löschen.
+- Der Anfang des ersten Clips lässt sich wieder nach links aufziehen, und Ton, der länger ist als seine Datei, behält beim Verschieben und Kopieren seine Länge.
+- Timelines aus Final Cut Pro, die bei 01:00:00:00 beginnen, starten nicht mehr mit einer Stunde Schwarz.
+- Ein Export überschreibt nie eine Datei, die im Projekt verwendet wird, wartet bei pausierten Proxys nicht mehr endlos, und sein Ton endet nicht mehr ein paar Millisekunden zu früh.
+- Abgebrochene Untertitel hören wirklich auf und lassen sich sofort neu starten.
+- Ein unterbrochener Modell-Download lässt sich abschließen.
+- Lässt sich ein Projekt nicht löschen, sagt Elapse dir den Grund.
+- Wer ein Löschen rückgängig macht, bekommt auch inzwischen entfernte Medien zurück, und große Änderungen eines Agenten verdrängen deine älteren Rückgängig-Schritte nicht mehr.
 - **Deinstallieren behält deine Dateien.** Wenn du von Cutline aktualisiert hast und eigene Dateien wie Notizen oder Projekte im Programmordner liegen, wird der Ordner beim Deinstallieren nicht mehr gelöscht.
 
 ## 0.30.0 – 2026-12-26
