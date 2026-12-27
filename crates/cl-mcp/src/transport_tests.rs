@@ -4,7 +4,7 @@
 //! for the project" is shown by order: the test gives the project back only after the answer
 //! ([`taken`]). [`LIMIT`] only ends a test whose answer never comes.
 
-use crate::tests::{call, connect, http, read_reply, server, Http, LIMIT};
+use crate::tests::{call, connect, http, read_reply, server, watch, Http, Raise, LIMIT};
 use crate::*;
 
 /// Server whose calls wait 0.2 s for their result
@@ -90,10 +90,12 @@ fn fifty() -> (McpServer, Vec<String>) {
 /// does: every call is answered (within the time limit of the socket, see [`connect`]).
 #[test]
 fn many_clients_at_once_all_get_answers() {
+    let _watch = watch();
     let (s, ids) = fifty();
     let srv = Http::start(s.clone());
     let (addr, stop) = (srv.addr, AtomicBool::new(false));
     let slowest = std::thread::scope(|scope| {
+        let _stop = Raise(&stop);
         scope.spawn(|| {
             while !stop.load(Ordering::Relaxed) {
                 let p = s.doc.lock().unwrap().project().clone();
@@ -125,9 +127,7 @@ fn many_clients_at_once_all_get_answers() {
                 })
             })
             .collect();
-        let slowest = all.into_iter().map(|h| h.join().unwrap()).max().unwrap();
-        stop.store(true, Ordering::Relaxed);
-        slowest
+        all.into_iter().map(|h| h.join().unwrap()).max().unwrap()
     });
     eprintln!("slowest of 200 calls: {slowest:?}");
 }
@@ -137,6 +137,7 @@ fn many_clients_at_once_all_get_answers() {
 /// known to hold it for long, so this is a precaution, not the explanation of a reported timeout.
 #[test]
 fn a_taken_project_gives_job_numbers_not_silence() {
+    let _watch = watch();
     let mut s = server();
     let clip = call(&s, "add_text", text())["structuredContent"]["clip_id"].clone();
     s.patience = Duration::from_millis(200);
@@ -172,6 +173,7 @@ fn a_taken_project_gives_job_numbers_not_silence() {
 /// The calls of a batch wait one after the other: together they must stay in time as well.
 #[test]
 fn a_batch_on_a_taken_project_ends_in_time() {
+    let _watch = watch();
     let s = hasty();
     let batch = (0..60).map(|i| json!({"jsonrpc":"2.0","id":i,"method":"tools/call","params":{"name":"add_text","arguments":text()}})).collect();
     let r = taken(&s, || s.handle(batch)).unwrap();
@@ -187,6 +189,7 @@ fn a_batch_on_a_taken_project_ends_in_time() {
 /// Quick calls answer as before: nothing about jobs, exactly one revision per write.
 #[test]
 fn a_write_is_one_revision_whatever_it_does() {
+    let _watch = watch();
     let (s, ids) = fifty();
     let rev = || s.doc.lock().unwrap().revision();
     let start = rev();
@@ -204,6 +207,7 @@ fn a_write_is_one_revision_whatever_it_does() {
 
 #[test]
 fn the_same_request_id_is_done_once() {
+    let _watch = watch();
     let s = server();
     let with = |mut a: Value, id: &str| {
         a["request_id"] = json!(id);
@@ -243,6 +247,7 @@ fn the_same_request_id_is_done_once() {
 /// Repeated while the first one still waits: the same job, done once.
 #[test]
 fn a_repeated_request_joins_the_running_one() {
+    let _watch = watch();
     let s = hasty();
     let a = json!({"text":"a","start":0,"duration":4,"request_id":"x"});
     let job = |r: Value| r["structuredContent"]["job_id"].as_u64().unwrap();
@@ -261,6 +266,7 @@ fn a_repeated_request_joins_the_running_one() {
 /// A tool with a job of its own: the repeated call gets the result of that job, not its old number.
 #[test]
 fn a_repeated_cut_gets_the_result_of_its_job() {
+    let _watch = watch();
     let s = server();
     call(&s, "add_text", text());
     let a = json!({"ranges": [{"from": 1, "to": 2}], "snap": "frame", "wait": 0, "request_id": "cut"});
@@ -276,6 +282,7 @@ fn a_repeated_cut_gets_the_result_of_its_job() {
 /// (`Expect: 100-continue`) waited for a word that never came.
 #[test]
 fn bodies_in_chunks_and_on_request_are_read() {
+    let _watch = watch();
     let srv = Http::start(server());
     let addr = srv.addr;
     let head = |more: &str| format!("POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer secret\r\n{more}\r\n");
@@ -320,10 +327,28 @@ fn bodies_in_chunks_and_on_request_are_read() {
     assert!(r.starts_with("HTTP/1.1 401"), "{r}");
 }
 
+/// Bug: an answer left in several small packets, and where packets got lost it broke off after
+/// `HTTP/1.1 `.
+#[test]
+fn an_answer_comes_in_one_piece() {
+    let _watch = watch();
+    let srv = Http::start(server());
+    let ping = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+    for _ in 0..5 {
+        let mut c = connect(srv.addr);
+        c.write_all(format!("POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer secret\r\nContent-Length: {}\r\n\r\n{ping}", ping.len()).as_bytes()).unwrap();
+        let mut b = [0; 4096];
+        let n = c.read(&mut b).unwrap();
+        let r = String::from_utf8_lossy(&b[..n]);
+        assert!(r.starts_with("HTTP/1.1 200") && r.ends_with('}'), "first piece: {r:?}");
+    }
+}
+
 /// Bug: while the project was taken, a repeated request got its old answer without a look whether
 /// that project is still the open one.
 #[test]
 fn a_finished_request_is_not_answered_blindly() {
+    let _watch = watch();
     let s = server();
     let a = json!({"text":"a","start":0,"duration":4,"request_id":"x"});
     assert_eq!(call(&s, "add_text", a.clone())["isError"], false);
@@ -337,10 +362,12 @@ fn a_finished_request_is_not_answered_blindly() {
 /// that of a change the user made in between, which `expected_revision` then did not notice.
 #[test]
 fn the_revision_in_an_answer_is_that_of_the_write() {
+    let _watch = watch();
     let s = server();
     let clip = call(&s, "add_text", text())["structuredContent"]["clip_id"].clone();
     let (stop, changes) = (AtomicBool::new(false), std::sync::atomic::AtomicUsize::new(0));
     let (own, others) = std::thread::scope(|scope| {
+        let end = Raise(&stop);
         let user = scope.spawn(|| {
             let mut revs = std::collections::HashSet::new();
             while !stop.load(Ordering::Relaxed) {
@@ -364,7 +391,7 @@ fn the_revision_in_an_answer_is_that_of_the_write() {
             .take_while(|i| (*i < 150 || changes.load(Ordering::Relaxed) <= 50) && Instant::now() < until)
             .map(|i| call(&s, "set_clip", json!({"clip_id": clip, "opacity": (i % 200) as f64 / 200.0}))["structuredContent"]["revision"].as_u64().unwrap_or(0))
             .collect();
-        stop.store(true, Ordering::Relaxed);
+        drop(end);
         (own, user.join().unwrap())
     });
     let wrong = own.iter().filter(|r| others.contains(r)).count();
@@ -374,6 +401,7 @@ fn the_revision_in_an_answer_is_that_of_the_write() {
 /// Bug: without a window, a write that still ran when the client left was missing in the last save.
 #[test]
 fn the_end_of_the_headless_mode_waits_for_running_writes() {
+    let _watch = watch();
     /// Hands over each answer and when it was given
     struct Answers(std::sync::mpsc::Sender<(String, Instant)>, Vec<u8>);
     impl Write for Answers {
@@ -413,6 +441,7 @@ fn the_end_of_the_headless_mode_waits_for_running_writes() {
 /// still change the project.
 #[test]
 fn a_stopped_server_refuses_what_still_arrives() {
+    let _watch = watch();
     let s = server();
     let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"add_text","arguments":text()}}).to_string();
     let srv = Http::start(s.clone());
@@ -448,6 +477,7 @@ fn a_stopped_server_refuses_what_still_arrives() {
 /// times and clips were taken for those of the open one.
 #[test]
 fn a_job_result_says_when_it_is_from_another_project() {
+    let _watch = watch();
     let mut s = server();
     let clip = call(&s, "add_text", text())["structuredContent"]["clip_id"].clone();
     s.patience = Duration::from_millis(200);
@@ -472,6 +502,7 @@ fn a_job_result_says_when_it_is_from_another_project() {
 /// Bug: a result with a `note` of its own lost the hint that the change may have been undone since.
 #[test]
 fn a_repeated_call_keeps_the_note_and_the_hint() {
+    let _watch = watch();
     let (s, ids) = fifty();
     let a = json!({"clip_id": ids[0], "by": 0.5, "request_id": "m"});
     let first = call(&s, "move_clip", a.clone())["structuredContent"].clone();

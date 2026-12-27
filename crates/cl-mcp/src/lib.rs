@@ -408,6 +408,8 @@ impl McpServer {
     fn http_connection(&self, stream: TcpStream, token: &str) -> std::io::Result<()> {
         let came = Instant::now();
         stream.set_read_timeout(Some(std::time::Duration::from_secs(30)))?;
+        // a client that takes no more of its answer must not keep the thread for good
+        stream.set_write_timeout(Some(std::time::Duration::from_secs(60)))?;
         let mut reader = BufReader::new(stream.try_clone()?);
         let mut out = stream;
         // read at most 64 KiB of headers before authentication (otherwise unbounded memory)
@@ -441,7 +443,9 @@ impl McpServer {
             }
         }
         let reply = |out: &mut TcpStream, status: &str, body: &str| -> std::io::Result<()> {
-            write!(out, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+            // In one piece: `write!` on the socket sends each part on its own, and the rest waits until
+            // the client has confirmed the first. Where packets get lost, answers broke off there.
+            out.write_all(format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes())
         };
         if !complete {
             return reply(&mut out, "431 Request Header Fields Too Large", "{}");
@@ -754,6 +758,7 @@ mod tests {
 
     #[test]
     fn http_transport_requires_token() {
+        let _watch = watch();
         let srv = Http::start(server());
         let addr = srv.addr;
         // send in one piece (`write!` on the stream wrote in many small parts)
@@ -821,23 +826,59 @@ mod tests {
         }
     }
 
+    /// Ends the whole test run with a message if the test that holds it is not over after ten minutes:
+    /// a wait nobody thought of must not keep a build machine busy for hours.
+    pub(crate) struct Watch(#[allow(dead_code)] std::sync::mpsc::Sender<()>);
+
+    pub(crate) fn watch() -> Watch {
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let name = std::thread::current().name().unwrap_or("a test").to_string();
+        std::thread::spawn(move || {
+            if rx.recv_timeout(LIMIT * 5) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                // not `eprintln`: that would be kept back until the test ends
+                let _ = writeln!(std::io::stderr(), "\n{name} hangs: not over after {:?}", LIMIT * 5);
+                std::process::exit(101);
+            }
+        });
+        Watch(tx)
+    }
+
+    /// Sets the flag at the end of its scope, also after a panic: a thread that runs until then would
+    /// keep `std::thread::scope` waiting for good.
+    pub(crate) struct Raise<'a>(pub &'a AtomicBool);
+
+    impl Drop for Raise<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
     /// Client socket with a read timeout: a server that never answers fails the test instead of hanging it.
     pub(crate) fn connect(addr: SocketAddr) -> TcpStream {
-        let c = TcpStream::connect(addr).unwrap();
+        // The system makes the connection before the server sees it, and gives up when its packets get
+        // lost (seen on a machine that lost them even on 127.0.0.1): says nothing about the server
+        let until = std::time::Instant::now() + LIMIT;
+        let c = loop {
+            match TcpStream::connect(addr) {
+                Err(e) if e.kind() == std::io::ErrorKind::TimedOut && std::time::Instant::now() < until => {}
+                r => break r.unwrap(),
+            }
+        };
         c.set_read_timeout(Some(LIMIT)).unwrap();
         c
     }
 
     /// Everything until the server closes; a reset counts as the end, a timeout fails.
     pub(crate) fn read_reply(c: &mut TcpStream) -> String {
-        let mut b = Vec::new();
+        let (mut b, begun) = (Vec::new(), std::time::Instant::now());
         // `read_to_end` keeps what came before an error
         let r = c.read_to_end(&mut b);
         let s = String::from_utf8_lossy(&b).into_owned();
         if let Err(e) = r {
             // Windows says `TimedOut`, macOS and Linux `WouldBlock`
             let timeout = matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut);
-            assert!(!timeout, "no answer within {LIMIT:?}, got so far: {s:?}");
+            // sooner than the limit: the system gave the connection up because its packets got lost
+            assert!(!timeout, "no answer after {:?} of {LIMIT:?} ({e}), got so far: {s:?}", begun.elapsed());
         }
         s
     }
@@ -853,6 +894,7 @@ mod tests {
     /// body first, otherwise the connection breaks with RST and the response is lost).
     #[test]
     fn error_reply_arrives_when_body_follows_the_head() {
+        let _watch = watch();
         let srv = Http::start(server());
         let addr = srv.addr;
         let body = vec![b' '; 1 << 20];
@@ -869,6 +911,7 @@ mod tests {
 
     #[test]
     fn token_must_match_exactly() {
+        let _watch = watch();
         let srv = Http::start(server());
         let addr = srv.addr;
         let body = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;

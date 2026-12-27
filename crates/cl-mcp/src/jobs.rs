@@ -244,12 +244,13 @@ impl Jobs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::LIMIT;
+    use crate::tests::{watch, LIMIT};
 
     /// Bug: between the start of an inner job and the end of the call that started it, a cancel
     /// reached only the outer one, and the export or cut went on.
     #[test]
     fn a_cancel_reaches_the_inner_job_at_once() {
+        let _watch = watch();
         let jobs = Arc::new(Jobs::default());
         let (j, (tx, rx)) = (jobs.clone(), std::sync::mpsc::channel());
         let outer = Job::start("outer", move |job| {
@@ -284,6 +285,7 @@ mod tests {
     /// Bug: numbers began at 1 after every start, so an old one named someone else's job.
     #[test]
     fn a_number_of_another_run_names_no_job() {
+        let _watch = watch();
         let start = || {
             let jobs = Jobs::default();
             // runs until the number is there
@@ -300,6 +302,7 @@ mod tests {
 
     #[test]
     fn settling_ends_at_its_limit() {
+        let _watch = watch();
         let jobs = Jobs::default();
         let job = Job::start("test", |job| {
             while !job.cancelled() {
