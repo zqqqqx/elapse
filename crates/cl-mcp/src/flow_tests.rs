@@ -1119,6 +1119,8 @@ fn a_sound_that_moved_along_is_not_said_to_keep_its_start() {
             sound.clips.push(Clip { id: ClipId::new(), content: ClipContent::Media { media: m.id, kind: MediaKind::Audio }, ..c.clone() });
             p.timeline.tracks[0].clips.push(c);
         }
+        // on its own: it does not move along
+        sound.clips[1].group = None;
         p.media.push(m);
         p.timeline.tracks.push(sound);
     });

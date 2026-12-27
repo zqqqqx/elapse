@@ -63,7 +63,7 @@ The two toggles at the right above the tracks change how clips behave:
 
 Select a clip and open the **Speed** tab on the right: 0.1× to 10×, a speed curve for ramps, reverse, and smooth slow motion with interpolated frames. A freeze frame holds the picture at the playhead. To only watch faster or slower without changing the clip, use the playback speed in the [player](The-editor).
 
-If a slower clip no longer fits before the next one, it moves to a free track above, or to a new one, and keeps its start; its sound goes to a free or new audio track when it needs the room. The clips behind it stay as they are. With the magnet on, the main track then closes the gap, as when you drag the clip up yourself. The same happens when you type a longer duration under **Timing**.
+If a slower clip no longer fits before the next one, it moves to a free track above, or to a new one, and keeps its start; its sound goes to a free or new audio track when it needs the room. Without the magnet, the clips behind it stay as they are. With the magnet on, the main track closes the gap, also when a clip gets faster, and sound and titles grouped with the clips behind move along; if there is no room, they go to another track. A sound that starts earlier than its picture loses the part that would lie before the start of the timeline; Undo brings it back. Clips on locked tracks stay. The same happens when you type another duration under **Timing**.
 
 ## Undo
 

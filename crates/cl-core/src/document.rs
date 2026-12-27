@@ -1643,9 +1643,19 @@ mod tests {
             let mut st = d.project().settings.clone();
             st.main_track_magnet = magnet;
             d.apply(EditOp::SetSettings { settings: st }, OpSource::Ui).unwrap();
+            // the last picture with its title, which the magnet takes along
+            let mut title = Clip::new(ClipContent::Text(TextStyle::default()), Time::from_secs_f64(30.0), Time::from_secs_f64(10.0));
+            title.group = Some(1);
+            let mut picture = d.project().find_clip(i[3]).unwrap().1.clone();
+            picture.group = Some(1);
+            let partner = title.id;
+            d.apply(EditOp::AddClip { track: None, clip: title }, OpSource::Ui).unwrap();
+            d.apply(EditOp::ReplaceClip { clip: picture }, OpSource::Ui).unwrap();
             let mut alone = d.clone();
             d.apply(EditOp::SetSpeed { clip: i[1], speed: 0.5 }, OpSource::Ui).unwrap();
             assert_eq!(d.project().timeline.tracks.len(), alone.project().timeline.tracks.len() + 1);
+            let start = |c| d.project().find_clip(c).unwrap().1.start;
+            assert_eq!((start(partner), start(i[3])), if magnet { (Time::from_secs_f64(20.0), Time::from_secs_f64(20.0)) } else { (Time::from_secs_f64(30.0), Time::from_secs_f64(30.0)) });
             let op = EditOp::SetVolume { clip: i[3], volume_db: -6.0 };
             d.apply(op.clone(), agent()).unwrap();
             alone.apply(op, agent()).unwrap();

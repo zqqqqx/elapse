@@ -27,7 +27,7 @@ const START: &str = r#"# How Elapse works
 
 **Timeline.** Tracks lie on top of each other; index 0 is the bottom. Clips on a track never overlap. One clip shows a piece of a media file: `source_in` … `source_out` is the piece in the file, `start` … `end` the place on the timeline. Media files are never changed.
 
-**Main track** (`main: true`). Holds the video. With the magnet on (`main_track_magnet`), its clips always join without a gap: deleting or shortening one pulls the rest left, and `start` only decides the order. Other tracks (overlay video, text, effects, audio) keep gaps and do not move by themselves.
+**Main track** (`main: true`). Holds the video. With the magnet on (`main_track_magnet`), its clips always join without a gap: deleting or shortening one pulls the rest left, and `start` only decides the order. Other tracks (overlay video, text, effects, audio) keep gaps and do not move by themselves, except that a new speed or duration takes sound and titles grouped with the clips behind along when the main track closes up.
 
 **Sound.** A video clip carries its own sound. Separate audio tracks hold music, voice-over or extracted sound.
 

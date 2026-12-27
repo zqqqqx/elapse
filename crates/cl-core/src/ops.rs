@@ -334,8 +334,8 @@ impl EditOp {
                 clamp_to_source(c, len.filter(|_| !silence));
                 c.clamp_fades();
                 let (start, duration) = (c.start, c.duration);
-                if start == was.0 && duration > was.1 {
-                    return settle_length(p, clip, was.1);
+                if start == was.0 && duration != was.1 {
+                    return with_partners(p, |p| settle_length(p, clip, was.1));
                 }
                 let magnet = p.settings.main_track_magnet;
                 // without magnet not into the neighbour (like trimming; rolling shortens first)
@@ -577,31 +577,7 @@ impl EditOp {
                 }
                 Ok(out)
             }
-            EditOp::SetSpeed { clip, speed } => {
-                let ti = clip_track_index(p, clip)?;
-                ensure_unlocked(&p.timeline.tracks[ti])?;
-                let c = p.timeline.tracks[ti]
-                    .clips
-                    .iter_mut()
-                    .find(|c| c.id == clip)
-                    .expect("checked");
-                let speed = speed.clamp(MIN_SPEED, MAX_SPEED);
-                let span = c.source_span();
-                let old = c.duration;
-                c.speed = speed;
-                let new = Time(((span.0 as f64 / speed as f64).round() as i64).clamp(1000, Time::LIMIT.0));
-                // pull keyframes and word times along proportionally
-                let f = new.0 as f64 / old.0.max(1) as f64;
-                c.retime_words(|t| Time((t.0 as f64 * f).round() as i64));
-                c.duration = new;
-                for list in c.keyframes.0.values_mut() {
-                    for k in list.iter_mut() {
-                        k.t = Time((k.t.0 as f64 * f).round() as i64);
-                    }
-                }
-                c.clamp_fades();
-                settle_length(p, clip, old)
-            }
+            EditOp::SetSpeed { clip, speed } => with_partners(p, |p| set_speed(p, clip, speed)),
             EditOp::SetFx { clip, fx } => {
                 clip_mut(p, clip)?.fx = fx;
                 Ok(OpOutput::None)
@@ -842,7 +818,7 @@ impl EditOp {
                             while let Some(EditOp::SetSpeed { clip, speed }) = ops.next_if(|o| matches!(o, EditOp::SetSpeed { .. })) {
                                 run.push((clip, speed));
                             }
-                            set_speeds(p, run)?
+                            with_partners(p, |p| set_speeds(p, run))?
                         }
                         EditOp::AddClip { track, clip } => {
                             let ids = ids.get_or_insert_with(|| {
@@ -1118,54 +1094,110 @@ fn put_on_free_track(p: &mut Project, ti: usize, c: Clip) -> TrackId {
     t.id
 }
 
-/// Speed of several clips: from the back, so each still has its own start and sees its new gap. What
-/// the magnet then moved on the main track takes along the clips grouped with it that are set here, too.
+fn set_speed(p: &mut Project, clip: ClipId, speed: f32) -> Result<OpOutput> {
+    let ti = clip_track_index(p, clip)?;
+    ensure_unlocked(&p.timeline.tracks[ti])?;
+    let c = p.timeline.tracks[ti]
+        .clips
+        .iter_mut()
+        .find(|c| c.id == clip)
+        .expect("checked");
+    let speed = speed.clamp(MIN_SPEED, MAX_SPEED);
+    let span = c.source_span();
+    let old = c.duration;
+    c.speed = speed;
+    let new = Time(((span.0 as f64 / speed as f64).round() as i64).clamp(1000, Time::LIMIT.0));
+    // pull keyframes and word times along proportionally
+    let f = new.0 as f64 / old.0.max(1) as f64;
+    c.retime_words(|t| Time((t.0 as f64 * f).round() as i64));
+    c.duration = new;
+    for list in c.keyframes.0.values_mut() {
+        for k in list.iter_mut() {
+            k.t = Time((k.t.0 as f64 * f).round() as i64);
+        }
+    }
+    c.clamp_fades();
+    settle_length(p, clip, old)
+}
+
+/// Speed of several clips: from the back, so each still has its own start and sees its new gap.
 fn set_speeds(p: &mut Project, mut run: Vec<(ClipId, f32)>) -> Result<OpOutput> {
     run.sort_by_cached_key(|(id, _)| std::cmp::Reverse(p.find_clip(*id).map(|(_, c)| c.start)));
-    let ids: std::collections::HashSet<ClipId> = run.iter().map(|r| r.0).collect();
-    // pictures on the main track: (clip, group, start before)
-    let main = p.timeline.tracks.iter().filter(|t| t.main && p.settings.main_track_magnet).flat_map(|t| &t.clips);
-    let pics: Vec<(ClipId, u64, Time)> = main.filter(|c| ids.contains(&c.id)).filter_map(|c| Some((c.id, c.group?, c.start))).collect();
     let mut last = OpOutput::None;
     for (clip, speed) in run {
-        let out = EditOp::SetSpeed { clip, speed }.apply(p)?;
+        let out = set_speed(p, clip, speed)?;
         if out != OpOutput::None {
             last = out;
-        }
-    }
-    // (group, start before, moved by); also the ones that did not move, their sound stays with them
-    let moved: Vec<(u64, Time, Time)> = pics.iter().filter_map(|(id, g, was)| Some((*g, *was, p.find_clip(*id)?.1.start - *was))).collect();
-    if moved.iter().all(|m| m.2 == Time::ZERO) {
-        return Ok(last);
-    }
-    // all off their tracks first, so none is in the way of another
-    let mut along = Vec::new();
-    for t in &mut p.timeline.tracks {
-        let clips = std::mem::take(&mut t.clips);
-        for mut c in clips {
-            // of several pictures in the group the one it starts closest to
-            let by = moved.iter().filter(|m| Some(m.0) == c.group).min_by_key(|m| (m.1 - c.start).0.abs()).map_or(Time::ZERO, |m| m.2);
-            if by == Time::ZERO || !ids.contains(&c.id) || pics.iter().any(|x| x.0 == c.id) {
-                t.clips.push(c);
-            } else {
-                c.start = Time((c.start + by).0.max(0));
-                along.push((t.id, c));
-            }
-        }
-    }
-    along.sort_by_key(|(_, c)| c.start);
-    for (home, c) in along {
-        let ti = track_index(p, home);
-        if free_sorted(&p.timeline.tracks[ti], c.start, c.duration) {
-            p.timeline.tracks[ti].clips.push(c);
-            p.timeline.tracks[ti].sort();
-        } else {
-            last = OpOutput::Track(put_on_free_track(p, ti, c));
         }
     }
     Ok(last)
 }
 
+/// Do `change`; what the magnet then moved on the main track takes along the clips grouped with it on
+/// other tracks (sound, titles), by the same amount. Those on locked tracks stay.
+fn with_partners(p: &mut Project, change: impl FnOnce(&mut Project) -> Result<OpOutput>) -> Result<OpOutput> {
+    use std::collections::HashMap;
+    // pictures on the main track: clip → (group, start before)
+    let main = p.timeline.tracks.iter().filter(|t| t.main && p.settings.main_track_magnet).flat_map(|t| &t.clips);
+    let pics: HashMap<ClipId, (u64, Time)> = main.filter_map(|c| Some((c.id, (c.group?, c.start)))).collect();
+    let out = change(p)?;
+    // group → (start before, moved by); also the ones that did not move, their sound stays with them
+    let mut moved: HashMap<u64, Vec<(Time, Time)>> = HashMap::new();
+    for c in p.timeline.tracks.iter().flat_map(|t| &t.clips) {
+        if let Some((g, was)) = pics.get(&c.id) {
+            moved.entry(*g).or_default().push((*was, c.start - *was));
+        }
+    }
+    if moved.values().flatten().all(|m| m.1 == Time::ZERO) {
+        return Ok(out);
+    }
+    // all off their tracks first, so none is in the way of another
+    let mut along = Vec::new();
+    for t in p.timeline.tracks.iter_mut().filter(|t| !t.main && !t.locked) {
+        for c in std::mem::take(&mut t.clips) {
+            // of several pictures in the group the one it starts closest to
+            let near = c.group.filter(|_| !pics.contains_key(&c.id)).and_then(|g| moved.get(&g)?.iter().min_by_key(|m| (m.0 - c.start).0.abs()));
+            match near {
+                Some((_, by)) if *by != Time::ZERO => along.push((t.id, c, *by)),
+                _ => t.clips.push(c),
+            }
+        }
+    }
+    let half_frame = Time::from_secs_f64(0.5 / p.settings.fps.as_f64().max(1.0));
+    along.sort_by_key(|(_, c, by)| c.start + *by);
+    let mut homeless = Vec::new();
+    for (home, mut c, by) in along {
+        let ti = track_index(p, home);
+        let t = &mut p.timeline.tracks[ti];
+        if (c.start + by).0 < 0 && c.end() + by >= half_frame {
+            // what would play before the start of the timeline goes, the rest stays in sync
+            let (clip, to) = (c.id, Time::ZERO - by);
+            let others = std::mem::replace(&mut t.clips, vec![c]);
+            EditOp::TrimClip { clip, edge: Edge::Start, to }.apply(p)?;
+            c = std::mem::replace(&mut p.timeline.tracks[ti].clips, others).remove(0);
+        }
+        c.start = Time((c.start + by).0.max(0));
+        let t = &mut p.timeline.tracks[ti];
+        // a sliver from rounding is no lack of room
+        let i = t.clips.partition_point(|o| o.start <= c.start);
+        let beside = [i.checked_sub(1).map(|i| t.clips[i].end()), t.clips.get(i).map(|n| n.start - c.duration)];
+        let mut starts = std::iter::once(c.start).chain(beside.into_iter().flatten().filter(|s| s.0 >= 0 && (*s - c.start).0.abs() < half_frame.0));
+        match starts.find(|s| free_sorted(t, *s, c.duration)) {
+            Some(start) => {
+                c.start = start;
+                let i = t.clips.partition_point(|o| o.start <= start);
+                t.clips.insert(i, c);
+            }
+            None => homeless.push((home, c)),
+        }
+    }
+    // only now, so that none takes a place another one could keep
+    for (home, mut c) in homeless {
+        c.transition_out = None;
+        put_on_free_track(p, track_index(p, home), c);
+    }
+    Ok(out)
+}
 pub(crate) fn after_change(p: &mut Project, ti: usize) {
     let magnet = p.settings.main_track_magnet;
     let t = &mut p.timeline.tracks[ti];

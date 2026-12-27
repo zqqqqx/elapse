@@ -414,7 +414,7 @@ pub(crate) const TOOLS: &[Tool] = &[
             "volume_db": { "type": "number", "description": "-60 … 20, 0 = unchanged" },
             "fade_in": { "type": "number", "description": "Audio fade in seconds" },
             "fade_out": { "type": "number", "description": "Audio fade out seconds" },
-            "speed": { "type": "number", "description": "1 = normal; the duration follows. A clip that would run into the next one moves to a free or new track above (track_id in the answer)" },
+            "speed": { "type": "number", "description": "1 = normal; the duration follows. A clip that would run into the next one moves to a free or new track above (track_id in the answer). When the main track then closes up, clips on other tracks grouped with the moved ones go along" },
             "opacity": { "type": "number", "description": "0 … 1" },
             "x": { "type": "number", "description": "Pixels from the center, right positive" },
             "y": { "type": "number", "description": "Pixels from the center, down positive" },

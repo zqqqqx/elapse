@@ -21,7 +21,7 @@
 
 **Fixed**
 - **The preview matches the export.** Effects look the same in both, and 4K and 720p exports now look like Full HD, text shadows included. Filters and effects are there from the first frame after a cut, and several on top of each other all count.
-- **Slower clips no longer push others away.** If a clip no longer fits before the next one, it moves to a free or new track above and keeps its start. The same goes for a longer duration typed under **Timing**.
+- **Slower clips no longer push others away.** If a clip no longer fits before the next one, it moves to a free or new track above and keeps its start. The same goes for a longer duration typed under **Timing**. When the magnet closes the gap, sound and titles grouped with the clips behind move along and stay in sync.
 - The speed slider works while you drag it, as one undo step and for all selected videos and sounds.
 - With the magnet on, the start of the first clip can be dragged out to the left again.
 - After a split, each side of a group is a group of its own once every clip across the cut is split.
@@ -53,7 +53,7 @@
 
 **Behoben**
 - **Die Vorschau entspricht dem Export.** Effekte sehen in beiden gleich aus, und 4K- und 720p-Exporte sehen jetzt aus wie Full HD, auch bei Textschatten. Filter und Effekte sind ab dem ersten Bild nach einem Schnitt da, und mehrere übereinander zählen alle.
-- **Langsamere Clips schieben andere nicht mehr weg.** Passt ein Clip nicht mehr vor den nächsten, wandert er auf eine freie oder neue Spur darüber und behält seinen Anfang. Das gilt auch für eine längere Dauer, die du unter **Zeit** eintippst.
+- **Langsamere Clips schieben andere nicht mehr weg.** Passt ein Clip nicht mehr vor den nächsten, wandert er auf eine freie oder neue Spur darüber und behält seinen Anfang. Das gilt auch für eine längere Dauer, die du unter **Zeit** eintippst. Schließt der Magnet die Lücke, wandern Ton und Titel, die mit den Clips dahinter gruppiert sind, mit und bleiben synchron.
 - Der Tempo-Regler wirkt schon beim Ziehen, als ein Rückgängig-Schritt und für alle ausgewählten Videos und Tonclips.
 - Mit Magnet lässt sich der Anfang des ersten Clips wieder nach links herausziehen.
 - Nach dem Teilen ist jede Seite einer Gruppe eine eigene Gruppe, sobald alle Clips, die über den Schnitt reichen, geteilt sind.

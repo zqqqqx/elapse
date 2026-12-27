@@ -63,7 +63,7 @@ Die zwei Schalter rechts über den Spuren ändern, wie sich Clips verhalten:
 
 Wähle einen Clip und öffne rechts den Tab **Tempo**: 0,1× bis 10×, eine Tempokurve für Rampen, Rückwärts und weiche Zeitlupe mit interpolierten Bildern. Ein Standbild hält das Bild am Abspielkopf an. Wenn du nur schneller oder langsamer zuschauen willst, ohne den Clip zu ändern, nimm die Wiedergabegeschwindigkeit im [Player](Der-Editor).
 
-Passt ein langsamerer Clip nicht mehr vor den nächsten, wandert er auf eine freie oder neue Spur darüber und behält seinen Anfang; sein Ton geht auf eine freie oder neue Tonspur, wenn er den Platz braucht. Die Clips dahinter bleiben, wie sie sind. Mit Magnet schließt die Hauptspur danach die Lücke, wie wenn du den Clip selbst nach oben ziehst. Dasselbe gilt, wenn du unter **Zeit** eine längere Dauer eintippst.
+Passt ein langsamerer Clip nicht mehr vor den nächsten, wandert er auf eine freie oder neue Spur darüber und behält seinen Anfang; sein Ton geht auf eine freie oder neue Tonspur, wenn er den Platz braucht. Ohne Magnet bleiben die Clips dahinter, wie sie sind. Mit Magnet schließt die Hauptspur die Lücke, auch wenn ein Clip schneller wird, und Ton und Titel, die mit den Clips dahinter gruppiert sind, wandern mit; fehlt der Platz, kommen sie auf eine andere Spur. Ein Ton, der früher beginnt als sein Bild, verliert den Teil, der vor dem Anfang der Zeitleiste läge; Rückgängig bringt ihn zurück. Clips auf gesperrten Spuren bleiben stehen. Dasselbe gilt, wenn du unter **Zeit** eine andere Dauer eintippst.
 
 ## Rückgängig
 

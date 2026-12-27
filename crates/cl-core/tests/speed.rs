@@ -181,6 +181,126 @@ fn a_selected_sound_follows_the_picture_the_magnet_moves() {
     }
 }
 
+/// Three pairs of 3 s in turn with the magnet, as in the window: picture and sound of each grouped
+fn three_pairs() -> (Document, MediaRef, MediaRef, Vec<ClipId>, Vec<ClipId>) {
+    let (mut d, v, a) = doc(true);
+    let pics = (0..3).map(|i| add(&mut d, None, &v, i as f64 * 3.0, 3.0, Some(i + 1))).collect();
+    let sounds = (0..3).map(|i| add(&mut d, None, &a, i as f64 * 3.0, 3.0, Some(i + 1))).collect();
+    (d, v, a, pics, sounds)
+}
+
+/// Seen in the window: the first pair slowed and lifted, the magnet closed the main track, but the
+/// sound of the clips behind stayed 3 s away from its picture. Faster closes up, too.
+#[test]
+fn the_sound_of_the_clips_behind_follows_the_magnet() {
+    for (sp, second, third) in [(0.5, 0.0, 3.0), (2.0, 1.5, 4.5)] {
+        // with its own sound selected or without
+        for both in [true, false] {
+            let (mut d, _, a, pics, sounds) = three_pairs();
+            let home = at(&d, sounds[0]).0;
+            let main = at(&d, pics[0]).0;
+            // music without a group stays
+            let music = track(&mut d, TrackKind::Audio);
+            let song = add(&mut d, Some(music), &a, 1.0, 20.0, None);
+            let before = d.project().clone();
+            if both {
+                speed(&mut d, &[pics[0], sounds[0]], sp);
+            } else {
+                apply(&mut d, EditOp::SetSpeed { clip: pics[0], speed: sp });
+                check(d.project(), "one speed");
+            }
+            for (i, start) in [(1, second), (2, third)] {
+                assert_eq!(at(&d, pics[i]), (main, start, start + 3.0), "picture {i} at {sp}");
+                assert_eq!((at(&d, sounds[i]).1, at(&d, sounds[i]).2), (start, start + 3.0), "sound {i} at {sp}, both {both}");
+            }
+            if both {
+                assert_eq!((at(&d, sounds[1]).0, at(&d, sounds[2]).0), (home, home), "they do not block each other");
+            }
+            assert_eq!(at(&d, song), (music, 1.0, 21.0));
+            d.undo().unwrap();
+            assert_eq!(d.project(), &before, "one step");
+        }
+    }
+}
+
+/// Music in the way on the sound track: only the sound without room changes to another sound track,
+/// the one behind it stays
+#[test]
+fn a_following_sound_without_room_goes_to_another_sound_track() {
+    let (mut d, _, a, pics, sounds) = three_pairs();
+    let home = at(&d, sounds[0]).0;
+    let other = track(&mut d, TrackKind::Audio);
+    apply(&mut d, EditOp::MoveClip { clip: sounds[0], track: Some(other), start: s(0.0) });
+    let song = add(&mut d, Some(home), &a, 0.0, 3.0, None);
+    let before = d.project().clone();
+    speed(&mut d, &[pics[0], sounds[0]], 0.5);
+    assert_eq!(at(&d, song), (home, 0.0, 3.0));
+    let (t, s0, s1) = at(&d, sounds[1]);
+    assert_eq!((s0, s1), (0.0, 3.0));
+    assert!(t != home && t != other && d.project().timeline.tracks[index(&d, t)].kind == TrackKind::Audio);
+    assert_eq!(at(&d, sounds[2]), (home, 3.0, 6.0));
+    d.undo().unwrap();
+    assert_eq!(d.project(), &before);
+}
+
+/// Sound that starts before or ends after its picture on purpose keeps that offset, a title too. What
+/// would play before the start of the timeline is cut off, the rest stays in sync.
+#[test]
+fn deliberate_offsets_stay() {
+    let (mut d, v, a) = doc(true);
+    let pics: Vec<ClipId> = (0..3).map(|i| add(&mut d, None, &v, i as f64 * 4.0, 4.0, Some(i + 1))).collect();
+    // J cut on the second, J and L cut on the third
+    let mut j = media_clip(&a, 3.5, 4.0);
+    (j.group, j.source_in) = (Some(2), s(10.0));
+    let j = clip_out(apply(&mut d, EditOp::AddClip { track: None, clip: j }));
+    let jl = add(&mut d, None, &a, 7.5, 5.5, Some(3));
+    let mut c = text_clip(9.0, 2.0);
+    c.group = Some(3);
+    let title = clip_out(apply(&mut d, EditOp::AddClip { track: None, clip: c }));
+    let free = clip_out(apply(&mut d, EditOp::AddClip { track: None, clip: text_clip(14.0, 2.0) }));
+    let [tj, tl, tt] = [j, jl, title].map(|c| at(&d, c).0);
+    let before = d.project().clone();
+    speed(&mut d, &pics[..1], 2.0);
+    assert_eq!([at(&d, j), at(&d, jl), at(&d, title)], [(tj, 1.5, 5.5), (tl, 5.5, 11.0), (tt, 7.0, 9.0)]);
+    assert_eq!(at(&d, free).1, 14.0);
+    d.undo().unwrap();
+    speed(&mut d, &pics[..1], 0.5);
+    assert_eq!([at(&d, j), at(&d, jl), at(&d, title)], [(tj, 0.0, 3.5), (tl, 3.5, 9.0), (tt, 5.0, 7.0)]);
+    assert_eq!(d.project().find_clip(j).unwrap().1.source_in, s(10.5), "in sync, not just moved to 0");
+    d.undo().unwrap();
+    assert_eq!(d.project(), &before);
+}
+
+/// As everywhere, a locked track is left alone and does not stop the rest
+#[test]
+fn a_partner_on_a_locked_track_stays() {
+    let (mut d, _, _, pics, sounds) = three_pairs();
+    let locked = track(&mut d, TrackKind::Audio);
+    apply(&mut d, EditOp::MoveClip { clip: sounds[1], track: Some(locked), start: s(3.0) });
+    apply(&mut d, EditOp::SetTrackFlags { track: locked, locked: true, hidden: false, muted: false });
+    let before = d.project().clone();
+    speed(&mut d, &[pics[0], sounds[0]], 0.5);
+    assert_eq!(at(&d, sounds[1]), (locked, 3.0, 6.0));
+    assert_eq!((at(&d, pics[1]).1, at(&d, pics[2]).1, at(&d, sounds[2]).1), (0.0, 3.0, 3.0));
+    d.undo().unwrap();
+    // the clip itself on a locked track: nothing at all happens
+    let ops = [pics[0], sounds[1]].map(|clip| EditOp::SetSpeed { clip, speed: 0.5 }).to_vec();
+    assert!(d.apply(EditOp::Batch { label: String::new(), ops }, OpSource::Ui).is_err());
+    assert_eq!(d.project(), &before);
+}
+
+/// Less than half a frame in the way (from rounding) is no lack of room
+#[test]
+fn a_sliver_in_the_way_does_not_change_the_track() {
+    let (mut d, v, a) = doc(true);
+    let pics: Vec<ClipId> = (0..2).map(|i| add(&mut d, None, &v, i as f64 * 4.0, 4.0, Some(i + 1))).collect();
+    let sound = add(&mut d, None, &a, 4.0, 4.0, Some(2));
+    let home = at(&d, sound).0;
+    add(&mut d, Some(home), &a, 0.0, 2.001, None);
+    speed(&mut d, &pics[..1], 2.0);
+    assert_eq!(at(&d, sound), (home, 2.001, 6.001));
+}
+
 /// Twice as fast and back on a free track: rounding is no lack of room
 #[test]
 fn rounding_is_no_lack_of_room() {
@@ -258,7 +378,7 @@ fn several_clips_at_once() {
     assert_eq!(ids.iter().map(|id| at(&d, *id).2).collect::<Vec<_>>(), [4.0, 8.0, 12.0, 16.0]);
 }
 
-/// The length typed in the timing fields: the same rule
+/// The length typed in the timing fields: the same rule, and shorter takes the sound behind along, too
 #[test]
 fn a_longer_length_as_a_number_follows_the_same_rule() {
     for magnet in [false, true] {
@@ -270,7 +390,12 @@ fn a_longer_length_as_a_number_follows_the_same_rule() {
         check(d.project(), "timing");
         let (t, s0, s1) = at(&d, ids[0]);
         assert!(t != main && (s0, s1) == (0.0, 10.0));
-        assert_eq!((at(&d, ids[1]).1, at(&d, sound).1), (if magnet { 0.0 } else { 4.0 }, 4.0), "magnet {magnet}");
+        let start = if magnet { 0.0 } else { 4.0 };
+        assert_eq!((at(&d, ids[1]).1, at(&d, sound).1), (start, start), "magnet {magnet}");
+        d.undo().unwrap();
+        apply(&mut d, EditOp::SetClipTiming { clip: ids[0], start: s(0.0), duration: s(1.0), source_in: s(0.0) });
+        let start = if magnet { 1.0 } else { 4.0 };
+        assert_eq!((at(&d, ids[1]).1, at(&d, sound).1), (start, start), "shorter, magnet {magnet}");
     }
 }
 
@@ -292,8 +417,8 @@ fn lowest_speed_on_a_ten_hour_clip() {
     }
 }
 
-/// Many speed changes on random timelines: never an overlap, a lost clip or a changed neighbour, and
-/// undo leads back exactly
+/// Many speed changes on random timelines: never an overlap, a lost clip or a changed neighbour, clips
+/// grouped with a picture keep their offset to it, and undo leads back exactly
 #[test]
 fn random_speed_changes_keep_the_neighbours() {
     for seed in 1..=60 {
@@ -314,7 +439,17 @@ fn random_speed_changes_keep_the_neighbours() {
             if g.is_some() {
                 add(&mut d, None, &a, start, len, g);
             }
+            // sound and titles with an offset, some on a track that is locked below
+            if g.is_some() && r.chance(50) {
+                let mut c = if r.chance(50) { text_clip(0.0, 1.0) } else { media_clip(&a, 0.0, 1.0) };
+                (c.start, c.duration, c.group) = (s((start + r.range(-1.0, 1.0)).max(0.0)), s(r.range(0.5, 6.0)), g);
+                let on = d.project().timeline.tracks.iter().filter(|t| t.kind == TrackKind::Audio).last().map(|t| t.id).unwrap();
+                let there = c.kind() == TrackKind::Audio && r.chance(50) && d.project().timeline.tracks[index(&d, on)].is_free(c.start, c.duration, None);
+                apply(&mut d, EditOp::AddClip { track: there.then_some(on), clip: c });
+            }
         }
+        let last = d.project().timeline.tracks.iter().filter(|t| t.kind == TrackKind::Audio).last().map(|t| t.id).unwrap();
+        apply(&mut d, EditOp::SetTrackFlags { track: last, locked: seed % 3 == 0, hidden: false, muted: false });
         // a picture and its sound that start and end together
         let pairs = |p: &Project| -> Vec<(ClipId, ClipId)> {
             let clips = |kind| p.timeline.tracks.iter().filter(move |t| t.kind == kind).flat_map(|t| &t.clips).filter(|c| c.group.is_some());
@@ -324,12 +459,13 @@ fn random_speed_changes_keep_the_neighbours() {
         let steps = d.undo_entries().len();
         for step in 0..40 {
             let before = d.project().clone();
-            let all: Vec<ClipId> = before.timeline.tracks.iter().flat_map(|t| &t.clips).map(|c| c.id).collect();
+            let all: Vec<ClipId> = before.timeline.tracks.iter().filter(|t| !t.locked).flat_map(|t| &t.clips).map(|c| c.id).collect();
             let mut ids: Vec<ClipId> = (0..1 + r.below(3)).map(|_| all[r.below(all.len())]).collect();
             // mostly with their groups, as a click selects them
             if r.chance(70) {
                 let groups: Vec<u64> = ids.iter().filter_map(|c| before.find_clip(*c).unwrap().1.group).collect();
                 ids.extend(before.timeline.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.group.is_some_and(|g| groups.contains(&g))).map(|c| c.id));
+                ids.retain(|c| all.contains(c));
                 ids.sort();
                 ids.dedup();
             }
@@ -346,13 +482,25 @@ fn random_speed_changes_keep_the_neighbours() {
                 for c in &t.clips {
                     let (now_t, now) = d.project().find_clip(c.id).unwrap_or_else(|| panic!("{ctx}: lost"));
                     if ids.contains(&c.id) {
-                        let with_picture = magnet && c.group.is_some_and(|g| d.project().timeline.tracks.iter().filter(|t| t.main).flat_map(|t| &t.clips).any(|o| o.group == Some(g) && ids.contains(&o.id)));
-                        assert!(now.start == c.start || (t.main && now_t.main && magnet) || with_picture, "{ctx}: same start");
+                        assert!(now_t.kind == t.kind, "{ctx}");
+                    } else if now_t.id != t.id {
+                        let home = d.project().timeline.tracks.iter().find(|x| x.id == t.id).unwrap();
+                        assert!(magnet && c.group.is_some() && now_t.kind == t.kind, "{ctx}: neighbour changed its track");
+                        assert!(!home.is_free(now.start, now.duration, None), "{ctx}: without need");
+                    }
+                    if t.main && magnet {
+                        continue;
+                    }
+                    // only the magnet moves others: by as much as the picture they are grouped with
+                    let picture = before.timeline.tracks.iter().filter(|x| x.main && !t.locked).flat_map(|x| &x.clips).find(|o| o.group.is_some() && o.group == c.group);
+                    let by = picture.map_or(Time::ZERO, |o| d.project().find_clip(o.id).unwrap().1.start - o.start);
+                    let near = |a: Time, b: Time| (a - b).0.abs() < 17_000;
+                    if (c.start + by).0 >= 0 {
+                        assert!(near(now.start, c.start + by), "{ctx}: offset {:?} {:?} {:?}", c.start, now.start, by);
+                        assert!(ids.contains(&c.id) || now.duration == c.duration, "{ctx}");
                     } else {
-                        assert_eq!(now.duration, c.duration, "{ctx}");
-                        assert_eq!(now_t.id, t.id, "{ctx}: neighbour changed its track");
-                        // only the magnet moves others, on its own track
-                        assert!(now.start == c.start || (magnet && t.main), "{ctx}: neighbour moved");
+                        assert!(near(now.start, Time::ZERO), "{ctx}");
+                        assert!(ids.contains(&c.id) || near(now.end(), c.end() + by) || now.duration == c.duration, "{ctx}: cut at the start");
                     }
                 }
             }
