@@ -4986,6 +4986,29 @@ fn paste_into_another_project_is_all_or_nothing() {
     assert_eq!(app.project.to_json(), before);
 }
 
+/// Cut here, then an agent takes the unused file out of the project: pasting brings it back.
+#[test]
+fn a_cut_clip_can_be_pasted_after_its_media_was_removed() {
+    let mut p = Project::new("p");
+    let m = MediaRef { id: MediaId::new(), path: PathBuf::from("/missing/a.mp4"), kind: MediaKind::Video, duration: Time::from_secs_f64(9.0), width: 640, height: 360, fps: None, has_audio: false, audio_streams: 0, video_codec: None, audio_codec: None, has_alpha: false };
+    let mut t = Track::new(TrackKind::Video);
+    t.main = true;
+    t.clips.push(Clip::new(ClipContent::Media { media: m.id, kind: m.kind }, Time::ZERO, Time::from_secs_f64(4.0)));
+    p.timeline.tracks.push(t);
+    p.media.push(m.clone());
+    let mut app = crate::saving::tests::test_app();
+    app.set_doc(p);
+    let id = app.project.timeline.tracks[0].clips[0].id;
+    app.select_only(Some(id));
+    app.cut_selection();
+    app.doc.lock().unwrap().apply(EditOp::RemoveMedia { media: vec![m.id] }, OpSource::Mcp("agent".into())).unwrap();
+    app.sync_project();
+    assert!(app.project.media.is_empty());
+    app.paste();
+    assert_eq!(app.project.media, [m]);
+    assert_eq!(app.project.timeline.tracks.iter().map(|t| t.clips.len()).sum::<usize>(), 1);
+}
+
 /// A stock download still running when the project changes is not inserted into the new project
 #[test]
 fn download_running_at_a_project_change_is_not_inserted() {

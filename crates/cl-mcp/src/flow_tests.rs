@@ -652,3 +652,428 @@ fn room_tone_belongs_to_its_recording() {
     assert_ne!(make(&r.file), make(&copy));
     assert_eq!(make(&r.file), make(&r.file));
 }
+
+/// Stills of the given lengths (seconds) in turn on the main track, without its magnet
+fn stills_of(lens: &[f64]) -> (McpServer, Vec<String>) {
+    let (s, _) = row();
+    let ids = {
+        let mut d = s.doc.lock().unwrap();
+        let mut p = d.project().clone();
+        p.settings.main_track_magnet = false;
+        let clip = p.timeline.tracks[0].clips[0].clone();
+        let mut at = Time::ZERO;
+        p.timeline.tracks[0].clips = lens
+            .iter()
+            .map(|l| {
+                let c = Clip { id: ClipId::new(), start: at, duration: Time::from_secs_f64(*l), ..clip.clone() };
+                at = c.end();
+                c
+            })
+            .collect();
+        let ids = p.timeline.tracks[0].clips.iter().map(|c| c.id.to_string()).collect();
+        *d = Document::new(p);
+        ids
+    };
+    (s, ids)
+}
+
+/// Bug: in a montage of short clips the same flash message came twice per cut and hid the one gap.
+#[test]
+fn a_fast_montage_gives_a_short_check_with_the_gap_first() {
+    let mut lens = vec![0.1; 300];
+    lens.extend([2.0, 0.1, 2.0, 1.0, 2.0]);
+    let (s, i) = stills_of(&lens);
+    ok(&s, "delete_clip", json!({"clip_id": i[303]}));
+    let v = ok(&s, "check_cuts", json!({}));
+    let f = v["findings"].as_array().unwrap();
+    assert_eq!((f.len(), &f[0]["kind"], &f[1]["kind"]), (2, &json!("gap"), &json!("flash")), "{v}");
+    // both ends of the gap are one finding
+    assert_eq!((&f[0]["count"], &f[0]["at"]), (&json!(1), &json!([{"from": 34.1, "to": 35.1}])));
+    // each clip once, neighbours together
+    assert_eq!((&f[1]["count"], &f[1]["at"]), (&json!(301), &json!([{"from": 0.0, "to": 30.0, "count": 300}, 32.0])));
+    assert!(v["cuts"].as_array().unwrap().len() == 1 && v["cuts"][0]["left_clip"] == i[302], "{v}");
+    assert!(v["checked"] == 304 && v["with_problems"] == 303 && v.to_string().len() < 900, "{} {v}", v.to_string().len());
+
+    let v = ok(&s, "check_cuts", json!({"ignore": ["flash"]}));
+    assert!(v["findings"].as_array().unwrap().len() == 1 && v["with_problems"] == 1 && v["ignored"] == json!(["flash"]), "{v}");
+    let e = fails(&s, "check_cuts", json!({"ignore": ["flash", "blink"]}));
+    assert!(e.contains("\"blink\"") && e.contains("gap, word, click, room_sound, loudness, noise, flash"), "{e}");
+    // only the second end of the gap in the range: still found
+    let v = ok(&s, "check_cuts", json!({"from": 34.5}));
+    assert_eq!(v["findings"][0]["at"], json!([{"from": 34.1, "to": 35.1}]), "{v}");
+}
+
+#[test]
+fn ignored_sounds_are_not_reported() {
+    let Some(r) = rig() else { return };
+    let s = &r.s;
+    ok(s, "cut_ranges", json!({"ranges":[{"from":0.5,"to":1.0}],"snap":"frame","fade_ms":0}));
+    let v = ok(s, "check_cuts", json!({}));
+    assert!(v["findings"][0]["kind"] == "click" && v["findings"][0]["at"] == json!([0.5]), "{v}");
+    let v = ok(s, "check_cuts", json!({"ignore": ["click", "room_sound", "loudness", "noise"]}));
+    assert!(v["findings"] == json!([]) && v["with_problems"] == 0, "{v}");
+}
+
+#[test]
+fn several_clips_are_deleted_in_one_step_or_none() {
+    let (s, i) = row();
+    let steps = || s.doc.lock().unwrap().undo_entries().len();
+    let none = ClipId::new().to_string();
+    let e = fails(&s, "delete_clip", json!({"clip_ids": [i[0], none, i[1]]}));
+    assert!(e.contains(&none) && e.contains("Nothing was deleted"), "{e}");
+    assert!(fails(&s, "delete_clip", json!({"clip_ids": [i[0], "x"]})).contains("\"x\""));
+    fails(&s, "delete_clip", json!({}));
+    assert_eq!((order(&s, &i), steps()), (vec![vec![0, 1, 2, 3]], 0));
+    // the magnet closes the gaps in between; the IDs still hit the right ones
+    assert_eq!(ok(&s, "delete_clip", json!({"clip_ids": [i[0], i[2], i[0]]}))["deleted"], 2);
+    assert_eq!((order(&s, &i), steps(), duration(&s)), (vec![vec![1, 3]], 1, 4.0));
+    assert_eq!(ok(&s, "undo", json!({}))["undone"], "Delete clips");
+    assert_eq!(order(&s, &i), [[0, 1, 2, 3]]);
+}
+
+#[test]
+fn compounds_are_named_and_only_unused_media_goes() {
+    let (s, i) = row();
+    let extra = MediaRef { id: MediaId::new(), path: "b.png".into(), ..s.project().media[0].clone() };
+    let still = s.project().media[0].id.to_string();
+    s.doc.lock().unwrap().apply(EditOp::ImportMedia { media: extra.clone() }, OpSource::Ui).unwrap();
+    ok(&s, "apply_ops", json!({"ops": [{"op": "create_compound", "clips": [i[0], i[1]], "name": "Scene"}]}));
+    let l = ok(&s, "list_timeline", json!({}));
+    let c = &l["tracks"][0]["clips"];
+    assert!(c[0]["compound"] == true && c[0]["compound_name"] == "Scene" && c[0]["compound_clips"] == 2, "{l}");
+    assert!(c[1].get("compound").is_none());
+    let g = ok(&s, "get_clip", json!({"clip_id": c[0]["clip_id"]}));
+    assert!(g["compound"] == true && g["compound_name"] == "Scene" && g["clip"].get("compound").is_none(), "{g}");
+    assert!(ok(&s, "get_clip", json!({"clip_id": i[2]})).get("compound").is_none());
+
+    let media = |s: &McpServer| ok(s, "list_media", json!({}))["media"].as_array().unwrap().iter().map(|m| (m["id"].as_str().unwrap().to_string(), m["used"] == true, m["compound"] == true)).collect::<Vec<_>>();
+    let render = c[0]["media_id"].as_str().unwrap().to_string();
+    assert_eq!(media(&s), [(still.clone(), true, false), (extra.id.to_string(), false, false), (render.clone(), true, true)]);
+
+    // the still is only used inside the compound now, and no clip shows the compound
+    ok(&s, "delete_clip", json!({"clip_ids": [i[2], i[3], c[0]["clip_id"]]}));
+    let before = s.project();
+    let e = fails(&s, "remove_media", json!({"media_ids": [extra.id.to_string(), still]}));
+    assert!(e.contains(&i[0]) && e.contains("in the compound clip \"Scene\"") && !e.contains(&extra.id.to_string()), "{e}");
+    assert!(fails(&s, "remove_media", json!({"media_ids": [render]})).contains("render of the compound clip"));
+    assert!(fails(&s, "remove_media", json!({"media_ids": [MediaId::new().to_string()]})).contains("not found"));
+    for bad in [json!({}), json!({"unused": true, "media_ids": [still]})] {
+        assert!(fails(&s, "remove_media", bad).contains("either"));
+    }
+    fails(&s, "apply_ops", json!({"ops": [{"op": "remove_media", "media": [still]}]}));
+    assert_eq!(s.project(), before);
+
+    // the open compound counts as it is now, not as it was when it was opened
+    let seq = before.sequences[0].id;
+    assert!(s.doc.lock().unwrap().enter(seq));
+    let e = fails(&s, "remove_media", json!({"media_ids": [still]}));
+    assert!(e.contains(&i[0]) && e.contains("Scene"), "{e}");
+    assert!(s.doc.lock().unwrap().leave());
+
+    let steps = s.doc.lock().unwrap().undo_entries().len();
+    let v = ok(&s, "remove_media", json!({"unused": true}));
+    assert!(v["removed"].as_array().unwrap().len() == 1 && v["removed"][0]["path"] == "b.png", "{v}");
+    assert_eq!((media(&s).len(), s.doc.lock().unwrap().undo_entries().len()), (2, steps + 1));
+    // nothing left to do is no step
+    assert_eq!(ok(&s, "remove_media", json!({"unused": true}))["removed"], json!([]));
+    assert_eq!(ok(&s, "undo", json!({}))["undone"], "Remove media");
+    assert_eq!(s.project().media, before.media);
+}
+
+#[test]
+fn shuffling_is_random_repeatable_and_keeps_the_others() {
+    let (s, i) = row();
+    let steps = || s.doc.lock().unwrap().undo_entries().len();
+    let all = json!(i);
+    let v = ok(&s, "move_clip", json!({"clip_ids": all, "shuffle": true}));
+    let seed = v["seed"].as_u64().unwrap();
+    let ids = |s: &McpServer| s.project().timeline.tracks[0].clips.iter().map(|c| c.id.to_string()).collect::<Vec<_>>();
+    // without a seed the order is always a new one
+    assert!(json!(ids(&s)) == v["order"] && ids(&s) != i && steps() == 1, "{v}");
+    let first = ids(&s);
+    ok(&s, "undo", json!({}));
+    let v = ok(&s, "move_clip", json!({"clip_ids": all, "shuffle": true, "seed": seed}));
+    assert_eq!((ids(&s), v["seed"].as_u64()), (first, Some(seed)));
+    ok(&s, "undo", json!({}));
+    // every order turns up: 24 of them
+    let list: Vec<ClipId> = i.iter().map(|c| c.parse().unwrap()).collect();
+    assert_eq!((0..500).map(|n| tools::shuffled(&list, n)).collect::<std::collections::HashSet<_>>().len(), 24);
+
+    // the first and the last change places around the middle ones
+    let v = ok(&s, "move_clip", json!({"clip_ids": [i[0], i[3]], "shuffle": true}));
+    assert_eq!(order(&s, &i), [[3, 1, 2, 0]], "{v}");
+    ok(&s, "undo", json!({}));
+    // together next to another one
+    ok(&s, "move_clip", json!({"clip_ids": [i[0], i[1], i[2]], "shuffle": true, "after_clip": i[3]}));
+    assert_eq!(order(&s, &i)[0][0], 3);
+    ok(&s, "undo", json!({}));
+    let n = steps();
+    for bad in [json!({"clip_id": i[0], "shuffle": true}), json!({"clip_ids": all, "shuffle": true, "start": 1.0}), json!({"clip_ids": all, "shuffle": true, "before_clip": i[0]}), json!({"clip_ids": all, "shuffle": true, "seed": "a"})] {
+        assert!(fails(&s, "move_clip", bad).contains("Nothing was moved"));
+    }
+    assert_eq!((steps(), order(&s, &i)), (n, vec![vec![0, 1, 2, 3]]));
+
+    // without the magnet: different lengths, a gap, and what lies behind stays
+    let (s, i) = stills_of(&[1.0, 2.0, 0.5, 4.0, 1.0]);
+    ok(&s, "delete_clip", json!({"clip_id": i[2]}));
+    ok(&s, "move_clip", json!({"clip_ids": [i[0], i[1], i[3]], "shuffle": true}));
+    let p = s.project();
+    let t = &p.timeline.tracks[0];
+    assert!(p.timeline.tracks.len() == 1 && t.clips.len() == 4 && t.clips[3].id.to_string() == i[4] && t.clips[3].start == Time::from_secs_f64(7.5), "{t:?}");
+    assert_eq!(gaps(&t.clips).len(), 1);
+    // one between them that would have to make way
+    let (s, i) = stills_of(&[1.0, 2.0, 3.0]);
+    assert!(fails(&s, "move_clip", json!({"clip_ids": [i[0], i[2]], "shuffle": true})).contains(&i[1]));
+}
+
+/// Bug: with hundreds of clips the answer listed every one of them.
+#[test]
+fn many_clips_give_a_short_answer_and_one_step() {
+    let (s, i) = stills_of(&[1.0; 150]);
+    let start = s.project();
+    let v = ok(&s, "set_clip", json!({"clip_ids": i, "opacity": 0.5, "x": 3}));
+    assert!(v["count"] == 150 && v["more"] == 147 && v["clips"].as_array().unwrap().len() == 3 && v["changed"] == json!(["opacity", "x"]), "{v}");
+    assert!(s.project().timeline.tracks[0].clips.iter().all(|c| c.opacity == 0.5));
+    let v = ok(&s, "move_clip", json!({"clip_ids": i, "by": 1.0}));
+    assert!(v.get("changed_track").is_none() && v["count"] == 150 && v["clips"][0]["start"] == 1.0 && v.to_string().len() < 900, "{v}");
+    // the live display still knows all of them
+    assert_eq!(s.activity.since(0).last().unwrap().clips.len(), 150);
+    // more moves than the history has places: still back to the start
+    ok(&s, "undo", json!({}));
+    ok(&s, "undo", json!({}));
+    assert_eq!(s.project(), start);
+    let v = ok(&s, "set_clip", json!({"clip_ids": i[..5], "opacity": 0.5}));
+    assert!(v["clips"].as_array().unwrap().len() == 5 && v.get("count").is_none(), "{v}");
+}
+
+/// Bug: the aspect ratio came as `Ratio(9, 16)`.
+#[test]
+fn the_aspect_ratio_reads_as_set_format_takes_it() {
+    let s = McpServer::new(Arc::new(Mutex::new(Document::new(Project::new("Format")))), None);
+    let aspect = || ok(&s, "project_info", json!({}))["aspect"].as_str().unwrap().to_string();
+    for (name, _) in AspectPreset::PRESETS {
+        ok(&s, "set_format", json!({"aspect": name}));
+        assert_eq!(aspect(), name);
+    }
+    ok(&s, "set_format", json!({"width": 1000, "height": 700}));
+    assert_eq!(aspect(), "Custom");
+    let mut settings = s.project().settings;
+    settings.aspect = AspectPreset::Ratio(21, 9);
+    s.doc.lock().unwrap().apply(EditOp::SetSettings { settings }, OpSource::Ui).unwrap();
+    assert_eq!(aspect(), "21:9");
+}
+
+#[test]
+fn footage_that_does_not_fit_the_format_is_named() {
+    if !cl_media::test_tools() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let video = |name: &str, size: &str, turn: Option<&str>| {
+        let (raw, f) = (dir.path().join(format!("raw-{name}")), dir.path().join(name));
+        let run = |c: &mut std::process::Command| assert!(c.status().unwrap().success());
+        run(cl_media::ffmpeg_command().unwrap().args(["-v", "error", "-y", "-f", "lavfi", "-i", &format!("color=red:s={size}:r=30:d=1"), "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"]).arg(&raw));
+        match turn {
+            Some(t) => run(cl_media::ffmpeg_command().unwrap().args(["-v", "error", "-y", "-display_rotation", t, "-i"]).arg(&raw).args(["-c", "copy"]).arg(&f)),
+            None => std::fs::rename(&raw, &f).unwrap(),
+        }
+        f
+    };
+    // a phone video is stored lying and turned when shown: portrait
+    let (phone, wide, square) = (video("phone.mp4", "320x180", Some("90")), video("wide.mp4", "320x180", None), video("square.mp4", "180x180", None));
+    let s = &McpServer::new(Arc::new(Mutex::new(Document::new(Project::new("Format")))), None);
+    let warning = |v: &Value| v["warning"].as_str().unwrap_or("").to_string();
+    // nobody chose a format yet
+    let p = ok(s, "import_media", json!({"path": phone}));
+    assert_eq!(warning(&p), "");
+    let v = ok(s, "add_media_clip", json!({"media_id": p["media_id"]}));
+    assert!(warning(&v).starts_with("Video is portrait, project is landscape: set_format aspect 9:16 fits"), "{v}");
+    assert!(!warning(&ok(s, "project_info", json!({}))).is_empty() && !warning(&ok(s, "import_media", json!({"path": phone}))).is_empty());
+    let v = ok(s, "set_format", json!({"aspect": "9:16"}));
+    assert_eq!((warning(&v), warning(&ok(s, "project_info", json!({})))), (String::new(), String::new()));
+    let w = ok(s, "import_media", json!({"path": wide}));
+    assert!(warning(&w).starts_with("Video is landscape, project is portrait: set_format aspect 16:9 fits"), "{w}");
+    // square fits everywhere, and the other way round the format is the wrong one
+    assert_eq!(warning(&ok(s, "import_media", json!({"path": square}))), "");
+    assert!(warning(&ok(s, "set_format", json!({"aspect": "16:9"}))).contains("portrait, project is landscape"));
+    assert_eq!(warning(&ok(s, "set_format", json!({"aspect": "1:1"}))), "");
+    // filling the picture is a choice, no mistake
+    assert_eq!(warning(&ok(s, "set_format", json!({"aspect": "16:9", "fill": true}))), "");
+    assert_eq!(warning(&ok(s, "project_info", json!({}))), "");
+}
+
+/// Changes the project of a test server directly
+fn alter(s: &McpServer, f: impl FnOnce(&mut Project)) {
+    let mut d = s.doc.lock().unwrap();
+    let mut p = d.project().clone();
+    f(&mut p);
+    *d = Document::new(p);
+}
+
+/// Stills of 1, 2, 3 and 4 s on the main track with magnet, each grouped with a caption that
+/// starts 0.2 s after it
+fn grouped() -> (McpServer, Vec<String>, Vec<String>) {
+    let (s, i) = stills_of(&[1.0, 2.0, 3.0, 4.0]);
+    alter(&s, |p| {
+        p.settings.main_track_magnet = true;
+        let mut t = Track::new(TrackKind::Text);
+        for (n, c) in p.timeline.tracks[0].clips.iter_mut().enumerate() {
+            c.group = Some(n as u64 + 1);
+            let mut x = Clip::new(ClipContent::Text(TextStyle::default()), c.start + Time::from_secs_f64(0.2), Time::from_secs_f64(0.5));
+            x.group = c.group;
+            t.clips.push(x);
+        }
+        p.timeline.tracks.push(t);
+    });
+    let texts = s.project().timeline.tracks[1].clips.iter().map(|c| c.id.to_string()).collect();
+    (s, i, texts)
+}
+
+fn start_of(s: &McpServer, c: &str) -> f64 {
+    s.project().find_clip(c.parse().unwrap()).unwrap().1.start.as_secs_f64()
+}
+
+/// Bug: shuffling left the sound and the captions grouped with the clips at the old times.
+#[test]
+fn shuffling_takes_grouped_clips_along() {
+    let together = |s: &McpServer, i: &[String], x: &[String]| i.iter().zip(x).all(|(a, b)| (start_of(s, b) - start_of(s, a) - 0.2).abs() < 1e-6);
+    let (s, i, x) = grouped();
+    let before = s.project();
+    let v = ok(&s, "move_clip", json!({"clip_ids": i, "shuffle": true}));
+    assert!(together(&s, &i, &x) && s.project() != before && s.project().timeline.tracks.len() == 2, "{v}");
+    assert!(v["moved_along"]["count"].as_u64().unwrap() >= 2 && v["clips"].as_array().unwrap().len() == 4 && v["clips"][0]["start"] == 0.0, "{v}");
+    assert_eq!(s.doc.lock().unwrap().undo_entries().len(), 1);
+    ok(&s, "undo", json!({}));
+    assert_eq!(s.project(), before);
+    // two change places: what lies between makes way, together with its caption
+    ok(&s, "move_clip", json!({"clip_ids": [i[0], i[3]], "shuffle": true}));
+    assert_eq!((start_of(&s, &i[1]), together(&s, &i, &x)), (4.0, true));
+    ok(&s, "undo", json!({}));
+    ok(&s, "move_clip", json!({"clip_ids": [i[0], i[1]], "shuffle": true, "after_clip": i[3]}));
+    assert!(start_of(&s, &i[2]) == 0.0 && together(&s, &i, &x));
+
+    // real sound under the pictures, off the magnet
+    let (s, i) = stills_of(&[1.0, 2.0]);
+    alter(&s, |p| {
+        let m = MediaRef { id: MediaId::new(), path: "a.wav".into(), kind: MediaKind::Audio, duration: Time::from_secs_f64(60.0), has_audio: true, ..p.media[0].clone() };
+        let mut t = Track::new(TrackKind::Audio);
+        for (n, c) in p.timeline.tracks[0].clips.iter_mut().enumerate() {
+            c.group = Some(n as u64 + 1);
+            t.clips.push(Clip { id: ClipId::new(), content: ClipContent::Media { media: m.id, kind: m.kind }, ..c.clone() });
+        }
+        p.media.push(m);
+        p.timeline.tracks.push(t);
+    });
+    let sound: Vec<String> = s.project().timeline.tracks[1].clips.iter().map(|c| c.id.to_string()).collect();
+    ok(&s, "move_clip", json!({"clip_ids": i, "shuffle": true}));
+    assert_eq!([&i[0], &sound[0], &i[1], &sound[1]].map(|c| start_of(&s, c)), [2.0, 2.0, 0.0, 0.0]);
+}
+
+/// What can't go along is refused as a whole, with the reason.
+#[test]
+fn shuffling_is_refused_where_a_grouped_clip_cannot_follow() {
+    let refused = |change: &dyn Fn(&mut Project), why: &str| {
+        let (s, i, _) = grouped();
+        alter(&s, change);
+        let before = s.project();
+        let e = fails(&s, "move_clip", json!({"clip_ids": [i[0], i[3]], "shuffle": true}));
+        assert!(e.contains(why) && e.contains("Nothing was moved"), "{why}: {e}");
+        assert!(s.project() == before && s.doc.lock().unwrap().undo_entries().is_empty(), "{why}");
+    };
+    refused(&|p| p.timeline.tracks[1].locked = true, "its track is locked");
+    // one caption for the first two clips
+    refused(&|p| {
+        p.timeline.tracks[0].clips[1].group = Some(1);
+        p.timeline.tracks[1].clips.remove(1);
+    }, "several clips");
+    // a caption of its own where one of the others has to go (the first clip goes to 9 s)
+    refused(&|p| p.timeline.tracks[1].clips.push(Clip::new(ClipContent::Text(TextStyle::default()), Time::from_secs_f64(9.3), Time::from_secs_f64(1.0))), "in its way at 9.3 s");
+    refused(&|p| p.timeline.tracks[0].locked = true, "Track is locked");
+    // the sound of a picture on the main track can't be mixed without it
+    let (s, _, x) = grouped();
+    assert!(fails(&s, "move_clip", json!({"clip_ids": [x[0], x[1]], "shuffle": true})).contains("main track"));
+}
+
+/// Bug: without room the clips went onto a new track above, and the answer did not say so.
+#[test]
+fn shuffling_to_a_place_without_room_is_refused() {
+    let (s, i) = stills_of(&[1.0, 1.0, 1.0, 5.0, 1.0]);
+    let before = s.project();
+    let e = fails(&s, "move_clip", json!({"clip_ids": [i[0], i[1], i[2]], "shuffle": true, "after_clip": i[3]}));
+    assert!(e.contains("no room for all 3") && e.contains("Nothing was moved"), "{e}");
+    assert_eq!(s.project(), before);
+    // in front of it is exactly the room they leave themselves
+    let v = ok(&s, "move_clip", json!({"clip_ids": [i[0], i[1], i[2]], "shuffle": true, "before_clip": i[3]}));
+    assert!(s.project().timeline.tracks.len() == 1 && v["clips"].as_array().unwrap().iter().all(|c| c["track_id"] == json!(before.timeline.tracks[0].id.to_string())), "{v}");
+}
+
+#[test]
+fn shuffling_keeps_transitions_on_their_clips() {
+    let (s, i, _) = grouped();
+    for c in &i[..3] {
+        ok(&s, "set_transition", json!({"clip_id": c, "transition": "fade"}));
+    }
+    let start = s.project();
+    ok(&s, "move_clip", json!({"clip_ids": i, "shuffle": true}));
+    let p = s.project();
+    let t = &p.timeline.tracks[0];
+    for (n, c) in i.iter().enumerate() {
+        let c = p.find_clip(c.parse().unwrap()).unwrap().1;
+        assert_eq!(c.transition_out, start.timeline.tracks[0].clips[n].transition_out);
+    }
+    assert!(t.clips.windows(2).all(|w| w[0].end() == w[1].start) && t.end() == Time::from_secs_f64(10.0));
+    ok(&s, "undo", json!({}));
+    assert_eq!(s.project(), start);
+}
+
+#[test]
+fn a_locked_track_keeps_all_clips() {
+    let (s, i, x) = grouped();
+    alter(&s, |p| p.timeline.tracks[1].locked = true);
+    let before = s.project();
+    let e = fails(&s, "delete_clip", json!({"clip_ids": [i[0], x[2], i[1]]}));
+    assert!(e.contains(&x[2]) && e.contains("locked track") && e.contains("Nothing was deleted"), "{e}");
+    assert!(s.project() == before && s.doc.lock().unwrap().undo_entries().is_empty());
+}
+
+/// Bug: of many moved clips the answer showed three and hid that others had landed elsewhere.
+#[test]
+fn clips_that_changed_track_are_named() {
+    let (s, i) = stills_of(&[1.0; 10]);
+    // two of them hit a clip that stays
+    let v = ok(&s, "move_clip", json!({"clip_ids": i[..8], "by": 2.0}));
+    let c = &v["changed_track"];
+    let mut ids: Vec<&Value> = c["tracks"].as_array().unwrap().iter().flat_map(|t| t["clip_ids"].as_array().unwrap()).collect();
+    ids.sort_by_key(|x| i.iter().position(|c| *x == c));
+    assert!(c["count"] == 2 && ids == [&i[6], &i[7]], "{v}");
+    // hundreds stay a short answer, for shuffling, too
+    let (s, i) = stills_of(&[1.0; 300]);
+    let v = ok(&s, "move_clip", json!({"clip_ids": i, "new_track": true}));
+    assert!(v["changed_track"]["count"] == 300 && v["changed_track"]["tracks"][0]["clip_ids"].as_array().unwrap().len() == 20 && v.to_string().len() < 2000, "{v}");
+    let v = ok(&s, "move_clip", json!({"clip_ids": i, "shuffle": true}));
+    assert!(v["count"] == 300 && v["order"].as_array().unwrap().len() == 20 && v["order_left_out"] == 280 && v["clips"][0]["start"] == 0.0 && v.to_string().len() < 2000, "{v}");
+}
+
+/// Bug: of more than 20 cuts the first ones were described, whatever came later.
+#[test]
+fn the_serious_cuts_are_described_first() {
+    let (s, i) = stills_of(&[1.0; 32]);
+    alter(&s, |p| {
+        (p.media[0].kind, p.media[0].duration, p.media[0].has_audio) = (MediaKind::Video, Time::from_secs_f64(60.0), true);
+        for c in &mut p.timeline.tracks[0].clips {
+            let ClipContent::Media { kind, .. } = &mut c.content else { continue };
+            *kind = MediaKind::Video;
+        }
+        p.timeline.tracks[0].clips.remove(30);
+    });
+    let p = s.project();
+    let t = &p.timeline.tracks[0];
+    let cache = sense::Cache::default();
+    // every clip ends inside this word
+    cache.learn(Path::new("a.png"), (0.0, 60.0), vec![w(0.8, 1.2, "word")]);
+    let v = check::check(&p, t.id, &check::cut_points(t), None, &cache, &[]).unwrap();
+    let cuts = v["cuts"].as_array().unwrap();
+    let at: Vec<f64> = cuts.iter().map(|c| c["at"].as_f64().unwrap()).collect();
+    assert!(cuts.len() == 20 && cuts[19]["left_clip"] == i[29] && cuts[19]["problems"][0].as_str().unwrap().starts_with("gap"), "{v}");
+    assert!(at.is_sorted() && v["cuts_left_out"] == 10, "{v}");
+}

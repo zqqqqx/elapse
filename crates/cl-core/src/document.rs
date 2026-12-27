@@ -19,6 +19,8 @@ pub struct HistoryEntry {
     /// Time of the change
     pub at: std::time::SystemTime,
     snapshot: Project,
+    /// Revision this step led to (see [`Document::squash_since`])
+    rev: u64,
 }
 
 /// Project + undo/redo history.
@@ -34,6 +36,12 @@ pub struct Document {
     revision: u64,
     /// Revision right after the last undo, redo or rollback (see [`Self::squash_since`])
     jumped: u64,
+    /// Inside a transaction: has it made its history step yet? Later ops join that step at once
+    /// (one entry each would push the oldest ones out, the transaction's own start among them), and
+    /// the history is only cut to its length at the end: a failure must not cost the oldest step.
+    joined: Option<bool>,
+    /// Tells this document from the next one opened, whose revisions start at 0 again
+    id: u64,
     pub max_history: usize,
 }
 
@@ -47,19 +55,27 @@ struct Undone {
 
 impl Document {
     pub fn new(project: Project) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self {
+            id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             project,
             undo: Vec::new(),
             redo: Vec::new(),
             aside: Vec::new(),
             revision: 0,
             jumped: 0,
+            joined: None,
             max_history: 100,
         }
     }
 
     pub fn project(&self) -> &Project {
         &self.project
+    }
+
+    /// Number of this document within the process, from 1; the next project opened gets another one.
+    pub fn id(&self) -> u64 {
+        self.id
     }
 
     /// Incremented on every change. Useful to invalidate caches/views.
@@ -98,26 +114,40 @@ impl Document {
                     without = with;
                 }
                 self.aside.extend(kept.into_iter().rev());
+                if let (Some(true), Some(e)) = (self.joined, self.undo.last_mut()) {
+                    (e.label, e.source, e.at) = (label, source, std::time::SystemTime::now());
+                    self.revision += 1;
+                    return Ok(out);
+                }
+                self.joined = self.joined.map(|_| true);
+                self.revision += 1;
                 self.undo.push(HistoryEntry {
                     label,
                     source,
                     at: std::time::SystemTime::now(),
                     snapshot: before,
+                    rev: self.revision,
                 });
-                // A step is a full copy (measured ≈1.1 KB per clip): at most ≈100,000
-                // clip copies (≈110 MB), at least 10 steps; up to 1000 clips it stays at 100
-                let clips: usize = self.project.timelines().flat_map(|tl| &tl.tracks).map(|t| t.clips.len()).sum();
-                let cap = (100_000 / clips.max(1)).max(10).min(self.max_history);
-                if self.undo.len() > cap {
-                    self.undo.drain(..self.undo.len() - cap);
+                if self.joined.is_none() {
+                    self.trim();
                 }
-                self.revision += 1;
                 Ok(out)
             }
             Err(e) => {
                 self.project = before; // atomic: unchanged on error
                 Err(e)
             }
+        }
+    }
+
+    /// Drop the oldest steps beyond the history's length.
+    fn trim(&mut self) {
+        // A step is a full copy (measured ≈1.1 KB per clip): at most ≈100,000
+        // clip copies (≈110 MB), at least 10 steps; up to 1000 clips it stays at 100
+        let clips: usize = self.project.timelines().flat_map(|tl| &tl.tracks).map(|t| t.clips.len()).sum();
+        let cap = (100_000 / clips.max(1)).max(10).min(self.max_history);
+        if self.undo.len() > cap {
+            self.undo.drain(..self.undo.len() - cap);
         }
     }
 
@@ -151,6 +181,7 @@ impl Document {
 
     pub fn undo(&mut self) -> Result<String> {
         let entry = self.undo.pop().ok_or(CoreError::NothingToUndo)?;
+        self.joined = self.joined.map(|_| false);
         let label = entry.label;
         let current = std::mem::replace(&mut self.project, entry.snapshot);
         self.redo.push(HistoryEntry {
@@ -158,6 +189,7 @@ impl Document {
             source: entry.source,
             at: entry.at,
             snapshot: current,
+            rev: entry.rev,
         });
         self.revision += 1;
         self.jumped = self.revision;
@@ -168,11 +200,14 @@ impl Document {
     /// if one of those touched the same. Steps of which nothing is left (a clip moved, then
     /// deleted by another) are dropped on the way.
     pub fn undo_own(&mut self, own: impl Fn(&OpSource) -> bool) -> Result<String> {
+        let rev = self.revision;
         loop {
             let before = self.project.clone();
-            let r = self.undo_newest(&own)?;
-            if self.project != before {
-                return Ok(r);
+            let r = self.undo_newest(&own);
+            if r.is_err() || self.project != before {
+                // the steps dropped on the way changed nothing
+                self.renumber(rev, r.is_ok());
+                return r;
             }
             self.redo.pop();
         }
@@ -184,17 +219,19 @@ impl Document {
             return self.undo();
         }
         let (before, after) = (&self.undo[k].snapshot, &self.undo[k + 1].snapshot);
-        let less = |p: &Project| crate::unpick::without(before, after, p).ok_or(CoreError::ChangedSince);
-        let project = less(&self.project)?;
+        // (states between the step and `p`, oldest first)
+        let since: Vec<&Project> = self.undo[k + 2..].iter().map(|e| &e.snapshot).collect();
+        let less = |p: &Project, since: &[&Project]| crate::unpick::without(before, after, p, since).ok_or(CoreError::ChangedSince);
+        let project = less(&self.project, &since)?;
         // the later steps must not bring it back when they are undone themselves
-        let later = self.undo[k + 2..].iter().map(|e| less(&e.snapshot)).collect::<Result<Vec<_>>>()?;
+        let later = since.iter().enumerate().map(|(i, p)| less(p, &since[..i])).collect::<Result<Vec<_>>>()?;
         let entry = self.undo.remove(k);
         self.undo[k].snapshot = entry.snapshot;
         for (e, s) in self.undo[k + 1..].iter_mut().zip(later) {
             e.snapshot = s;
         }
         let current = std::mem::replace(&mut self.project, project);
-        self.redo.push(HistoryEntry { label: entry.label.clone(), source: entry.source, at: entry.at, snapshot: current });
+        self.redo.push(HistoryEntry { label: entry.label.clone(), source: entry.source, at: entry.at, snapshot: current, rev: entry.rev });
         self.revision += 1;
         self.jumped = self.revision;
         Ok(entry.label)
@@ -214,9 +251,10 @@ impl Document {
             _ => return Err(CoreError::NothingToRedo),
         };
         // making a step is taking out its undoing
-        let more = |p: &Project| crate::unpick::without(with, without, p).ok_or(CoreError::ChangedSince);
-        let project = more(&self.project)?;
-        let later = self.redo[from..].iter().map(|e| more(&e.snapshot)).collect::<Result<Vec<_>>>()?;
+        let since: Vec<&Project> = self.redo[from..].iter().map(|e| &e.snapshot).collect();
+        let more = |p: &Project, since: &[&Project]| crate::unpick::without(with, without, p, since).ok_or(CoreError::ChangedSince);
+        let project = more(&self.project, &since)?;
+        let later = since.iter().enumerate().map(|(i, p)| more(p, &since[..i])).collect::<Result<Vec<_>>>()?;
         for (e, s) in self.redo[from..].iter_mut().zip(later) {
             e.snapshot = s;
         }
@@ -226,8 +264,8 @@ impl Document {
             _ => return Err(CoreError::NothingToRedo),
         };
         let snapshot = std::mem::replace(&mut self.project, project);
-        self.undo.push(HistoryEntry { snapshot, ..step.clone() });
         self.revision += 1;
+        self.undo.push(HistoryEntry { snapshot, rev: self.revision, ..step.clone() });
         self.jumped = self.revision;
         Ok(step.label)
     }
@@ -236,13 +274,14 @@ impl Document {
         let entry = self.redo.pop().ok_or(CoreError::NothingToRedo)?;
         let label = entry.label;
         let current = std::mem::replace(&mut self.project, entry.snapshot);
+        self.revision += 1;
         self.undo.push(HistoryEntry {
             label: label.clone(),
             source: entry.source,
             at: entry.at,
             snapshot: current,
+            rev: self.revision,
         });
-        self.revision += 1;
         self.jumped = self.revision;
         Ok(label)
     }
@@ -265,11 +304,13 @@ impl Document {
     /// e.g. new track + clip in it: undo then takes back both.
     /// Label and source of the last step stay. After an undo or redo since `rev` (e.g. from MCP)
     /// nothing is merged – the newest steps would no longer all be new ones – and it returns false.
+    /// The revision stays: views may have drawn each of them, and a number never comes back with
+    /// other content.
     pub fn squash_since(&mut self, rev: u64) -> bool {
         if self.jumped > rev {
             return false;
         }
-        let n = (self.revision.saturating_sub(rev) as usize).min(self.undo.len());
+        let n = self.steps_since(rev);
         if n < 2 {
             return true;
         }
@@ -280,27 +321,56 @@ impl Document {
         true
     }
 
-    /// `f` as ONE history step; if `f` fails, the project stays as before and without
-    /// a history entry (an already cleared redo stack stays empty).
+    /// Undo steps made after revision `rev`. Not the difference of the revisions: steps merged
+    /// before count once, or an older step would be merged along.
+    fn steps_since(&self, rev: u64) -> usize {
+        self.undo.iter().rev().take_while(|e| e.rev > rev).count()
+    }
+
+    /// Everything since `rev` counts as one change (`changed`) or none. Only for work behind one
+    /// `&mut self`: nobody else can have seen the revisions in between, so `rev + 1` is still unused.
+    fn renumber(&mut self, rev: u64, changed: bool) {
+        let to = rev + changed as u64;
+        if self.revision <= to {
+            return;
+        }
+        self.revision = to;
+        self.jumped = self.jumped.min(to);
+        for e in self.undo.iter_mut().rev().take_while(|e| e.rev > to) {
+            e.rev = to;
+        }
+    }
+
+    /// `f` as ONE history step and one revision; if `f` fails or panics, project and revision stay
+    /// as before and without a history entry (an already cleared redo stack stays empty). A revision
+    /// that `f` reads is only good until it returns.
     pub fn transaction<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         let rev = self.revision;
         let before = self.project.clone();
-        let r = f(self);
-        match r {
-            Ok(_) => {
-                self.squash_since(rev);
+        let outer = self.joined;
+        // the step of a transaction around this one takes the name of each op that joins it
+        let named = self.undo.last().filter(|_| outer == Some(true)).map(|e| (e.label.clone(), e.source.clone(), e.at));
+        self.joined = outer.or(Some(false));
+        // others catch the panic and go on with this document: it must not stay in the transaction
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)));
+        if matches!(r, Ok(Ok(_))) {
+            if outer.is_none() {
+                self.joined = None;
+                self.trim();
             }
-            Err(_) => {
-                let n = (self.revision.saturating_sub(rev) as usize).min(self.undo.len());
-                self.undo.truncate(self.undo.len() - n);
-                if self.project != before {
-                    self.project = before;
-                    self.revision += 1;
-                    self.jumped = self.revision;
-                }
+            self.renumber(rev, true);
+        } else {
+            match (named, self.joined, self.undo.last_mut()) {
+                (Some(n), Some(true), Some(e)) => (e.label, e.source, e.at) = n,
+                // the step is this transaction's own
+                (None, Some(true), _) => drop(self.undo.pop()),
+                _ => {}
             }
+            self.joined = outer;
+            self.project = before;
+            self.renumber(rev, false);
         }
-        r
+        r.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     }
 
     /// [`Self::transaction`] whose history step is called `label` (otherwise the last op names it).
@@ -941,6 +1011,54 @@ mod tests {
         assert_eq!(d.undo_entries().len(), 2);
     }
 
+    /// One call is one revision, however many ops it takes; a failed one leaves no trace.
+    #[test]
+    fn a_transaction_is_one_revision() {
+        let (mut d, id) = doc_with_clip();
+        let quiet = |v: f32| EditOp::SetVolume { clip: id, volume_db: v };
+        let many = |d: &mut Document, from: i32| (from..from + 5).try_for_each(|i| d.apply(quiet(i as f32 - 9.0), OpSource::Ui).map(|_| ()));
+        let broken = |d: &mut Document| many(d, 0).and(Err::<(), _>(CoreError::InvalidValue));
+        let (rev, n) = (d.revision(), d.undo_entries().len());
+        d.transaction(|d| many(d, 0)).unwrap();
+        assert_eq!((d.revision(), d.undo_entries().len()), (rev + 1, n + 1));
+        // nested: still one, also when an inner one fails and the outer goes on
+        d.transaction(|d| {
+            d.transaction(|d| many(d, 5))?;
+            let _ = d.transaction(broken);
+            many(d, 7)
+        })
+        .unwrap();
+        assert_eq!((d.revision(), d.undo_entries().len()), (rev + 2, n + 2));
+        let before = d.project().clone();
+        assert!(d.transaction(broken).is_err());
+        assert_eq!((d.revision(), d.undo_entries().len(), d.project()), (rev + 2, n + 2, &before));
+        d.transaction(|_| Ok(())).unwrap();
+        assert_eq!(d.revision(), rev + 2, "nothing done");
+        d.undo().unwrap();
+        d.redo().unwrap();
+        assert_eq!(d.revision(), rev + 4);
+        // an undo inside: a drag that began before still refuses to merge, one begun after does not
+        d.transaction(|d| d.undo().and_then(|_| many(d, 1))).unwrap();
+        assert_eq!(d.revision(), rev + 5);
+        assert!(!d.squash_since(rev + 4));
+        d.apply(quiet(3.0), OpSource::Ui).unwrap();
+        assert!(d.squash_since(rev + 5));
+        assert_eq!(d.revision(), rev + 6);
+    }
+
+    /// Bug: merging counted revisions, not steps. After an inner merge (one step, two revisions) the
+    /// outer one took the step before along, and one undo took back both.
+    #[test]
+    fn merging_twice_spares_the_step_before() {
+        let (mut d, id) = doc_with_clip();
+        let (rev, n) = (d.revision(), d.undo_entries().len());
+        for v in [-3.0, -6.0] {
+            d.apply(EditOp::SetVolume { clip: id, volume_db: v }, OpSource::Ui).unwrap();
+        }
+        assert!(d.squash_since(rev) && d.squash_since(rev));
+        assert_eq!(d.undo_entries().len(), n + 1);
+    }
+
     /// Bug (review of 0.27.0): every edit hashed the JSON of every compound's content again (40 ms
     /// per edit with 10,000 clips in compounds). Now an edit elsewhere hashes nothing, and leaving
     /// one of two compounds hashes only that one.
@@ -1286,6 +1404,145 @@ mod tests {
         (d, ids)
     }
 
+    /// Bug: more ops in one transaction than the history has places pushed out its own start, so
+    /// undo led to somewhere in the middle, and all earlier steps were gone.
+    #[test]
+    fn a_long_transaction_is_one_step_back_to_its_start() {
+        let (mut d, _) = four();
+        let (start, steps) = (d.project().clone(), d.undo_entries().len());
+        let many = |d: &mut Document, last: Result<()>| {
+            d.transaction_as("Many", |d| {
+                for i in 0..250 {
+                    d.apply(EditOp::Rename { name: format!("{i}") }, agent())?;
+                }
+                last
+            })
+        };
+        many(&mut d, Ok(())).unwrap();
+        assert_eq!((d.undo_entries().len(), d.project().name.as_str()), (steps + 1, "249"));
+        assert_eq!(d.undo().unwrap(), "Many");
+        assert_eq!(d.project(), &start);
+        d.redo().unwrap();
+        assert_eq!(d.project().name, "249");
+        // a failure leaves no trace, also inside another transaction
+        let was = d.project().clone();
+        assert!(many(&mut d, Err(CoreError::InvalidValue)).is_err());
+        assert_eq!((d.project(), d.undo_entries().len()), (&was, steps + 1));
+        d.transaction(|d| {
+            d.apply(EditOp::Rename { name: "kept".into() }, OpSource::Ui)?;
+            assert!(many(d, Err(CoreError::InvalidValue)).is_err());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!((d.project().name.as_str(), d.undo_entries().len()), ("kept", steps + 2));
+        d.undo().unwrap();
+        assert_eq!(d.project(), &was);
+    }
+
+    /// Bug: jobs catch panics and go on; the document stayed inside the transaction, so all later
+    /// edits joined the half-done step and one undo took back everything.
+    #[test]
+    fn a_panic_in_a_transaction_leaves_no_trace() {
+        let (mut d, _) = four();
+        let name = |n: &str| EditOp::Rename { name: n.into() };
+        let (was, n, rev) = (d.project().clone(), d.undo_entries().len(), d.revision());
+        for nested in [false, true] {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                d.transaction(|d| -> Result<()> {
+                    d.apply(name("half"), agent())?;
+                    if nested {
+                        d.transaction(|d| -> Result<()> {
+                            d.apply(name("quarter"), agent())?;
+                            panic!("on purpose")
+                        })?;
+                    }
+                    panic!("on purpose")
+                })
+            }));
+            assert_eq!(*r.unwrap_err().downcast::<&str>().unwrap(), "on purpose");
+            assert_eq!((d.project(), d.undo_entries().len()), (&was, n));
+        }
+        d.apply(name("a"), OpSource::Ui).unwrap();
+        d.apply(name("b"), OpSource::Ui).unwrap();
+        assert_eq!(d.undo_entries().len(), n + 2);
+        d.undo().unwrap();
+        assert_eq!((d.project().name.as_str(), d.revision()), ("a", rev + 3));
+    }
+
+    /// Bug: a failed inner transaction left its label and source on the step of the outer one.
+    #[test]
+    fn a_failed_inner_transaction_leaves_the_name_of_the_step() {
+        let (mut d, i) = four();
+        d.transaction(|d| {
+            d.apply(EditOp::Rename { name: "a".into() }, OpSource::Ui)?;
+            let r = d.transaction(|d| {
+                d.apply(EditOp::RemoveClip { clip: i[0] }, agent())?;
+                Err::<(), _>(CoreError::InvalidValue)
+            });
+            assert!(r.is_err());
+            Ok(())
+        })
+        .unwrap();
+        let e = d.undo_entries().last().unwrap();
+        assert_eq!((e.label.as_str(), &e.source), ("Rename project", &OpSource::Ui));
+    }
+
+    /// Bug: with a full history a failed transaction still cost the oldest step.
+    #[test]
+    fn a_failed_transaction_keeps_a_full_history() {
+        let (mut d, _) = four();
+        d.max_history = 3;
+        let name = |n: &str| EditOp::Rename { name: n.into() };
+        for n in ["a", "b", "c", "d"] {
+            d.apply(name(n), OpSource::Ui).unwrap();
+        }
+        let r = d.transaction(|d| {
+            d.apply(name("x"), agent())?;
+            d.apply(name("y"), agent())?;
+            Err::<(), _>(CoreError::InvalidValue)
+        });
+        assert!(r.is_err());
+        assert_eq!((d.undo_entries().len(), d.step(-9), d.project().name.as_str()), (3, 3, "a"));
+        d.step(3);
+        d.transaction(|d| d.apply(name("e"), agent())).unwrap();
+        assert_eq!((d.undo_entries().len(), d.step(-9), d.project().name.as_str()), (3, 3, "b"));
+    }
+
+    /// Bug: media relinked and then removed by another came back with its old path, at the end of
+    /// the list.
+    #[test]
+    fn media_that_comes_back_is_the_newest_and_in_its_place() {
+        let (mut d, i) = four();
+        let m = d.project().media[0].id;
+        let other = media(5.0);
+        d.apply(EditOp::ImportMedia { media: other.clone() }, OpSource::Ui).unwrap();
+        d.apply(EditOp::Batch { label: String::new(), ops: i.iter().map(|c| EditOp::RemoveClip { clip: *c }).collect() }, OpSource::Ui).unwrap();
+        d.apply(EditOp::RelinkMedia { media: m, path: "moved.mp4".into() }, agent()).unwrap();
+        d.apply(EditOp::RemoveMedia { media: vec![m] }, agent()).unwrap();
+        d.undo_own(|x| *x == OpSource::Ui).unwrap();
+        let list = |d: &Document| d.project().media.iter().map(|m| (m.id, m.path.clone())).collect::<Vec<_>>();
+        assert_eq!(list(&d), [(m, "moved.mp4".into()), (other.id, other.path.clone())]);
+        // taking back the removal and the relink then ends at the old path, not twice in the list
+        d.undo().unwrap();
+        assert_eq!(list(&d), [(m, "moved.mp4".into()), (other.id, other.path.clone())]);
+        d.undo().unwrap();
+        assert_eq!(list(&d), [(m, "clip.mp4".into()), (other.id, other.path.clone())]);
+    }
+
+    /// The user deletes a clip, an agent then takes its unused file out of the project: the user's
+    /// undo must not bring back a clip without its file.
+    #[test]
+    fn a_clip_that_comes_back_brings_its_media() {
+        let (mut d, i) = four();
+        let m = d.project().media[0].id;
+        assert!(matches!(d.apply(EditOp::RemoveMedia { media: vec![m] }, agent()), Err(CoreError::MediaInUse(_))));
+        d.apply(EditOp::Batch { label: String::new(), ops: i.iter().map(|c| EditOp::RemoveClip { clip: *c }).collect() }, OpSource::Ui).unwrap();
+        d.apply(EditOp::RemoveMedia { media: vec![m] }, agent()).unwrap();
+        assert!(d.project().media.is_empty());
+        d.undo_own(|x| *x == OpSource::Ui).unwrap();
+        assert!(d.project().find_clip(i[0]).is_some() && d.project().media(m).is_some());
+    }
+
     /// The user edits while an agent cuts: Ctrl+Z takes back the user's step, the cut stays.
     #[test]
     fn each_takes_back_their_own_steps() {
@@ -1417,7 +1674,9 @@ mod tests {
         d.apply(EditOp::SetOpacity { clip: b, opacity: 0.5 }, OpSource::Ui).unwrap();
         d.apply(mv(a, 8.0), OpSource::Ui).unwrap();
         d.apply(EditOp::RemoveClip { clip: a }, agent()).unwrap();
+        let rev = d.revision();
         d.undo_own(ui).unwrap();
+        assert_eq!(d.revision(), rev + 1, "one undo is one revision, also with a step dropped on the way");
         assert_eq!(d.project().find_clip(b).unwrap().1.opacity, 1.0);
         // the deleted clip comes back where it was before
         d.undo().unwrap();

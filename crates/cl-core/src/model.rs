@@ -281,6 +281,31 @@ impl Project {
         std::iter::once(&self.timeline).chain(self.sequences.iter().map(|s| &s.timeline)).chain(self.open.iter().map(|o| &o.1))
     }
 
+    /// The timelines as they are now, each with the compound it is the content of (`None` = the
+    /// project's own). Unlike [`Self::timelines`] without the stale entry of an open compound.
+    pub fn levels(&self) -> impl Iterator<Item = (Option<&Sequence>, &Timeline)> {
+        // level `i` is the content of the compound opened just before it
+        let inside = |i: usize| i.checked_sub(1).and_then(|k| self.sequences.iter().find(|s| s.id == self.open[k].0));
+        self.open
+            .iter()
+            .map(|o| &o.1)
+            .chain([&self.timeline])
+            .enumerate()
+            .map(move |(i, tl)| (inside(i), tl))
+            .chain(self.sequences.iter().filter(|s| !self.open.iter().any(|o| o.0 == s.id)).map(|s| (Some(s), &s.timeline)))
+    }
+
+    /// Media a clip shows or plays, at any level.
+    pub fn used_media(&self) -> std::collections::HashSet<MediaId> {
+        self.levels()
+            .flat_map(|(_, tl)| tl.tracks.iter().flat_map(|t| &t.clips))
+            .filter_map(|c| match c.content {
+                ClipContent::Media { media, .. } => Some(media),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Render name of a compound: hash over everything its picture and sound depend on (inner
     /// timeline, project size and rate, the media it uses including nested renders, project fonts).
     /// shortcut: fonts, LUTs and media changed on disk under the same name are not in the key, upgrade with "Render again"

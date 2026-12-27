@@ -56,12 +56,13 @@ Für Skripte und Stapelarbeit kann Elapse direkt eine Projektdatei bereitstellen
 | `get_transcript`, `find_speakers`, `find_pauses`, `find_beats`, `get_loudness` | Hören: Wörter mit Zeiten, wer wann spricht, Stille, Musik, Lautstärke |
 | `level_speakers`, `fill_room_tone` | Sauberer Ton: alle gleich laut, Raumton statt toter Stille oder Husten |
 | `overview`, `look_at`, `find_scenes` | Sehen: Filmstreifen mit Lautstärke und Wörtern, Einzelbilder, Szenenwechsel |
-| `import_media`, `add_media_clip`, `add_text` | Material hinzufügen |
+| `import_media`, `add_media_clip`, `add_text` | Material hinzufügen, mit Hinweis, wenn ein Hochkant-Video auf ein Querformat-Projekt trifft oder umgekehrt |
+| `remove_media` | Unbenutzte Medien aus dem Projekt nehmen; die Dateien bleiben auf deiner Festplatte |
 | `cut_ranges` | Viele Bereiche auf einmal entfernen oder nur sie behalten; nie mitten im Wort, alles als ein Schritt |
-| `split_clip`, `trim_clip`, `delete_clip` | Einzeln schneiden und anordnen |
-| `move_range`, `move_clip`, `copy_clip`, `animate_clip` | Reihenfolge ändern, in der Zeit und zwischen Spuren verschieben, kopieren, im Bild bewegen |
+| `split_clip`, `trim_clip`, `delete_clip` | Einzeln schneiden, einen oder viele Clips in einem Schritt löschen |
+| `move_range`, `move_clip`, `copy_clip`, `animate_clip` | Reihenfolge ändern, auch zufällig, in der Zeit und zwischen Spuren verschieben, kopieren, im Bild bewegen |
 | `set_clip`, `set_transition`, `set_format` | Lautstärke, Blenden, Tempo, Position, Text, Übergänge, Format |
-| `check_cuts`, `render_preview` | Schnitte und Ergebnis prüfen |
+| `check_cuts`, `render_preview` | Schnitte und Ergebnis prüfen: Lücken, halbe Wörter und Klicks zuerst, gleiche Befunde zusammengefasst, ganze Arten lassen sich weglassen |
 | `export` | Das fertige Video schreiben; vorhandene Dateien werden nicht ungefragt ersetzt |
 | `apply_ops` | Jede Bearbeitungsoperation, die der Editor selbst nutzt, auch mehrere auf einmal, alles oder nichts |
 | `work_in_background` | Arbeiten, ohne Zeitleiste, Abspielkopf und Player zu bewegen |

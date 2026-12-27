@@ -34,6 +34,8 @@ pub enum CoreError {
     TrackNotFound(TrackId),
     #[error("Media {0} not found")]
     MediaNotFound(MediaId),
+    #[error("Media {0} is still used")]
+    MediaInUse(MediaId),
     #[error("Track is locked")]
     TrackLocked,
     #[error("Split point is outside the clip")]

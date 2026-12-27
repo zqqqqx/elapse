@@ -163,6 +163,11 @@ pub enum EditOp {
         media: MediaId,
         path: PathBuf,
     },
+    /// Take media out of the project (the files stay on the disk). Refused for media a clip still
+    /// uses and for the render of a compound clip.
+    RemoveMedia {
+        media: Vec<MediaId>,
+    },
     /// Replace all markers (set, move, edit, delete)
     SetMarkers {
         markers: Vec<crate::Marker>,
@@ -246,6 +251,7 @@ impl EditOp {
             EditOp::CloseGaps { .. } => "Close gaps",
             EditOp::SetMarkers { .. } => "Markers",
             EditOp::RelinkMedia { .. } => "Relink media~one",
+            EditOp::RemoveMedia { .. } => "Remove media",
             EditOp::SetClipTiming { .. } => "Clip timing",
             EditOp::RenameTrack { .. } => "Rename track",
             EditOp::RippleRange { .. } => "Remove range",
@@ -353,6 +359,20 @@ impl EditOp {
                     .find(|m| m.id == media)
                     .ok_or(CoreError::MediaNotFound(media))?;
                 m.path = path;
+                Ok(OpOutput::None)
+            }
+            EditOp::RemoveMedia { media } => {
+                let used = p.used_media();
+                for id in &media {
+                    if p.media(*id).is_none() {
+                        return Err(CoreError::MediaNotFound(*id));
+                    }
+                    // a compound without a clip still has its render: it comes back with the clip
+                    if used.contains(id) || p.compound_of(*id).is_some() {
+                        return Err(CoreError::MediaInUse(*id));
+                    }
+                }
+                p.media.retain(|m| !media.contains(&m.id));
                 Ok(OpOutput::None)
             }
             EditOp::SetMarkers { mut markers } => {

@@ -374,7 +374,7 @@ impl Rendered {
     }
 
     /// Problems at a cut
-    pub fn listen(&mut self, at: Time) -> Result<Vec<String>, String> {
+    pub fn listen(&mut self, at: Time) -> Result<Vec<(&'static str, String)>, String> {
         let side = Time::from_secs_f64(3.0);
         let from = (at - side).max(self.from);
         let x = self.read(from, at + side)?;
@@ -383,8 +383,8 @@ impl Rendered {
     }
 }
 
-/// What disturbs where `l` turns into `r`
-fn problems(l: &[f32], r: &[f32], rate: u32) -> Vec<String> {
+/// What disturbs where `l` turns into `r`: its kind (see `check::KINDS`) and the details
+fn problems(l: &[f32], r: &[f32], rate: u32) -> Vec<(&'static str, String)> {
     let ms = rate as usize / 1000;
     let mut out = Vec::new();
     // a click: a bend in the wave far beyond everything around it
@@ -396,7 +396,7 @@ fn problems(l: &[f32], r: &[f32], rate: u32) -> Vec<String> {
         let peak = bend[a..b].iter().copied().fold(0.0, f32::max);
         let around = bend[..a].iter().chain(&bend[b..]).copied().fold(0.0, f32::max);
         if peak > 0.01 && peak > around * 3.0 {
-            out.push("clicks: add a 10–30 ms fade on both sides".to_string());
+            out.push(("click", "clicks: add a 10–30 ms fade on both sides".to_string()));
         }
     }
     let env = |x: &[f32]| -> Vec<f32> { x.chunks(10 * ms).filter(|c| c.len() == 10 * ms).map(|c| db((c.iter().map(|v| v * v).sum::<f32>() / c.len() as f32).sqrt())).collect() };
@@ -411,7 +411,7 @@ fn problems(l: &[f32], r: &[f32], rate: u32) -> Vec<String> {
     };
     let (fl, fr) = (floor(&el), floor(&er));
     if hole >= 6 && fl.into_iter().chain(fr).any(|f| f > -72.0) {
-        out.push(format!("the room sound stops for {} ms: use fill_room_tone", hole * 10));
+        out.push(("room_sound", format!("the room sound stops for {} ms: use fill_room_tone", hole * 10)));
     }
     let speech = |e: &[f32]| {
         let mut v = e.to_vec();
@@ -420,7 +420,7 @@ fn problems(l: &[f32], r: &[f32], rate: u32) -> Vec<String> {
     };
     if let (Some(a), Some(b)) = (speech(&el), speech(&er)) {
         if (a - b).abs() > 6.0 {
-            out.push(format!("it goes on {:.0} dB {}: use level_speakers, or volume_db", (a - b).abs(), if b > a { "louder" } else { "quieter" }));
+            out.push(("loudness", format!("it goes on {:.0} dB {}: use level_speakers, or volume_db", (a - b).abs(), if b > a { "louder" } else { "quieter" })));
         }
     }
     if let (Some(a), Some(b)) = (fl, fr) {
@@ -428,7 +428,7 @@ fn problems(l: &[f32], r: &[f32], rate: u32) -> Vec<String> {
         // (short dips between syllables are no pause)
         let quiet = |f: f32, e: &[f32]| speech(e).is_none_or(|s| s - f > 15.0) && longest(e, |v| (v - f).abs() < 4.0) >= 8;
         if (a - b).abs() > 8.0 && a.max(b) > -62.0 && quiet(a, &el) && quiet(b, &er) {
-            out.push(format!("the background noise jumps by {:.0} dB: set_clip with fade_out 0.12 for left_clip and fade_in 0.12 for right_clip", (a - b).abs()));
+            out.push(("noise", format!("the background noise jumps by {:.0} dB: set_clip with fade_out 0.12 for left_clip and fade_in 0.12 for right_clip", (a - b).abs())));
         }
     }
     out
@@ -492,14 +492,14 @@ mod tests {
             l[len - 1 - i] *= i as f32 / n as f32;
             r[i] *= i as f32 / n as f32;
         }
-        assert_eq!(problems(&l, &r, SR), Vec::<String>::new());
+        assert_eq!(problems(&l, &r, SR), []);
     }
 
     #[test]
     fn problems_at_a_cut_are_heard() {
         let has = |l: &[f32], r: &[f32], what: &str| {
             let p = problems(l, r, SR);
-            assert!(p.iter().any(|p| p.contains(what)), "{what}: {p:?}");
+            assert!(p.iter().any(|p| p.1.contains(what) && crate::check::KINDS.iter().any(|k| k.0 == p.0)), "{what}: {p:?}");
         };
         // in the middle of a wave: a step of 0.2
         let l: Vec<f32> = (0..SR).map(|i| 0.2 * (i as f32 * 0.03).cos()).collect();

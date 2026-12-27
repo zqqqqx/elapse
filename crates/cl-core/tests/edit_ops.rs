@@ -43,6 +43,7 @@ fn variant(op: &EditOp) -> &'static str {
         EditOp::CloseGaps { .. } => "CloseGaps",
         EditOp::SetClipTiming { .. } => "SetClipTiming",
         EditOp::RelinkMedia { .. } => "RelinkMedia",
+        EditOp::RemoveMedia { .. } => "RemoveMedia",
         EditOp::SetMarkers { .. } => "SetMarkers",
         EditOp::RenameTrack { .. } => "RenameTrack",
         EditOp::RippleRange { .. } => "RippleRange",
@@ -51,7 +52,7 @@ fn variant(op: &EditOp) -> &'static str {
         EditOp::DissolveCompound { .. } => "DissolveCompound",
     }
 }
-const VARIANTS: usize = 39;
+const VARIANTS: usize = 40;
 
 fn track_of(p: &Project, c: ClipId) -> TrackId {
     p.find_clip(c).unwrap().0.id
@@ -129,6 +130,7 @@ fn every_op_applies_undoes_and_redoes_exactly() {
             EditOp::SetClipTiming { clip: a1, start: c.start + s(0.5), duration: c.duration - s(1.0), source_in: s(0.25) }
         }),
         Box::new(move |_| EditOp::RelinkMedia { media: video.id, path: PathBuf::from("new/ört.mov") }),
+        Box::new(|p| EditOp::RemoveMedia { media: p.media.iter().map(|m| m.id).filter(|m| !p.used_media().contains(m)).collect() }),
         Box::new(|_| EditOp::SetMarkers {
             markers: vec![Marker { id: 9, at: s(3.0), duration: s(1.0), name: "Chapter".into(), note: "Note~memo".into(), color: 2 }],
         }),
@@ -210,6 +212,8 @@ fn same_op_twice_deleted_clips_and_missing_tracks_fail_cleanly() {
         EditOp::AddClip { track: Some(gone), clip: text_clip(0.0, 1.0) },
         EditOp::MoveClip { clip: r.t2, track: Some(gone), start: s(0.0) },
         EditOp::RelinkMedia { media: MediaId::new(), path: PathBuf::new() },
+        EditOp::RemoveMedia { media: vec![MediaId::new()] },
+        EditOp::RemoveMedia { media: vec![r.video.id] },
         EditOp::AddClip { track: None, clip: media_clip(&media(MediaKind::Video, 1.0), 0.0, 1.0) },
         // batch: second op fails → the first one is taken back too
         EditOp::Batch { label: String::new(), ops: vec![EditOp::Rename { name: "x".into() }, EditOp::RemoveClip { clip: r.t1 }] },

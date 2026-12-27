@@ -100,10 +100,10 @@ pub(crate) const TOOLS: &[Tool] = &[
         kind: Kind::Read,
         schema: || obj(json!({ "topic": { "type": "string", "enum": guide::TOPICS.iter().map(|t| t.0).collect::<Vec<_>>(), "description": "Default: start" } }), &[]),
     },
-    Tool { name: "project_info", description: "Project name, format (resolution, frame rate, aspect ratio), duration, revision, number of tracks/clips, and what you are allowed to do.", write: false, kind: Kind::Read, schema: none },
+    Tool { name: "project_info", description: "Project name, format (resolution, frame rate, aspect ratio), duration, revision, number of tracks/clips, and what you are allowed to do. warning: the footage is portrait and the project landscape, or the other way round.", write: false, kind: Kind::Read, schema: none },
     Tool {
         name: "list_timeline",
-        description: "Tracks with their clips: ID, label, start/end/duration, source range, and everything that differs from the default (speed, volume, fades, transition, disabled …). Long timelines: use from/to.",
+        description: "Tracks with their clips: ID, label, start/end/duration, source range, and everything that differs from the default (speed, volume, fades, transition, disabled …). compound: true = a compound clip, with its name and the number of clips inside. Long timelines: use from/to.",
         write: false,
         kind: Kind::Read,
         schema: || obj(json!({
@@ -118,8 +118,8 @@ pub(crate) const TOOLS: &[Tool] = &[
         kind: Kind::Read,
         schema: || obj(json!({ "on": { "type": "boolean", "description": "Default true" } }), &[]),
     },
-    Tool { name: "get_clip", description: "Everything about one clip as raw JSON (effects, keyframes, text style …), in the form apply_ops takes back.", write: false, kind: Kind::Read, schema: || obj(json!({ "clip_id": { "type": "string" } }), &["clip_id"]) },
-    Tool { name: "list_media", description: "Imported media with ID, path, type, duration, resolution and codecs.", write: false, kind: Kind::Read, schema: none },
+    Tool { name: "get_clip", description: "Everything about one clip as raw JSON (effects, keyframes, text style …), in the form apply_ops takes back. compound: true beside it = a compound clip.", write: false, kind: Kind::Read, schema: || obj(json!({ "clip_id": { "type": "string" } }), &["clip_id"]) },
+    Tool { name: "list_media", description: "Imported media with ID, path, type, duration, resolution, codecs and whether a clip uses it (used). compound: true = the render of a compound clip, no file of its own.", write: false, kind: Kind::Read, schema: none },
     Tool { name: "list_fonts", description: "Imported font families of the font library.", write: false, kind: Kind::Read, schema: none },
     Tool {
         name: "list_catalog",
@@ -223,6 +223,16 @@ pub(crate) const TOOLS: &[Tool] = &[
         schema: || obj(json!({ "path": { "type": "string", "description": "Absolute file path" } }), &["path"]),
     },
     Tool {
+        name: "remove_media",
+        description: "Takes media out of the PROJECT, by media_ids or all unused ones. The files on the disk stay untouched. Refused as a whole if a clip still uses one of them, also inside compound clips. One undo step.",
+        write: true,
+        kind: Kind::Edit,
+        schema: || obj(json!({
+            "media_ids": { "type": "array", "items": { "type": "string" }, "description": "See list_media" },
+            "unused": { "type": "boolean", "description": "Instead: everything no clip uses" }
+        }), &[]),
+    },
+    Tool {
         name: "add_media_clip",
         description: "Puts an imported media file, or a part of it, on the timeline. Videos go to the main track (the magnet appends at the end).",
         write: true,
@@ -291,14 +301,14 @@ pub(crate) const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "delete_clip",
-        description: "Deletes a clip. On the main track the following clips close up (magnet).",
+        description: "Deletes one or more clips, as one undo step, all or none. On the main track the following clips close up (magnet).",
         write: true,
         kind: Kind::Cut,
-        schema: || obj(json!({ "clip_id": { "type": "string" } }), &["clip_id"]),
+        schema: || obj(json!({ "clip_id": { "type": "string" }, "clip_ids": { "type": "array", "items": { "type": "string" }, "description": "Several instead of clip_id" } }), &[]),
     },
     Tool {
         name: "move_clip",
-        description: "Moves one or more clips: to a time, by some seconds, or before/after another clip (that also changes the order on the main track), and to another or a new track. One undo step. If the place is taken, the clip goes to a new track above; the answer says where each one is.",
+        description: "Moves one or more clips: to a time, by some seconds, or before/after another clip (that also changes the order on the main track), and to another or a new track. One undo step. To sort clips, pass clip_ids in the order you want, with before_clip or after_clip; for a random order use shuffle. If the place is taken, the clip goes to a new track above; the answer says where each one is (of more than 5 only the first, and which ones changed track).",
         write: true,
         kind: Kind::Move,
         schema: || obj(json!({
@@ -309,7 +319,9 @@ pub(crate) const TOOLS: &[Tool] = &[
             "before_clip": { "type": "string", "description": "Or: directly before this clip, on its track" },
             "after_clip": { "type": "string", "description": "Or: directly after this clip, on its track" },
             "track_id": { "type": "string", "description": "Target track (default: stays on its own)" },
-            "new_track": { "type": "boolean", "description": "Onto a new track on top of all others, e.g. as picture in picture" }
+            "new_track": { "type": "boolean", "description": "Onto a new track on top of all others, e.g. as picture in picture" },
+            "shuffle": { "type": "boolean", "description": "Puts clip_ids in a random order: where they are, among each other's places, or together at before_clip/after_clip. Clips grouped with them on other tracks (sound, captions) go along. Refused if something has no room. Returns the order and the seed" },
+            "seed": { "type": "integer", "description": "For shuffle: the same clip_ids and seed give the same order again" }
         }), &[]),
     },
     Tool {
@@ -351,7 +363,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "set_clip",
-        description: "Changes properties of one clip or of several alike: sound, speed, place and size in the picture, crop, mirror, text. Only what you pass changes, all as one undo step. A property set here loses its keyframes.",
+        description: "Changes properties of one clip or of several alike: sound, speed, place and size in the picture, crop, mirror, text. Only what you pass changes, all as one undo step. A property set here loses its keyframes. For more than 5 clips the answer is only a count and the first places.",
         write: true,
         kind: Kind::Edit,
         schema: || obj(json!({
@@ -420,10 +432,13 @@ pub(crate) const TOOLS: &[Tool] = &[
     Tool { name: "redo", description: "Redoes your change that was undone last. A step of the user only with include_user:true: ask before.", write: true, kind: Kind::Undo, schema: || obj(json!({ "include_user": { "type": "boolean" } }), &[]) },
     Tool {
         name: "check_cuts",
-        description: "Looks over the cuts and listens to the finished sound at each: words cut in half, clicks, jumps in loudness or background noise, holes in the room sound, gaps, flash frames. frames:true adds a sheet with the picture before and after each cut (at most 8 cuts). Do this after cutting.",
+        description: "Looks over the cuts and listens to the finished sound at each: words cut in half, clicks, jumps in loudness or background noise, holes in the room sound, gaps, flash frames. 'findings' has each kind once with its count and times (a range = that many in a row), the serious ones first; 'cuts' the details and clip IDs of the 20 most serious, without flash. frames:true adds a sheet with the picture before and after each cut (at most 8 cuts). Do this after cutting.",
         write: false,
         kind: Kind::Check,
-        schema: || obj(range(with(json!({ "frames": { "type": "boolean" } }), wait())), &[]),
+        schema: || obj(range(with(json!({
+            "frames": { "type": "boolean" },
+            "ignore": { "type": "array", "items": { "type": "string", "enum": check::KINDS.map(|k| k.0) }, "description": "Kinds to leave out, e.g. [\"flash\"] for a fast montage" }
+        }), wait())), &[]),
     },
     Tool {
         name: "render_preview",
@@ -471,7 +486,7 @@ pub(crate) fn list(read_only: bool) -> Vec<Value> {
                 "name": t.name,
                 "description": t.description,
                 "inputSchema": schema,
-                "annotations": { "readOnlyHint": !t.write, "destructiveHint": matches!(t.name, "delete_clip" | "cut_ranges" | "export") }
+                "annotations": { "readOnlyHint": !t.write, "destructiveHint": matches!(t.name, "delete_clip" | "remove_media" | "cut_ranges" | "export") }
             })
         })
         .collect()
@@ -497,6 +512,11 @@ pub(crate) fn timeline_json(p: &Project, from: Option<Time>, to: Option<Time>) -
             ClipContent::Media { media, .. } => {
                 set("media_id", true, json!(media.to_string()));
                 set("source_out", true, json!((c.source_in + c.source_span()).as_secs_f64()));
+                if let Some(s) = p.compound_of(*media) {
+                    set("compound", true, json!(true));
+                    set("compound_name", true, json!(s.name));
+                    set("compound_clips", true, json!(clips_in(s)));
+                }
             }
             ClipContent::Text(t) => set("text", true, json!(t.text)),
             ClipContent::Effect(f) | ClipContent::Filter(f) => set("effect", true, json!(f.id)),
@@ -564,6 +584,92 @@ fn place(p: &Project, a: &Value) -> Option<(Time, Time)> {
         })
         .or_else(|| opt_secs(a, "start").map(|s| (s, s + opt_secs(a, "duration").unwrap_or(Time::ZERO))))
         .map(|(x, y)| (x.max(Time::ZERO).min(p.duration()), y.max(Time::ZERO).min(p.duration())))
+}
+
+fn clips_in(s: &Sequence) -> usize {
+    s.timeline.tracks.iter().map(|t| t.clips.len()).sum()
+}
+
+/// As `set_format` takes it: „9:16“, „Original“, „Custom“
+fn aspect_text(a: AspectPreset) -> String {
+    match (AspectPreset::PRESETS.iter().find(|x| x.1 == a), a) {
+        (Some((name, _)), _) => name.to_string(),
+        (_, AspectPreset::Ratio(w, h)) => format!("{w}:{h}"),
+        (_, a) => format!("{a:?}"),
+    }
+}
+
+/// Upright or lying? Square, or nearly so, is neither.
+fn portrait((w, h): (u32, u32)) -> Option<bool> {
+    let (w, h) = (w as f32, h as f32);
+    (w.min(h) > 0.0 && w.max(h) > w.min(h) * 1.1).then_some(h > w)
+}
+
+/// Warning when a picture of `size` (as shown, turned phone videos included) stands upright in a
+/// lying project, or the other way round
+fn misfit(p: &Project, kind: MediaKind, size: (u32, u32)) -> Option<String> {
+    let what = match kind {
+        MediaKind::Video => "Video",
+        MediaKind::Image => "Picture",
+        MediaKind::Audio => return None,
+    };
+    let (media, project) = (portrait(size)?, portrait((p.settings.width, p.settings.height))?);
+    if media == project {
+        return None;
+    }
+    let ratio = (size.0 as f32 / size.1 as f32).ln();
+    let far = |a: AspectPreset| match a {
+        AspectPreset::Ratio(w, h) => ((w as f32 / h as f32).ln() - ratio).abs(),
+        _ => f32::MAX,
+    };
+    let fits = AspectPreset::PRESETS.iter().min_by(|a, b| far(a.1).total_cmp(&far(b.1)))?.0;
+    let name = |upright: bool| if upright { "portrait" } else { "landscape" };
+    Some(format!("{what} is {}, project is {}: set_format aspect {fits} fits, or set_clip fill:true cuts it to fill the picture", name(media), name(project)))
+}
+
+/// The same for what the main track shows most of the time. Clips that fill the picture anyway
+/// were brought into the format on purpose.
+fn main_misfit(p: &Project) -> Option<String> {
+    let size = (p.settings.width, p.settings.height);
+    let (mut fits, mut not, mut longest) = (Time::ZERO, Time::ZERO, None);
+    for c in p.timeline.tracks.iter().filter(|t| t.main).flat_map(|t| &t.clips).filter(|c| !c.disabled) {
+        let ClipContent::Media { media, .. } = c.content else { continue };
+        let Some(m) = p.media(media) else { continue };
+        // turned by hand
+        let turned = (c.transform.rotation_deg.round() as i64).rem_euclid(180) == 90;
+        let Some(w) = misfit(p, m.kind, if turned { (m.height, m.width) } else { (m.width, m.height) }) else {
+            fits = fits + c.duration;
+            continue;
+        };
+        if fill_scale(p, c, size).is_some_and(|s| c.transform.scale >= s - 0.01) {
+            continue;
+        }
+        not = not + c.duration;
+        if longest.as_ref().is_none_or(|l: &(Time, String)| c.duration > l.0) {
+            longest = Some((c.duration, w));
+        }
+    }
+    longest.filter(|_| not > fits).map(|l| l.1)
+}
+
+fn warn(v: &mut Value, warning: Option<String>) {
+    if let Some(w) = warning {
+        v["warning"] = json!(w);
+    }
+}
+
+/// `list` in an order that depends on nothing but `seed` (Fisher-Yates over SplitMix64)
+pub(crate) fn shuffled(list: &[ClipId], seed: u64) -> Vec<ClipId> {
+    let mut out = list.to_vec();
+    let mut x = seed;
+    for i in (1..out.len()).rev() {
+        x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = x;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        out.swap(i, ((z ^ (z >> 31)) % (i as u64 + 1)) as usize);
+    }
+    out
 }
 
 /// Volume at which a clip is silent
@@ -640,12 +746,68 @@ fn put_beside(d: &mut Document, src: &OpSource, list: &[ClipId], n: ClipId, befo
     Ok(())
 }
 
+fn tracks_of(p: &Project, list: &[ClipId]) -> Vec<(ClipId, TrackId)> {
+    list.iter().filter_map(|c| Some((*c, p.find_clip(*c)?.0.id))).collect()
+}
+
+/// New places of the clips on other tracks that are grouped with clips whose place in the row
+/// changed from `was` to `now` (`list` went to track `target`): each goes as far as its partner.
+/// Fails if one can't, instead of leaving sound and picture apart.
+fn with_groups(was: &Project, now: &Project, list: &[ClipId], target: TrackId) -> Result<Vec<(ClipId, Time)>, ToolErr> {
+    let listed: std::collections::HashSet<ClipId> = list.iter().copied().collect();
+    let row = |t: &Track| t.id == target || t.clips.iter().any(|c| listed.contains(&c.id));
+    let starts: std::collections::HashMap<ClipId, Time> = now.timeline.tracks.iter().flat_map(|t| &t.clips).map(|c| (c.id, c.start)).collect();
+    // group → how far its clips in the row went; `None`: not all the same way
+    let mut far: std::collections::HashMap<u64, (ClipId, Option<Time>)> = Default::default();
+    for c in was.timeline.tracks.iter().filter(|t| row(t)).flat_map(|t| &t.clips) {
+        let (Some(g), Some(at)) = (c.group, starts.get(&c.id)) else { continue };
+        let by = *at - c.start;
+        let e = far.entry(g).or_insert((c.id, Some(by)));
+        if e.1 != Some(by) {
+            e.1 = None;
+        }
+    }
+    let mut out = Vec::new();
+    for t in was.timeline.tracks.iter().filter(|t| !row(t)) {
+        let mut moved = Vec::new();
+        for c in &t.clips {
+            let Some((with, by)) = c.group.and_then(|g| far.get(&g)) else { continue };
+            let no = |why: &str| err(format!("Clip {} is grouped with {with} and has to move along, but {why}. Nothing was moved.", c.id));
+            let Some(by) = by else { return no("it belongs to several clips that go different ways: ungroup it, or give each its own part") };
+            if *by == Time::ZERO {
+                continue;
+            }
+            if t.locked {
+                return no("its track is locked");
+            }
+            if t.main && was.settings.main_track_magnet {
+                return no("it lies on the main track, which has no free places: shuffle the clips there instead");
+            }
+            if c.start + *by < Time::ZERO {
+                return no("it would start before 0");
+            }
+            moved.push((c, c.start + *by));
+        }
+        // the track as it will be, by time
+        let mut all: Vec<(Time, Time, Option<&Clip>)> = moved.iter().map(|(c, at)| (*at, *at + c.duration, Some(*c))).collect();
+        all.extend(t.clips.iter().filter(|c| !moved.iter().any(|m| m.0.id == c.id)).map(|c| (c.start, c.end(), None)));
+        all.sort_by_key(|x| x.0);
+        for w in all.windows(2).filter(|w| w[1].0 < w[0].1) {
+            if let Some(c) = w[0].2.or(w[1].2) {
+                return err(format!("Clip {} is grouped with a clip that moves and has to move along, but another clip is in its way at {} s on its track. Nothing was moved.", c.id, ms(w[1].0)));
+            }
+        }
+        out.extend(moved.iter().map(|(c, at)| (c.id, *at)));
+    }
+    Ok(out)
+}
+
 /// `clip_id` or `clip_ids`
 fn clip_list(a: &Value) -> Result<Vec<ClipId>, ToolErr> {
     let Some(l) = a.get("clip_ids").and_then(Value::as_array).filter(|l| !l.is_empty()) else { return Ok(vec![id(a, "clip_id")?]) };
     let mut out: Vec<ClipId> = Vec::new();
     for v in l {
-        let c = v.as_str().and_then(|s| s.parse().ok()).ok_or_else(|| ToolErr("'clip_ids': not a valid ID".into()))?;
+        let c = v.as_str().and_then(|s| s.parse().ok()).ok_or_else(|| ToolErr(format!("'clip_ids': {v} is not a valid ID")))?;
         if !out.contains(&c) {
             out.push(c);
         }
@@ -857,12 +1019,12 @@ impl McpServer {
             "project_info" => {
                 let doc = self.lock();
                 let p = doc.project();
-                Ok(json!({
+                let mut v = json!({
                     "name": p.name,
                     "revision": doc.revision(),
                     "width": p.settings.width, "height": p.settings.height,
                     "fps": p.settings.fps.as_f64(),
-                    "aspect": format!("{:?}", p.settings.aspect),
+                    "aspect": aspect_text(p.settings.aspect),
                     "duration": p.duration().as_secs_f64(),
                     "tracks": p.timeline.tracks.len(),
                     "clips": p.timeline.tracks.iter().map(|t| t.clips.len()).sum::<usize>(),
@@ -874,7 +1036,9 @@ impl McpServer {
                         "edit": !self.read_only && !self.closed.load(Ordering::Relaxed),
                         "pictures_and_transcript": self.share.load(Ordering::Relaxed),
                     },
-                }).into())
+                });
+                warn(&mut v, main_misfit(p));
+                Ok(v.into())
             }
             "work_in_background" => {
                 let on = flag(a, "on", true);
@@ -892,15 +1056,33 @@ impl McpServer {
                 let c: ClipId = id(a, "clip_id")?;
                 let d = self.lock();
                 let (t, c) = d.project().find_clip(c).ok_or_else(|| ToolErr(format!("Clip {c} not found")))?;
-                Ok(json!({ "track_id": t.id.to_string(), "clip": c }).into())
+                let mut v = json!({ "track_id": t.id.to_string(), "clip": c });
+                if let ClipContent::Media { media, .. } = c.content {
+                    if let Some(s) = d.project().compound_of(media) {
+                        v["compound"] = json!(true);
+                        v["compound_name"] = json!(s.name);
+                        v["compound_clips"] = json!(clips_in(s));
+                    }
+                }
+                Ok(v.into())
             }
             "list_media" => {
                 let doc = self.lock();
-                Ok(json!({ "media": doc.project().media.iter().map(|m| json!({
-                    "id": m.id.to_string(), "path": m.path, "kind": format!("{:?}", m.kind),
-                    "duration": m.duration.as_secs_f64(), "width": m.width, "height": m.height,
-                    "fps": m.fps.map(|f| f.as_f64()), "has_audio": m.has_audio, "video_codec": m.video_codec, "audio_codec": m.audio_codec,
-                })).collect::<Vec<_>>() }).into())
+                let p = doc.project();
+                let used = p.used_media();
+                Ok(json!({ "media": p.media.iter().map(|m| {
+                    let mut v = json!({
+                        "id": m.id.to_string(), "path": m.path, "kind": format!("{:?}", m.kind),
+                        "duration": m.duration.as_secs_f64(), "width": m.width, "height": m.height,
+                        "fps": m.fps.map(|f| f.as_f64()), "has_audio": m.has_audio, "video_codec": m.video_codec, "audio_codec": m.audio_codec,
+                        "used": used.contains(&m.id),
+                    });
+                    if let Some(s) = p.compound_of(m.id) {
+                        v["compound"] = json!(true);
+                        v["compound_name"] = json!(s.name);
+                    }
+                    v
+                }).collect::<Vec<_>>() }).into())
             }
             "list_fonts" => {
                 let Some(f) = &self.fonts else {
@@ -940,14 +1122,26 @@ impl McpServer {
                     return err(format!("File not found: {}", path.display()));
                 }
                 // the same file again: the one that is there, not a second entry
-                if let Some(m) = self.lock().project().media.iter().find(|m| m.path == path) {
-                    return Ok(json!({ "media_id": m.id.to_string(), "kind": format!("{:?}", m.kind), "duration": m.duration.as_secs_f64(), "already_imported": true }).into());
+                // an empty project whose format nobody chose has none to fit into yet
+                let warning = |p: &Project, m: &MediaRef| {
+                    let chosen = p.settings.aspect != AspectPreset::Original || p.timeline.tracks.iter().any(|t| t.main && !t.clips.is_empty());
+                    misfit(p, m.kind, (m.width, m.height)).filter(|_| chosen)
+                };
+                {
+                    let d = self.lock();
+                    if let Some(m) = d.project().media.iter().find(|m| m.path == path) {
+                        let mut v = json!({ "media_id": m.id.to_string(), "kind": format!("{:?}", m.kind), "duration": m.duration.as_secs_f64(), "already_imported": true });
+                        warn(&mut v, warning(d.project(), m));
+                        return Ok(v.into());
+                    }
                 }
                 let m = cl_media::probe(&path)?;
-                let out = json!({ "media_id": m.id.to_string(), "kind": format!("{:?}", m.kind), "duration": m.duration.as_secs_f64(), "width": m.width, "height": m.height, "has_audio": m.has_audio });
+                let mut out = json!({ "media_id": m.id.to_string(), "kind": format!("{:?}", m.kind), "duration": m.duration.as_secs_f64(), "width": m.width, "height": m.height, "has_audio": m.has_audio });
+                warn(&mut out, warning(self.lock().project(), &m));
                 self.apply(a, EditOp::ImportMedia { media: m })?;
                 Ok(out.into())
             }
+            "remove_media" => self.remove_media(a),
             "add_media_clip" => {
                 let mid: MediaId = id(a, "media_id")?;
                 let (m, end) = {
@@ -964,7 +1158,13 @@ impl McpServer {
                 if !still {
                     clip.source_in = source_in;
                 }
-                self.added(a, EditOp::AddClip { track: opt_id(a, "track_id")?, clip })
+                let mut out = self.added(a, EditOp::AddClip { track: opt_id(a, "track_id")?, clip })?;
+                let d = self.lock();
+                let p = d.project();
+                if p.timeline.tracks.iter().any(|t| t.main && out.value["track_id"] == json!(t.id.to_string())) {
+                    warn(&mut out.value, misfit(p, m.kind, (m.width, m.height)));
+                }
+                Ok(out)
             }
             "add_text" => {
                 let mut style = TextStyle {
@@ -1007,8 +1207,18 @@ impl McpServer {
                 Ok(self.where_is(clip).into())
             }
             "delete_clip" => {
-                self.apply(a, EditOp::RemoveClip { clip: id(a, "clip_id")? })?;
-                ok()
+                let list = clip_list(a)?;
+                let p = self.project();
+                for c in &list {
+                    match p.find_clip(*c) {
+                        None => return err(format!("Clip {c} not found. Nothing was deleted.")),
+                        Some((t, _)) if t.locked => return err(format!("Clip {c} lies on a locked track. Nothing was deleted.")),
+                        _ => {}
+                    }
+                }
+                let mut ops: Vec<EditOp> = list.iter().map(|c| EditOp::RemoveClip { clip: *c }).collect();
+                self.apply(a, if ops.len() == 1 { ops.remove(0) } else { EditOp::Batch { label: String::new(), ops } })?;
+                Ok(json!({ "ok": true, "deleted": list.len() }).into())
             }
             "move_clip" => self.move_clip(a),
             "move_range" => self.move_range(a),
@@ -1083,6 +1293,7 @@ impl McpServer {
                 let mut out = json!({ "width": s.width, "height": s.height, "fps": s.fps.as_f64() });
                 if !flag(a, "fill", false) {
                     self.apply(a, EditOp::SetSettings { settings: s })?;
+                    warn(&mut out, main_misfit(self.lock().project()));
                     return Ok(out.into());
                 }
                 let mut ops = Vec::new();
@@ -1102,6 +1313,7 @@ impl McpServer {
                     d.apply(EditOp::SetSettings { settings: s }, src.clone())?;
                     ops.into_iter().try_for_each(|o| d.apply(o, src.clone()).map(|_| ()))
                 })?;
+                warn(&mut out, main_misfit(self.lock().project()));
                 Ok(out.into())
             }
             "apply_ops" => {
@@ -1195,7 +1407,166 @@ impl McpServer {
         }
     }
 
+    fn remove_media(&self, a: &Value) -> ToolResult {
+        let ids = a.get("media_ids").and_then(Value::as_array).filter(|l| !l.is_empty());
+        let unused = flag(a, "unused", false);
+        if ids.is_some() == unused {
+            return err("Pass either media_ids or unused:true. Nothing was removed.");
+        }
+        let p = self.project();
+        let mut list: Vec<MediaId> = Vec::new();
+        for v in ids.into_iter().flatten() {
+            let m = v.as_str().and_then(|s| s.parse().ok()).filter(|m| p.media(*m).is_some()).ok_or_else(|| ToolErr(format!("Media {v} not found. Nothing was removed.")))?;
+            if !list.contains(&m) {
+                list.push(m);
+            }
+        }
+        if unused {
+            // the render of a compound clip belongs to it, also while no clip shows it
+            let used = p.used_media();
+            list = p.media.iter().map(|m| m.id).filter(|m| !used.contains(m) && p.compound_of(*m).is_none()).collect();
+        }
+        let mut why = Vec::new();
+        for m in &list {
+            if let Some(s) = p.compound_of(*m) {
+                why.push(format!("{m} is the render of the compound clip \"{}\"", s.name));
+                continue;
+            }
+            let mut clips = Vec::new();
+            for (inside, tl) in p.levels() {
+                for c in tl.tracks.iter().flat_map(|t| &t.clips).filter(|c| matches!(c.content, ClipContent::Media { media, .. } if media == *m)) {
+                    clips.push(format!("{} at {} s{}", c.id, ms(c.start), inside.map(|s| format!(" in the compound clip \"{}\"", s.name)).unwrap_or_default()));
+                }
+            }
+            if !clips.is_empty() {
+                let more = clips.len().saturating_sub(5);
+                clips.truncate(5);
+                why.push(format!("{m} is used by {}{}", clips.join(", "), if more > 0 { format!(" and {more} more") } else { String::new() }));
+            }
+        }
+        if !why.is_empty() {
+            return err(format!("Still used: {}. Nothing was removed.", why.join("; ")));
+        }
+        let removed: Vec<Value> = list.iter().filter_map(|m| p.media(*m)).map(|m| json!({ "media_id": m.id.to_string(), "path": m.path })).collect();
+        if !list.is_empty() {
+            self.apply(a, EditOp::RemoveMedia { media: list })?;
+        }
+        Ok(json!({ "removed": removed, "note": "Only out of the project, the files are still on the disk" }).into())
+    }
+
+    /// `move_clip` with `shuffle`
+    fn shuffle(&self, a: &Value) -> ToolResult {
+        let list = clip_list(a)?;
+        if list.len() < 2 {
+            return err("'shuffle' needs at least two clips in 'clip_ids'. Nothing was moved.");
+        }
+        let (before, after): (Option<ClipId>, Option<ClipId>) = (opt_id(a, "before_clip")?, opt_id(a, "after_clip")?);
+        let other = ["start", "by", "track_id", "new_track"].iter().any(|k| a.get(*k).is_some_and(|v| !v.is_null() && *v != json!(false)));
+        if other || before.is_some() && after.is_some() {
+            return err("'shuffle' goes alone or with one of 'before_clip' and 'after_clip'. Nothing was moved.");
+        }
+        let next_to = before.or(after);
+        if next_to.is_some_and(|n| list.contains(&n)) {
+            return err("A clip can't be moved next to itself. Nothing was moved.");
+        }
+        let wish = match a.get("seed") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(v.as_u64().ok_or_else(|| ToolErr("'seed' must be a whole number from 0. Nothing was moved.".into()))?),
+        };
+        let (p, rev) = {
+            let d = self.lock();
+            (d.project().clone(), d.revision())
+        };
+        if let Some(r) = expected(a).filter(|r| *r != rev) {
+            return err(format!("The project changed since revision {r} (now {rev}). Nothing was moved; read list_timeline again."));
+        }
+        let mut now = Vec::new();
+        for c in &list {
+            let (t, c) = p.find_clip(*c).ok_or_else(|| ToolErr(format!("Clip {c} not found. Nothing was moved.")))?;
+            now.push((t, c));
+        }
+        let track = now[0].0;
+        if next_to.is_none() && now.iter().any(|x| x.0.id != track.id) {
+            return err("The clips lie on different tracks: say with before_clip or after_clip where they go. Nothing was moved.");
+        }
+        now.sort_by_key(|x| x.1.start);
+        let now: Vec<ClipId> = now.iter().map(|x| x.1.id).collect();
+        // without a wish one that changes something; small enough to survive clients that count in floats
+        let any = || ClipId::new().0.as_u128() as u32 as u64;
+        let seed = wish.unwrap_or_else(|| (0..64).map(|_| any()).find(|s| shuffled(&list, *s) != now).unwrap_or(0));
+        let order = shuffled(&list, seed);
+        // everything from the first to the last of them, with what lies between left in its place
+        let slot = |c: &Clip| list.contains(&c.id);
+        let (lo, hi) = (track.clips.iter().position(slot).unwrap_or(0), track.clips.iter().rposition(slot).unwrap_or(0));
+        let row = &track.clips[lo..=hi];
+        let mut rest = order.iter();
+        let new: Vec<ClipId> = row.iter().filter_map(|c| if slot(c) { rest.next().copied() } else { Some(c.id) }).collect();
+        // off the magnet the distances stay, so everything behind them does, too
+        let mut places = Vec::new();
+        if next_to.is_none() && !(track.main && p.settings.main_track_magnet) {
+            let mut at = row[0].start;
+            for (i, id) in new.iter().enumerate() {
+                let c = row.iter().find(|c| c.id == *id).ok_or(CoreError::ClipNotFound(*id))?;
+                if !slot(c) && c.start != at {
+                    return err(format!("Clip {id} lies between them and would have to make way: pass it in clip_ids, too, or shuffle clips of the same length. Nothing was moved."));
+                }
+                places.push((*id, at));
+                at = at + c.duration + row.get(i + 1).map_or(Time::ZERO, |n| n.start - row[i].end());
+            }
+        }
+        let run = |d: &mut Document, src: &OpSource| -> cl_core::Result<()> {
+            if let Some(n) = next_to {
+                return put_beside(d, src, &order, n, before.is_some());
+            }
+            if places.is_empty() {
+                return put_beside(d, src, &new[1..], new[0], false);
+            }
+            // all out of the way first: they go into each other's places
+            let away = d.project().duration() + Time::from_secs_f64(3600.0);
+            for far in [away, Time::ZERO] {
+                for (c, at) in &places {
+                    d.apply(EditOp::MoveClip { clip: *c, track: None, start: *at + far }, src.clone())?;
+                }
+            }
+            Ok(())
+        };
+        // on a copy first: whatever does not work out is refused before anything has changed
+        let mut trial = Document::new(p.clone());
+        let src = OpSource::Mcp(self.client_name());
+        trial.transaction(|d| run(d, &src)).map_err(|e| ToolErr(format!("{e}. Nothing was moved.")))?;
+        let target = next_to.and_then(|n| p.find_clip(n)).map_or(track.id, |x| x.0.id);
+        // where there is no room a moved clip gets a track of its own: that would tear the row apart
+        if let Some(c) = order.iter().find(|c| trial.project().find_clip(**c).is_none_or(|(t, _)| t.id != target)) {
+            return err(format!("There is no room for all {} clips there, e.g. for {c}: make room first, or choose another place. Nothing was moved.", list.len()));
+        }
+        let along = with_groups(&p, trial.project(), &list, target)?;
+        self.change_on(&p, "Move clips", |d, src| {
+            run(d, src)?;
+            let away = d.project().duration() + Time::from_secs_f64(3600.0);
+            for far in [away, Time::ZERO] {
+                for (c, at) in &along {
+                    d.apply(EditOp::MoveClip { clip: *c, track: None, start: *at + far }, src.clone())?;
+                }
+            }
+            Ok(())
+        })?;
+        let mut v = self.brief(&order, &tracks_of(&p, &order));
+        const MOST: usize = 20;
+        v["seed"] = json!(seed);
+        v["order"] = json!(order.iter().take(MOST).map(|c| c.to_string()).collect::<Vec<_>>());
+        if order.len() > MOST {
+            v["order_left_out"] = json!(order.len() - MOST);
+        }
+        if !along.is_empty() {
+            v["moved_along"] = json!({ "count": along.len(), "clip_ids": along.iter().take(MOST).map(|x| x.0.to_string()).collect::<Vec<_>>() });
+        }
+        Ok(v.into())
+    }
+
     fn move_clip(&self, a: &Value) -> ToolResult {
+        if flag(a, "shuffle", false) {
+            return self.shuffle(a);
+        }
         let mut list = clip_list(a)?;
         let (before, after): (Option<ClipId>, Option<ClipId>) = (opt_id(a, "before_clip")?, opt_id(a, "after_clip")?);
         let (start, by) = (opt_secs(a, "start"), num(a, "by"));
@@ -1265,7 +1636,7 @@ impl McpServer {
             note(&mut v);
             return Ok(v.into());
         }
-        let mut v = json!({ "clips": self.places(&list) });
+        let mut v = self.brief(&list, &old.iter().map(|o| (o.0, o.1)).collect::<Vec<_>>());
         note(&mut v);
         Ok(v.into())
     }
@@ -1331,7 +1702,11 @@ impl McpServer {
         if let [clip] = list[..] {
             return Ok(self.where_is(clip).into());
         }
-        Ok(json!({ "clips": self.places(&list) }).into())
+        let mut v = self.brief(&list, &tracks_of(&p, &list));
+        if v.get("count").is_some() {
+            v["changed"] = json!(a.as_object().into_iter().flatten().map(|x| x.0).filter(|k| !matches!(k.as_str(), "clip_id" | "clip_ids" | "expected_revision" | "request_id")).collect::<Vec<_>>());
+        }
+        Ok(v.into())
     }
 
     /// The ops that give `c` the properties in `a`
@@ -1433,6 +1808,39 @@ impl McpServer {
                 v
             })
             .collect()
+    }
+
+    /// Where several clips are; of many only their number and the first ones: hundreds of places say
+    /// nothing and fill the client's context. Which ones are on another track than before (`was`) is
+    /// named for each new track, since nobody would look for them there.
+    fn brief(&self, list: &[ClipId], was: &[(ClipId, TrackId)]) -> Value {
+        const FEW: usize = 5;
+        const FIRST: usize = 3;
+        if list.len() <= FEW {
+            return json!({ "clips": self.places(list) });
+        }
+        let mut v = json!({ "count": list.len(), "clips": self.places(&list[..FIRST]), "more": list.len() - FIRST });
+        const MOST: usize = 20;
+        let d = self.lock();
+        let was: std::collections::HashMap<ClipId, TrackId> = was.iter().copied().collect();
+        let (mut changed, mut left_out) = (0, 0);
+        let mut on = Vec::new();
+        for t in &d.project().timeline.tracks {
+            let l: Vec<String> = t.clips.iter().filter(|c| was.get(&c.id).is_some_and(|w| *w != t.id)).map(|c| c.id.to_string()).collect();
+            changed += l.len();
+            if on.len() == MOST {
+                left_out += !l.is_empty() as usize;
+            } else if !l.is_empty() {
+                on.push(json!({ "track_id": t.id.to_string(), "count": l.len(), "clip_ids": &l[..l.len().min(MOST)] }));
+            }
+        }
+        if changed > 0 {
+            v["changed_track"] = json!({ "count": changed, "tracks": on });
+            if left_out > 0 {
+                v["changed_track"]["tracks_left_out"] = json!(left_out);
+            }
+        }
+        v
     }
 
     /// Copy only `from` … `to` of `clip`: the whole goes behind everything, is trimmed there and
@@ -1809,11 +2217,12 @@ impl McpServer {
             "check_cuts" => {
                 let share = self.share.load(Ordering::Relaxed);
                 let frames = flag(a, "frames", false);
+                let ignore = check::ignored(a.get("ignore")).map_err(ToolErr)?;
                 if frames {
                     self.allowed("pictures")?;
                 }
                 let Some(t) = track.and_then(|x| p.timeline.tracks.iter().find(|t| t.id == x)).or_else(|| p.timeline.tracks.iter().find(|t| t.main && !t.clips.is_empty())).or_else(|| p.timeline.tracks.iter().find(|t| Some(t.id) == ears)) else {
-                    return Ok(json!({ "cuts": [] }).into());
+                    return Ok(json!({ "checked": 0, "with_problems": 0, "findings": [], "cuts": [] }).into());
                 };
                 let (tid, cuts) = (t.id, check::cut_points(t).into_iter().filter(|c| *c >= from && *c <= to).collect::<Vec<_>>());
                 let fonts = self.fonts();
@@ -1825,7 +2234,7 @@ impl McpServer {
                     if let (Some(first), Some(last)) = (cuts.first(), cuts.last()) {
                         let side = Time::from_secs_f64(3.0);
                         let (x, y) = ((*first - side).max(Time::ZERO), (*last + side).min(end));
-                        if !sense::sections(&p, Some(tid), x, y).is_empty() {
+                        if check::listens(&ignore) && !sense::sections(&p, Some(tid), x, y).is_empty() {
                             let one = sound::solo(&p, tid);
                             let mut s = cl_export::ExportSettings::from_project(&one);
                             (s.format, s.loudness, s.range) = (cl_export::Format::Wav, None, Some((x, y)));
@@ -1835,8 +2244,7 @@ impl McpServer {
                         }
                     }
                     // without permission no word leaves the computer, not even as a finding
-                    let mut v = check::check(&p, tid, &cuts, heard.as_mut(), if share { &me.cache } else { &blank })?;
-                    let bad = v.iter().filter(|c| c["ok"] == false).count();
+                    let mut v = check::check(&p, tid, &cuts, heard.as_mut(), if share { &me.cache } else { &blank }, &ignore)?;
                     let mut images = Vec::new();
                     if frames {
                         let shown = 8.min(cuts.len());
@@ -1845,12 +2253,8 @@ impl McpServer {
                         images = stills(&p, &times, 380, 4, &fonts, job)?.into_iter().collect();
                     }
                     let known = me.cache.words_known(&sense::sections(&p, Some(tid), from, to));
-                    let total = v.len();
-                    // with many cuts only the findings, they are what counts
-                    if total > 60 {
-                        v.retain(|c| c["ok"] == false);
-                    }
-                    Ok(Out { value: json!({ "checked": total, "with_problems": bad, "words_checked": known && share, "cuts": v }), images, private: share.then_some("words and pictures") })
+                    v["words_checked"] = json!(known && share && !ignore.contains(&"word"));
+                    Ok(Out { value: v, images, private: share.then_some("words and pictures") })
                 })
             }
             _ => unreachable!("tool list and match agree"),

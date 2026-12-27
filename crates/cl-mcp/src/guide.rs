@@ -44,7 +44,7 @@ const START: &str = r#"# How Elapse works
 3. If the user's wish leaves open WHAT may go (which takes, how long, which style), say in one or two sentences what you will cut, then do it. It can be undone.
 4. Cut with `cut_ranges`: collect all ranges first and pass them in one call.
 5. Then the fine work: `set_clip`, `set_transition`, `add_text`, `trim_clip`.
-6. `check_cuts`, repair what it finds, check again. After three rounds stop and report what is left.
+6. `check_cuts`, repair its `findings` from the top (the serious ones come first), check again. After three rounds stop and report what is left.
 7. `render_preview` for a last look if you may see pictures. `export` only when the user asked for a file.
 
 At the end tell the user briefly: what was removed, the new duration, and anything you were not sure about.
@@ -66,7 +66,7 @@ const CUTTING: &str = r#"# Clean cuts
 
 **Sound without text.** `get_transcript` lists `sound_without_text` where something is heard but no words were recognized. Do not cut it as a pause: listen with `get_loudness`, look with `look_at`, or tell the user about it.
 
-**What check_cuts hears.** It plays the finished sound of the track around each cut. *clicks*: fades of 10–30 ms with `set_clip` (`fade_in`, `fade_out`). *it goes on … louder/quieter*: `level_speakers`, or `volume_db` of one clip. *background noise jumps*: fades of 0.1–0.3 s on both sides. *the room sound stops*: `fill_room_tone`. *inside the word*: `trim_clip` out of the word. A finding is a hint: a jump on purpose, such as from a quiet talk to music, may stay.
+**What check_cuts finds.** It plays the finished sound of the track around each cut. `findings` has each kind once, with `count` and the times (`at`; a range with `count` = that many in a row): `gap`: nothing on the track, on the main track black. `word`: `trim_clip` out of the word. `click`: fades of 10–30 ms with `set_clip` (`fade_in`, `fade_out`). `room_sound`: it stops, `fill_room_tone`. `loudness`: `level_speakers`, or `volume_db` of one clip. `noise`: the background jumps, fades of 0.1–0.3 s on both sides. `flash`: clips shorter than 6 frames. `cuts` has the details and clip IDs of the 20 most serious cuts, in the order of time; repair those and check again, or narrow it with `from` and `to`. A finding is a hint: a jump on purpose, such as from a quiet talk to music, may stay. Leave out what is meant with `ignore`, e.g. `ignore: ["flash"]` for a fast montage.
 
 **Picture at the cut.** Removing a pause from one take leaves a small jump in the picture. That is normal in fast videos. To hide it: an overlay clip across the cut, or `scale` 1.0 and 1.1 in turn on the pieces.
 
@@ -77,7 +77,7 @@ const CUTTING: &str = r#"# Clean cuts
 
 const RECIPES: &str = r#"# Recipes
 
-**Rearrange.** `move_range` takes a sentence or scene (`from`, `to`) and puts it in front of the time `before`, without splitting by hand. For whole clips `move_clip` with `before_clip` or `after_clip` changes the order on the main track; `clip_ids` moves several together. `by` shifts by seconds, `track_id` or `new_track` changes the track. A text or sound that belongs to a moved piece does not come along by itself: pass it in the same call with `by`, or move it afterwards. Read `list_timeline` again after changing the order.
+**Rearrange.** `move_range` takes a sentence or scene (`from`, `to`) and puts it in front of the time `before`, without splitting by hand. For whole clips `move_clip` with `before_clip` or `after_clip` changes the order on the main track; `clip_ids` moves several together, in the order of the list: that is how you sort. `shuffle: true` mixes them at random and takes along what is grouped with them on other tracks. `by` shifts by seconds, `track_id` or `new_track` changes the track. Without `shuffle`, a text or sound that belongs to a moved piece does not come along by itself: pass it in the same call with `by`, or move it afterwards. Read `list_timeline` again after changing the order.
 
 **Move in the picture.** `set_clip` with `x`, `y`, `scale`, `rotation` sets a fixed place; x and y are pixels of the project from the center. `animate_clip` moves it over time, e.g. a slow zoom: `points: [{"at": 2.0, "scale": 1.0}, {"at": 6.0, "scale": 1.15}]`; a slide in from the left: x from minus the project width to 0 within 0.4 s.
 
@@ -99,11 +99,13 @@ const RECIPES: &str = r#"# Recipes
 
 **Assemble from several files.** `import_media` for each, look into them with `look_at` + `media_id`, then `add_media_clip` with `source_in` and `duration` in the right order. The main track appends.
 
+**Tidy up.** `list_media` shows with `used` what no clip needs; `remove_media` with `unused: true` takes it out of the project. The files stay on the disk.
+
 **Cut to the beat.** `find_beats` on the music clip; choose every second or fourth beat; trim or split the pictures there with `snap: "frame"`.
 
 **Split a long recording at its scenes.** `find_scenes`, then `split_clip` from back to front: the left part keeps the clip ID, so one ID works for all splits.
 
-**Portrait.** `set_format` with `aspect: "9:16"` and `fill: true`: every clip fills the height. Then `look_at` one frame per scene; if the person is not in the middle, or two people stand apart, `set_clip` with `clip_ids` and `x`.
+**Portrait.** A `warning` from `project_info` or `add_media_clip` says that footage and project do not match: ask the user, or take the aspect it names. To make portrait out of landscape: `set_format` with `aspect: "9:16"` and `fill: true`: every clip fills the height. Then `look_at` one frame per scene; if the person is not in the middle, or two people stand apart, `set_clip` with `clip_ids` and `x`.
 
 **Short clip of 20–60 s.** 1. `get_transcript`; choose one thought that stands on its own and starts strong. 2. `cut_ranges` with `mode: "keep"`; add up the length before. 3. `set_format` as above. 4. `add_text` with `position: "top"`, `animate_in: "slide-left"`, 2–4 s; take the title from what is said and tell the user that you chose it. 5. `check_cuts`, then `look_at` with the title in it.
 
@@ -191,7 +193,7 @@ mod tests {
     #[test]
     fn named_tools_exist() {
         let names: Vec<&str> = crate::tools::TOOLS.iter().map(|t| t.name).collect();
-        let prefixes = ["get_", "find_", "list_", "add_", "cut_", "split_", "trim_", "check_", "render_", "look_", "import_", "apply_", "move_", "copy_", "animate_", "level_", "fill_"];
+        let prefixes = ["get_", "find_", "list_", "add_", "cut_", "split_", "trim_", "check_", "render_", "look_", "import_", "apply_", "move_", "copy_", "animate_", "level_", "fill_", "remove_", "delete_"];
         let texts = format!("{INSTRUCTIONS}\n{START}\n{CUTTING}\n{RECIPES}");
         for w in texts.split(|c: char| !(c.is_ascii_lowercase() || c == '_')).filter(|w| prefixes.iter().any(|p| w.starts_with(p))) {
             // parameters of add_text

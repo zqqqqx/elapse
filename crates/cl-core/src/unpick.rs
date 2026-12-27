@@ -12,7 +12,8 @@ use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 
 /// `now` without what changed from `before` to `after`; `None`: a later step touched the same.
-pub(crate) fn without(before: &Project, after: &Project, now: &Project) -> Option<Project> {
+/// `since`: the states between `after` and `now`, oldest first.
+pub(crate) fn without(before: &Project, after: &Project, now: &Project, since: &[&Project]) -> Option<Project> {
     let mut p = now.clone();
     p.name = pick(&before.name, &after.name, &now.name)?;
     p.project_fonts = pick(&before.project_fonts, &after.project_fonts, &now.project_fonts)?;
@@ -24,7 +25,7 @@ pub(crate) fn without(before: &Project, after: &Project, now: &Project) -> Optio
     clips(&before.timeline, &after.timeline, &mut p.timeline, now.settings.main_track_magnet)?;
     // a track the step made goes with it, unless something else lies on it by now
     p.timeline.tracks.retain(|t| !t.clips.is_empty() || has(&before.timeline, t.id) || !has(&after.timeline, t.id));
-    media(before, after, &mut p)?;
+    media(before, after, &mut p, since)?;
     for i in 0..p.timeline.tracks.len() {
         crate::ops::after_change(&mut p, i);
         let c = &p.timeline.tracks[i].clips;
@@ -266,7 +267,7 @@ fn piece_of(p: &Clip, c: &Clip) -> bool {
     p.content == c.content && matches!(p.content, ClipContent::Media { .. }) && p.source_in.0 >= c.source_in.0 - 1 && end(p).0 <= end(c).0 + 1
 }
 
-fn media(before: &Project, after: &Project, now: &mut Project) -> Option<()> {
+fn media(before: &Project, after: &Project, now: &mut Project, since: &[&Project]) -> Option<()> {
     let find = |p: &Project, m: MediaId| p.media.iter().find(|x| x.id == m).cloned();
     for m in &after.media {
         match find(before, m.id) {
@@ -287,6 +288,20 @@ fn media(before: &Project, after: &Project, now: &mut Project) -> Option<()> {
         if find(after, m.id).is_none() && find(now, m.id).is_none() {
             now.media.insert(i.min(now.media.len()), m.clone());
         }
+    }
+    // a clip that comes back needs its file, which a later step may have taken out as unused: as it
+    // was last (perhaps relinked since), at its old place in the list
+    let mut missing = now.used_media();
+    now.media.iter().for_each(|m| {
+        missing.remove(&m.id);
+    });
+    let mut back: Vec<(usize, MediaRef)> = Vec::new();
+    for p in since.iter().rev().copied().chain([after, before]) {
+        back.extend(p.media.iter().enumerate().filter(|(_, m)| missing.remove(&m.id)).map(|(i, m)| (i, m.clone())));
+    }
+    back.sort_by_key(|x| x.0);
+    for (i, m) in back {
+        now.media.insert(i.min(now.media.len()), m);
     }
     Some(())
 }

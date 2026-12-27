@@ -56,12 +56,13 @@ For scripts and batch work, Elapse can serve one project file directly:
 | `get_transcript`, `find_speakers`, `find_pauses`, `find_beats`, `get_loudness` | Hear: words with times, who speaks when, silence, music, volume |
 | `level_speakers`, `fill_room_tone` | Clean sound: everyone equally loud, room sound instead of dead silence or a cough |
 | `overview`, `look_at`, `find_scenes` | See: film strip with loudness and words, single frames, scene changes |
-| `import_media`, `add_media_clip`, `add_text` | Add material |
+| `import_media`, `add_media_clip`, `add_text` | Add material, with a hint when a portrait video meets a landscape project or the other way round |
+| `remove_media` | Take unused media out of the project; the files stay on your disk |
 | `cut_ranges` | Remove many ranges at once, or keep only them; never inside a word, all as one step |
-| `split_clip`, `trim_clip`, `delete_clip` | Cut and arrange by hand |
-| `move_range`, `move_clip`, `copy_clip`, `animate_clip` | Change the order, move in time and between tracks, copy, move within the picture |
+| `split_clip`, `trim_clip`, `delete_clip` | Cut by hand, delete one or many clips in one step |
+| `move_range`, `move_clip`, `copy_clip`, `animate_clip` | Change the order, also at random, move in time and between tracks, copy, move within the picture |
 | `set_clip`, `set_transition`, `set_format` | Volume, fades, speed, position, text, transitions, format |
-| `check_cuts`, `render_preview` | Check the cuts and the result |
+| `check_cuts`, `render_preview` | Check the cuts and the result: gaps, halved words and clicks first, equal findings together, whole kinds can be left out |
 | `export` | Write the finished video; existing files are not replaced without asking |
 | `apply_ops` | Any edit operation the editor itself uses, several at once, all or nothing |
 | `work_in_background` | Work without moving your timeline, playhead and player |
