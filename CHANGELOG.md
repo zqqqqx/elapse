@@ -26,9 +26,9 @@
 ### English
 
 **New**
-- **Cut out any color.** Besides green and blue screens, **Smart → Cutout → Color** now removes white, black, red or any other color, without taking skin or half the picture along. Muted and pale green screens work better, transparent images stay transparent, and the eyedropper picks the right color on clips with a filter or adjustments. **Spill** can be set for green and blue screens only, where it has an effect.
-- **Crop with one click.** Select a video or image and click **Crop** above the timeline. You can give it a shortcut, too.
-- **Side buttons of the mouse.** Hold back or forward to scroll the timeline, or assign the buttons to other actions in **Settings → Keyboard shortcuts**.
+- **Cut out any color.** Besides green and blue screens, “Smart → Cutout → Color” now removes white, black, red or any other color, without taking skin or half the picture along. Muted and pale green screens work better, transparent images stay transparent, and the eyedropper picks the right color on clips with a filter or adjustments. “Spill” can be set for green and blue screens only, where it has an effect.
+- **Crop with one click.** Select a video or image and click “Crop” above the timeline. You can give it a shortcut, too.
+- **Side buttons of the mouse.** Hold back or forward to scroll the timeline, or assign the buttons to other actions in Settings → Keyboard shortcuts.
 - **Agents can do more.** They shuffle clips together with their sound and captions, take unused media out of the project, turn a complicated range into one clip, compare frames, and find dark stretches and fast flicker that may be risky for sensitive viewers.
 
 **Improved**
@@ -39,7 +39,7 @@
 
 **Fixed**
 - **The preview matches the export.** Effects look the same in both, and 4K and 720p exports now look like Full HD, text shadows included. Several effects on top of each other all count, and photos, reversed clips and clips with a speed curve no longer flash up without their filter at a cut. Pictures with transparency, fading texts and cross-fades are no longer too bright in the preview, and a transition played again no longer starts with its old end picture.
-- **Slower clips no longer push others away.** If a clip no longer fits before the next one, it moves to a free or new track above and keeps its start. The same goes for a longer duration typed under **Timing**. When the magnet closes the gap, sound and titles grouped with the clips behind move along and stay in sync.
+- **Slower clips no longer push others away.** If a clip no longer fits before the next one, it moves to a free or new track above and keeps its start. The same goes for a longer duration typed under “Timing”. When the magnet closes the gap, sound and titles grouped with the clips behind move along and stay in sync.
 - The speed slider works while you drag it, as one undo step and for all selected videos and sounds.
 - With the magnet on, the start of the first clip can be dragged out to the left again.
 - After a split, each side of a group is a group of its own once every clip across the cut is split.
@@ -58,9 +58,9 @@
 ### Deutsch
 
 **Neu**
-- **Jede Farbe freistellen.** Neben Green- und Bluescreens entfernt **Automatik → Freistellen → Farbe** jetzt auch Weiß, Schwarz, Rot oder jede andere Farbe, ohne Haut oder das halbe Bild mitzunehmen. Matte und blasse Greenscreens klappen besser, transparente Bilder bleiben transparent, und die Pipette nimmt auch bei Clips mit Filter oder Anpassungen die richtige Farbe. **Farbsaum** lässt sich nur bei Green- und Bluescreens einstellen, wo er wirkt.
-- **Zuschneiden mit einem Klick.** Wähle ein Video oder Bild und klicke über der Zeitleiste auf **Zuschneiden**. Ein eigenes Tastenkürzel geht auch.
-- **Seitentasten der Maus.** Halte Zurück oder Vor gedrückt, um die Zeitleiste zu scrollen, oder belege die Tasten unter **Einstellungen → Tastenkürzel** mit anderen Aktionen.
+- **Jede Farbe freistellen.** Neben Green- und Bluescreens entfernt „Automatik → Freistellen → Farbe“ jetzt auch Weiß, Schwarz, Rot oder jede andere Farbe, ohne Haut oder das halbe Bild mitzunehmen. Matte und blasse Greenscreens klappen besser, transparente Bilder bleiben transparent, und die Pipette nimmt auch bei Clips mit Filter oder Anpassungen die richtige Farbe. „Farbsaum“ lässt sich nur bei Green- und Bluescreens einstellen, wo er wirkt.
+- **Zuschneiden mit einem Klick.** Wähle ein Video oder Bild und klicke über der Zeitleiste auf „Zuschneiden“. Ein eigenes Tastenkürzel geht auch.
+- **Seitentasten der Maus.** Halte Zurück oder Vor gedrückt, um die Zeitleiste zu scrollen, oder belege die Tasten unter Einstellungen → Tastenkürzel mit anderen Aktionen.
 - **Agenten können mehr.** Sie mischen Clips samt Ton und Untertiteln, nehmen unbenutzte Medien aus dem Projekt, machen aus einem aufwendigen Bereich einen einzigen Clip, vergleichen Bilder und finden dunkle Stellen und schnelles Flackern, das für empfindliche Menschen riskant sein kann.
 
 **Verbessert**
@@ -71,7 +71,7 @@
 
 **Behoben**
 - **Die Vorschau entspricht dem Export.** Effekte sehen in beiden gleich aus, und 4K- und 720p-Exporte sehen jetzt aus wie Full HD, auch bei Textschatten. Mehrere Effekte übereinander zählen alle, und Fotos, rückwärts laufende Clips und Clips mit Tempokurve blitzen an einem Schnitt nicht mehr ohne ihren Filter auf. Bilder mit Transparenz, ein- und ausblendende Texte und Überblendungen sind in der Vorschau nicht mehr zu hell, und ein erneut abgespielter Übergang beginnt nicht mehr mit seinem alten Endbild.
-- **Langsamere Clips schieben andere nicht mehr weg.** Passt ein Clip nicht mehr vor den nächsten, wandert er auf eine freie oder neue Spur darüber und behält seinen Anfang. Das gilt auch für eine längere Dauer, die du unter **Zeit** eintippst. Schließt der Magnet die Lücke, wandern Ton und Titel, die mit den Clips dahinter gruppiert sind, mit und bleiben synchron.
+- **Langsamere Clips schieben andere nicht mehr weg.** Passt ein Clip nicht mehr vor den nächsten, wandert er auf eine freie oder neue Spur darüber und behält seinen Anfang. Das gilt auch für eine längere Dauer, die du unter „Zeit“ eintippst. Schließt der Magnet die Lücke, wandern Ton und Titel, die mit den Clips dahinter gruppiert sind, mit und bleiben synchron.
 - Der Tempo-Regler wirkt schon beim Ziehen, als ein Rückgängig-Schritt und für alle ausgewählten Videos und Tonclips.
 - Mit Magnet lässt sich der Anfang des ersten Clips wieder nach links herausziehen.
 - Nach dem Teilen ist jede Seite einer Gruppe eine eigene Gruppe, sobald alle Clips, die über den Schnitt reichen, geteilt sind.

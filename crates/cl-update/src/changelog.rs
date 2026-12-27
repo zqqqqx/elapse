@@ -223,6 +223,31 @@ mod tests {
         assert_eq!(n.en[1].entries[0].title, "", "entry without bold title");
     }
 
+    /// Bug: bold names in the middle of a sentence stood in the window with their asterisks. It shows
+    /// a bold title at the start of an entry and plain text, nothing else. Older sections are out.
+    #[test]
+    fn the_newest_section_has_no_markup_the_window_cannot_show() {
+        let newest = parse(CHANGELOG).into_iter().find_map(|n| n.version);
+        let mut on = false;
+        for raw in CHANGELOG.lines() {
+            if let Some(h) = raw.strip_prefix("## ") {
+                let version = heading(h).0;
+                on = version.is_none() || version == newest;
+                continue;
+            }
+            let t = raw.trim();
+            if !on || t.is_empty() || t.starts_with("### ") || group_title(t).is_some() {
+                continue;
+            }
+            // nested lists would run into the sentence, other lines would be missing
+            let item = raw.strip_prefix("- ").unwrap_or_else(|| panic!("not an entry of its own: {raw}"));
+            let e = entry(item);
+            for s in [&e.title, &e.text] {
+                assert!(!s.contains(['*', '`', '[', ']', '<', '>']) && !s.contains("__") && !s.contains("://"), "shown as typed: {s}");
+            }
+        }
+    }
+
     #[test]
     fn missing_language_falls_back() {
         let n = &parse("## 1.0.0\n### English\n**New**\n- **A.** b\n")[0];
