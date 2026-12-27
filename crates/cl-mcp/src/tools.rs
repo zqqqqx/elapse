@@ -3,7 +3,7 @@
 use crate::activity::Kind;
 use crate::edit::{self, Snap};
 use crate::jobs::{Job, MAX_WAIT};
-use crate::{sense, sound};
+use crate::{requests, sense, sound};
 use crate::{check, guide, picture, McpServer, Out, ToolErr, ToolResult};
 use cl_core::*;
 use serde_json::{json, Map, Value};
@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::result::Result;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// An undo label as shown: without its translator context („Relink media~one“ → „Relink media“)
 pub(crate) fn shown(label: &str) -> &str {
@@ -19,6 +20,9 @@ pub(crate) fn shown(label: &str) -> &str {
 
 /// An answer much longer than this no longer fits into the context of the usual clients
 const MAX_TEXT: usize = 45_000;
+
+/// For what an answer can do without: wait this long for the project at most
+const GLANCE: Duration = Duration::from_millis(500);
 
 fn num(v: &Value, key: &str) -> Option<f64> {
     v.get(key).and_then(Value::as_f64)
@@ -481,6 +485,7 @@ pub(crate) fn list(read_only: bool) -> Vec<Value> {
             let mut schema = (t.schema)();
             if t.write {
                 schema["properties"]["expected_revision"] = json!({ "type": "integer", "description": "Refuse if the project changed since this revision (e.g. by the user)" });
+                schema["properties"]["request_id"] = json!({ "type": "string", "description": "Send one with every write: a new UUID for each change. If the answer got lost, send the same call with the same request_id: it is not done twice, you get the first result. Without one, read the timeline before you repeat a write" });
             }
             json!({
                 "name": t.name,
@@ -831,7 +836,23 @@ impl McpServer {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Document> {
-        self.doc.lock().unwrap_or_else(|e| e.into_inner())
+        let t = Instant::now();
+        let d = self.doc.lock().unwrap_or_else(|e| e.into_inner());
+        crate::slow("waited for the project", t, GLANCE);
+        d
+    }
+
+    /// The project if it is free within `wait`, for answers that must not hang on whoever holds it
+    pub(crate) fn lock_within(&self, wait: Duration) -> Option<std::sync::MutexGuard<'_, Document>> {
+        let until = Instant::now() + wait;
+        loop {
+            match self.doc.try_lock() {
+                Ok(d) => return Some(d),
+                Err(std::sync::TryLockError::Poisoned(e)) => return Some(e.into_inner()),
+                Err(_) if Instant::now() >= until => return None,
+                Err(_) => std::thread::sleep(Duration::from_millis(2)),
+            }
+        }
     }
 
     fn fonts(&self) -> picture::Fonts {
@@ -859,6 +880,7 @@ impl McpServer {
     }
 
     fn write<T>(&self, mut d: std::sync::MutexGuard<'_, Document>, label: Option<&str>, f: impl FnOnce(&mut Document, &OpSource) -> cl_core::Result<T>) -> Result<T, ToolErr> {
+        self.still_on()?;
         let src = OpSource::Mcp(self.client_name());
         let before = layout(d.project());
         let r = match label {
@@ -866,7 +888,22 @@ impl McpServer {
             None => d.transaction(|d| f(d, &src))?,
         };
         self.know(before, &d);
+        self.wrote(&d);
         Ok(r)
+    }
+
+    /// Refuse once the server was stopped: a call still waiting would change the project with rights
+    /// the user has taken back since.
+    fn still_on(&self) -> Result<(), ToolErr> {
+        if self.stop.load(Ordering::Relaxed) {
+            return err("The MCP interface was switched off or restarted. Nothing was done.");
+        }
+        Ok(())
+    }
+
+    /// Remember what the answer says about the project, while it is still the state after the write
+    fn wrote(&self, d: &Document) {
+        *self.wrote.lock().unwrap_or_else(|e| e.into_inner()) = Some((d.revision(), d.project().duration()));
     }
 
     fn session(&self) -> std::sync::MutexGuard<'_, crate::Session> {
@@ -897,10 +934,11 @@ impl McpServer {
         Ok(())
     }
 
-    /// Tell the client what the user did in the window since its last call.
+    /// Tell the client what the user did in the window since its last call. While the project is
+    /// taken, the next answer tells it.
     fn news(&self, o: &mut Out) {
         let user: Vec<String> = {
-            let d = self.lock();
+            let Some(d) = self.lock_within(GLANCE) else { return };
             let mut s = self.session();
             let last = s.last.replace(std::time::SystemTime::now());
             let new = |e: &&cl_core::HistoryEntry| last.is_some_and(|l| e.at > l);
@@ -924,7 +962,10 @@ impl McpServer {
     }
 
     pub(crate) fn call_tool(&self, name: &str, a: &Value) -> ToolResult {
-        let mut r = self.call_quietly(name, a);
+        let t = Instant::now();
+        let mut r = self.call_in_time(name, a);
+        let waits = TOOLS.iter().any(|t| t.name == name && (t.schema)()["properties"].get("wait").is_some());
+        crate::slow(name, t, Duration::from_secs_f64(3.0 + if waits { wait_secs(a) } else { 0.0 }));
         if let Ok(o) = &mut r {
             // asked again at the end: the user may have taken the permission back while a job ran
             if let Some(what) = o.private {
@@ -933,6 +974,85 @@ impl McpServer {
             self.news(o);
         }
         r
+    }
+
+    /// The answer, or a job number if the work takes longer or the project stays taken: a client
+    /// that gives up waiting would not know whether its change was made. (A precaution: what made
+    /// clients report timeouts is not known.)
+    fn call_in_time(&self, name: &str, a: &Value) -> ToolResult {
+        let tool = TOOLS.iter().find(|t| t.name == name).ok_or_else(|| ToolErr(format!("Unknown tool: {name}")))?;
+        // these need no project and wait on their own
+        if matches!(name, "job_status" | "cancel_job" | "work_in_background") {
+            return self.call_quietly(name, a);
+        }
+        // a tool with a `wait` answers after it by itself, with the number of its own job
+        let own = (tool.schema)()["properties"].get("wait").is_some();
+        let wait = if own { Duration::from_secs_f64(wait_secs(a)) + self.patience / 5 } else { self.patience };
+        let start = |notes: Arc<requests::Notes>| {
+            let (mut me, a) = (self.clone(), a.clone());
+            me.wrote = Default::default();
+            let job = Job::start(tool.name, move |job| {
+                let doc = me.lock().id();
+                notes.doc.store(doc, Ordering::Relaxed);
+                job.doc.store(doc, Ordering::Relaxed);
+                // canceled while the project was taken: do not begin any more
+                if job.cancelled() {
+                    return Err("Canceled".into());
+                }
+                let o = me.call_quietly(tool.name, &a).map_err(|e| e.0)?;
+                if o.value["status"] == "running" {
+                    *job.then.lock().unwrap() = o.value["job_id"].as_u64().and_then(|n| me.jobs.get(n).ok());
+                }
+                if a.get("request_id").is_some() {
+                    notes.bytes.store(o.value.to_string().len(), Ordering::Relaxed);
+                }
+                Ok(o)
+            })?;
+            // an export changes no project
+            if tool.write && tool.kind != Kind::Export {
+                self.jobs.watch(&job);
+            }
+            Ok(job)
+        };
+        let Some(id) = requests::id(a)?.filter(|_| tool.write) else {
+            let job = start(Default::default())?;
+            return self.placed(&job, self.jobs.answer(&job, wait, false), false);
+        };
+        let doc = self.lock_within(GLANCE).map(|d| d.id());
+        let (job, again) = self.requests.claim(id, name, a, doc, start)?;
+        let mut o = self.placed(&job, self.jobs.answer(&job, wait, again), false)?;
+        if again && o.value["status"] != "running" {
+            if let Some(v) = o.value.as_object_mut() {
+                v.insert("already_done".into(), json!(true));
+                // not `note`: the first result may have one of its own
+                v.insert("may_be_undone".into(), json!("Done by the first call with this request_id, not again now. It may have been undone since: read list_timeline before you build on it."));
+            }
+        }
+        Ok(o)
+    }
+
+    /// `r`, the answer of `job`, marked if another project was opened since the job began: its times
+    /// and clips are not those of the open one. `kept`: it can be asked for again, so while the
+    /// project is taken and nobody can tell, better later than unmarked.
+    fn placed(&self, job: &Job, r: ToolResult, kept: bool) -> ToolResult {
+        const OTHER: &str = "This job ran in the project that was open when it began; another one was opened since. Its times, clips and changes do not belong to the project open now: read list_timeline. Files it wrote are there.";
+        let ran_on = job.doc.load(Ordering::Relaxed);
+        if ran_on == 0 {
+            return r;
+        }
+        let running = r.as_ref().is_ok_and(|o| o.value["status"] == "running");
+        match (self.lock_within(GLANCE).map(|d| d.id()), r) {
+            (Some(now), r) if now == ran_on => r,
+            (None, r) if running || !kept => r,
+            (None, _) => err("The job has ended, but the project is busy, so it is not certain that the job ran in it. The result is kept; ask again with the same job_id."),
+            (Some(_), Ok(mut o)) => {
+                if let Some(v) = o.value.as_object_mut() {
+                    v.insert("other_project".into(), json!(OTHER));
+                }
+                Ok(o)
+            }
+            (Some(_), Err(ToolErr(e))) => err(format!("{e} ({OTHER})")),
+        }
     }
 
     fn call_quietly(&self, name: &str, a: &Value) -> ToolResult {
@@ -945,6 +1065,9 @@ impl McpServer {
         }
         if tool.write && self.closed.load(Ordering::Relaxed) {
             return err("No project open");
+        }
+        if tool.write {
+            self.still_on()?;
         }
         // asking for a job is not an action of its own: the display follows the job itself
         if matches!(name, "job_status" | "cancel_job" | "work_in_background") {
@@ -983,9 +1106,10 @@ impl McpServer {
             }
             if tool.write {
                 let d = self.lock();
-                let after = d.project().duration();
+                // someone else may have changed more since the write
+                let (revision, after) = self.wrote.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_else(|| (d.revision(), d.project().duration()));
                 if let Some(v) = o.value.as_object_mut() {
-                    v.insert("revision".into(), json!(d.revision()));
+                    v.insert("revision".into(), json!(revision));
                     v.insert("project_duration".into(), json!(after.as_secs_f64()));
                 }
                 // the display follows the clip to its new place; a new clip is only known now
@@ -1365,6 +1489,7 @@ impl McpServer {
                     d.undo_own(own)?
                 };
                 self.know(before, &d);
+                self.wrote(&d);
                 Ok(json!({ "undone": shown(&label) }).into())
             }
             "redo" => {
@@ -1381,9 +1506,14 @@ impl McpServer {
                     }
                 };
                 self.know(before, &d);
+                self.wrote(&d);
                 Ok(json!({ "redone": shown(&label) }).into())
             }
-            "job_status" => self.jobs.status(job_id(a)?, wait_secs(a)),
+            "job_status" => {
+                let id = job_id(a)?;
+                let job = self.jobs.get(id)?;
+                self.placed(&job, self.jobs.status(id, wait_secs(a)), true)
+            }
             "cancel_job" => Ok(json!({ "state": self.jobs.cancel(job_id(a)?)? }).into()),
             "cut_ranges" => self.cut_ranges(a),
             "export" => self.export(a),

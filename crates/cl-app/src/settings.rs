@@ -465,6 +465,7 @@ impl App {
         }
         let token = self.settings.mcp_token.clone();
         let mut srv = cl_mcp::McpServer::new(self.doc.clone(), Some(self.fonts.clone()));
+        srv.remember(&self.mcp_memory);
         srv.read_only = self.settings.mcp_read_only;
         srv.models = Some(paths::models_dir());
         srv.generated = Some(paths::generated_dir());
@@ -1374,6 +1375,30 @@ mod tests {
             let again = start(port).map(|a| a.port);
             assert_eq!(again.ok(), Some(port), "port free right after stopping");
         }
+    }
+
+    /// Bug: switching to another port or token forgot which writes were done, so a repeated one was
+    /// done twice.
+    #[test]
+    fn a_restarted_mcp_server_knows_the_requests_before() {
+        use std::io::{Read, Write};
+        let mut app = crate::saving::tests::test_app();
+        app.set_doc(cl_core::Project::new("t"));
+        app.screen = crate::app::Screen::Editor;
+        app.settings.mcp_port = 0;
+        let mut write = || {
+            app.start_mcp();
+            let m = app.mcp.as_ref().unwrap();
+            let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"add_text","arguments":{"text":"a","start":0,"duration":2,"request_id":"one"}}}"#;
+            let mut c = std::net::TcpStream::connect(("127.0.0.1", m.port)).unwrap();
+            c.set_read_timeout(Some(std::time::Duration::from_secs(20))).unwrap();
+            write!(c, "POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\n\r\n{body}", m.token, body.len()).unwrap();
+            let mut r = String::new();
+            c.read_to_string(&mut r).unwrap();
+            assert!(r.contains(r#""isError":false"#), "{r}");
+            (r.contains(r#""already_done":true"#), app.doc.lock().unwrap().project().timeline.tracks.iter().map(|t| t.clips.len()).sum::<usize>())
+        };
+        assert_eq!((write(), write()), ((false, 1), (true, 1)));
     }
 
     #[test]

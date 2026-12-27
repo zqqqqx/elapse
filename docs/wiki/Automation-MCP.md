@@ -37,6 +37,8 @@ While a client is working, a violet playhead marked **Agent** shows where it is 
 
 **In the background.** Tell the agent in its program to work in the background, and timeline, playhead and player stay where you are; only the marks in the timeline show what it does. The agent offers this by itself when it notices that you are editing too. While you do, your view stays put anyway, Ctrl+Z takes back your own steps and keeps the agent's, and the agent reads the timeline again before it cuts at places you have moved. If both of you changed the same clip, use the history to go back.
 
+**When an answer gets lost.** An agent can name each change with a `request_id`. If it then repeats the call with the same name, Elapse does not make the change twice but returns the first result. Elapse remembers this until you close it. Work that takes long answers with a job number, which the agent uses to ask for the result.
+
 Changes made over MCP are ordinary edit steps: they appear in the history and <kbd>Ctrl</kbd>+<kbd>Z</kbd> takes them back.
 
 ## Without a window

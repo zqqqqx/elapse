@@ -13,6 +13,7 @@ cl-export.workspace = true
 cl-analyze.workspace = true
 cl-fx.workspace = true
 serde_json.workspace = true
+log = "0.4"
 uuid.workspace = true
 tempfile.workspace = true
 # pictures for the client (`look_at`, `overview`); both are in the build through cl-app and egui

@@ -11,6 +11,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 pub mod activity;
 mod check;
@@ -18,11 +19,14 @@ mod edit;
 mod guide;
 mod jobs;
 mod picture;
+mod requests;
 mod sense;
 mod sound;
 mod tools;
 #[cfg(test)]
 mod flow_tests;
+#[cfg(test)]
+mod transport_tests;
 
 use cl_core::*;
 use serde_json::{json, Value};
@@ -52,6 +56,34 @@ pub struct McpServer {
     jobs: Arc<jobs::Jobs>,
     cache: Arc<sense::Cache>,
     session: Arc<Mutex<Session>>,
+    requests: Arc<requests::Requests>,
+    /// Set once this server is stopped: what still arrives or waits is refused
+    stop: Arc<AtomicBool>,
+    /// Revision and length of the project right after the write of the running call
+    wrote: Arc<Mutex<Option<(u64, Time)>>>,
+    /// A call answers after this long at the latest, with a job number if it is not done (tools
+    /// with a `wait` of their own: after that and a little more)
+    patience: Duration,
+}
+
+/// What must outlive a restart of the server inside the app (other port, new token, read-only
+/// switched): job numbers and the writes named with a `request_id`. Gone when the app ends.
+#[derive(Clone, Default)]
+pub struct Memory {
+    jobs: Arc<jobs::Jobs>,
+    requests: Arc<requests::Requests>,
+}
+
+/// The changes still running at the end of the headless mode get this long before the last save
+const LAST_WRITES: Duration = Duration::from_secs(10);
+
+/// A line in the log if `what` took longer than `limit`, to explain a client's timeouts afterwards.
+/// Never what a call is about: no arguments, names or paths.
+pub(crate) fn slow(what: &str, since: Instant, limit: Duration) {
+    let t = since.elapsed();
+    if t > limit {
+        log::warn!(target: "mcp", "{what}: {} ms", t.as_millis());
+    }
 }
 
 /// What the client knows about the project, to notice what the user does in between
@@ -110,8 +142,17 @@ impl McpServer {
             jobs: Default::default(),
             cache: Default::default(),
             session: Default::default(),
+            requests: Default::default(),
+            stop: Default::default(),
+            wrote: Default::default(),
+            patience: Duration::from_secs(10),
             client: Arc::new(Mutex::new("unknown".into())),
         }
+    }
+
+    /// Go on with the jobs and requests of the server before (see [`Memory`]).
+    pub fn remember(&mut self, m: &Memory) {
+        (self.jobs, self.requests) = (m.jobs.clone(), m.requests.clone());
     }
 
     pub fn client_name(&self) -> String {
@@ -126,7 +167,19 @@ impl McpServer {
             if batch.is_empty() {
                 return Some(invalid());
             }
-            let out: Vec<Value> = batch.into_iter().filter_map(|m| self.handle(m)).collect();
+            // the calls of a batch run one after the other and are answered together: after a while
+            // the rest is refused, or the client gives up and does not know what was done
+            let until = Instant::now() + self.patience * 2;
+            let out: Vec<Value> = batch
+                .into_iter()
+                .filter_map(|m| {
+                    if m["method"] == "tools/call" && m.get("id").is_some() && Instant::now() > until {
+                        let text = "Not done: the calls before it in this batch took too long. Send it again on its own.";
+                        return Some(json!({ "jsonrpc": "2.0", "id": m["id"], "result": { "content": [{ "type": "text", "text": text }], "isError": true } }));
+                    }
+                    self.handle(m)
+                })
+                .collect();
             return (!out.is_empty()).then_some(Value::Array(out));
         }
         if !msg.is_object() {
@@ -199,7 +252,9 @@ impl McpServer {
             ]})),
             "resources/read" => {
                 let uri = params.get("uri").and_then(Value::as_str).unwrap_or("");
-                let doc = self.doc.lock().unwrap();
+                let Some(doc) = self.lock_within(self.patience) else {
+                    return Some(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": "The project is busy, try again" } }));
+                };
                 let text = match uri {
                     "project://current" => Some(doc.project().to_json()),
                     "project://timeline" => Some(tools::timeline_json(doc.project(), None, None).to_string()),
@@ -227,12 +282,21 @@ impl McpServer {
     }
 
     /// Line-based JSON-RPC over stdin/stdout (MCP transport `stdio`).
-    /// `after` runs after every message (headless mode saves there).
+    /// `after` runs after every message (headless mode saves there). Returns once the changes still
+    /// running are done ([`LAST_WRITES`] at most), so that the last save has them.
     pub fn serve_stdio(&self, mut after: impl FnMut()) -> std::io::Result<()> {
         self.serve(std::io::stdin().lock(), std::io::stdout().lock(), &mut after)
     }
 
-    fn serve(&self, input: impl BufRead, mut stdout: impl Write, after: &mut dyn FnMut()) -> std::io::Result<()> {
+    fn serve(&self, input: impl BufRead, stdout: impl Write, after: &mut dyn FnMut()) -> std::io::Result<()> {
+        let r = self.serve_lines(input, stdout, after);
+        if !self.jobs.settle(LAST_WRITES) {
+            log::warn!(target: "mcp", "a change was still running at the end");
+        }
+        r
+    }
+
+    fn serve_lines(&self, input: impl BufRead, mut stdout: impl Write, after: &mut dyn FnMut()) -> std::io::Result<()> {
         for line in input.lines() {
             let line = line?;
             if line.trim().is_empty() {
@@ -270,7 +334,7 @@ impl McpServer {
     /// Like [`serve_http`](Self::serve_http), but ends as soon as `stop` is set
     /// (the port is then free immediately).
     pub fn serve_http_until(
-        self,
+        mut self,
         port: u16,
         token: String,
         stop: Arc<AtomicBool>,
@@ -289,18 +353,27 @@ impl McpServer {
         };
         listener.set_nonblocking(true)?;
         let addr = listener.local_addr()?;
+        self.stop = stop.clone();
         let handle = std::thread::Builder::new()
             .name("cl-mcp-http".into())
             .spawn(move || {
+                let (mut turn, mut failing) = (Instant::now(), false);
                 while !stop.load(Ordering::Relaxed) {
+                    slow("no client was accepted for", turn, Duration::from_secs(1));
+                    turn = Instant::now();
                     match listener.accept() {
                         Ok((stream, _)) => {
+                            failing = false;
                             let _ = stream.set_nonblocking(false);
                             let srv = self.clone();
                             let token = token.clone();
-                            std::thread::spawn(move || {
+                            // no thread to be had: this client is turned away, the next one is served
+                            let r = std::thread::Builder::new().name("cl-mcp-call".into()).spawn(move || {
+                                slow("a connection waited for its thread", turn, Duration::from_secs(1));
                                 let end = stream.try_clone();
-                                let _ = srv.http_connection(stream, &token);
+                                if let Err(e) = srv.http_connection(stream, &token) {
+                                    slow(&format!("connection ended without an answer ({:?})", e.kind()), turn, Duration::from_secs(1));
+                                }
                                 // close in order: first FIN, then wait (bounded) until the
                                 // client closes – closing immediately occasionally delivered RST under load
                                 // instead of the already sent response
@@ -309,11 +382,20 @@ impl McpServer {
                                     let _ = std::io::copy(&mut (&s).take(64 * 1024), &mut std::io::sink());
                                 }
                             });
+                            if let Err(e) = r {
+                                log::warn!(target: "mcp", "no thread for a connection: {:?}", e.kind());
+                            }
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                             std::thread::sleep(std::time::Duration::from_millis(40))
                         }
-                        Err(_) => std::thread::sleep(std::time::Duration::from_millis(40)),
+                        Err(e) => {
+                            // once per series, not 25 times a second
+                            if !std::mem::replace(&mut failing, true) {
+                                log::warn!(target: "mcp", "accepting failed: {:?}", e.kind());
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(40))
+                        }
                     }
                 }
                 self.jobs.cancel_all();
@@ -322,6 +404,7 @@ impl McpServer {
     }
 
     fn http_connection(&self, stream: TcpStream, token: &str) -> std::io::Result<()> {
+        let came = Instant::now();
         stream.set_read_timeout(Some(std::time::Duration::from_secs(30)))?;
         let mut reader = BufReader::new(stream.try_clone()?);
         let mut out = stream;
@@ -333,7 +416,7 @@ impl McpServer {
         let (method, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
         let (mut len, mut auth, mut origin, mut host) =
             (0usize, String::new(), None::<String>, String::new());
-        let mut complete = false;
+        let (mut complete, mut encoding, mut expects) = (false, None::<String>, false);
         loop {
             let mut h = String::new();
             if head.read_line(&mut h)? == 0 {
@@ -349,6 +432,8 @@ impl McpServer {
                     "authorization" => auth = v.trim().to_string(),
                     "origin" => origin = Some(v.trim().to_string()),
                     "host" => host = v.trim().to_ascii_lowercase(),
+                    "transfer-encoding" => encoding = Some(v.trim().to_ascii_lowercase()),
+                    "expect" => expects = v.trim().eq_ignore_ascii_case("100-continue"),
                     _ => {}
                 }
             }
@@ -363,7 +448,10 @@ impl McpServer {
         // if the server closes with unread data, the system sends RST instead of FIN, and a
         // client that sends header and body separately sees a connection reset instead of 401/403.
         let mut fail = |out: &mut TcpStream, status: &str, body: &str| -> std::io::Result<()> {
-            let _ = std::io::copy(&mut (&mut reader).take(len.min(8 * 1024 * 1024) as u64), &mut std::io::sink());
+            // whoever asked first (`Expect`) has not sent it and waits for this very answer
+            if !expects {
+                let _ = std::io::copy(&mut (&mut reader).take(len.min(MAX_BODY) as u64), &mut std::io::sink());
+            }
             reply(out, status, body)
         };
         // protection against DNS rebinding: Host and Origin must be exactly localhost.
@@ -388,13 +476,49 @@ impl McpServer {
                 r#"{"error":"POST only"}"#,
             );
         }
-        if len > 8 * 1024 * 1024 {
+        if len > MAX_BODY {
             return reply(&mut out, "413 Payload Too Large", "{}");
         }
-        let mut body = vec![0; len];
-        reader.read_exact(&mut body)?;
+        if encoding.as_ref().is_some_and(|e| e != "chunked") {
+            return reply(&mut out, "501 Not Implemented", r#"{"error":"transfer-encoding"}"#);
+        }
+        // two lengths that may differ
+        if encoding.is_some() && len > 0 {
+            return reply(&mut out, "400 Bad Request", r#"{"error":"length"}"#);
+        }
+        if expects {
+            out.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
+        }
+        let body = if encoding.is_some() {
+            read_chunked(&mut reader)
+        } else {
+            let mut b = vec![0; len];
+            reader.read_exact(&mut b).map(|_| b)
+        };
+        let body = match body {
+            Ok(b) => b,
+            Err(e) => {
+                let status = match e.kind() {
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => "408 Request Timeout",
+                    std::io::ErrorKind::FileTooLarge => "413 Payload Too Large",
+                    _ => "400 Bad Request",
+                };
+                return reply(&mut out, status, r#"{"error":"body"}"#);
+            }
+        };
+        slow("a request took to arrive", came, Duration::from_secs(1));
+        // stopped while it was arriving: token and rights may be old ones
+        if self.stop.load(Ordering::Relaxed) {
+            return reply(&mut out, "503 Service Unavailable", r#"{"error":"stopped"}"#);
+        }
+        let answer = |v: Value| {
+            let id = v.get("id").cloned().unwrap_or(Value::Null);
+            // a panic would close the connection without a word
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.handle(v)))
+                .unwrap_or_else(|_| Some(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32603, "message": "Internal error" } })))
+        };
         match serde_json::from_slice::<Value>(&body) {
-            Ok(v) => match self.handle(v) {
+            Ok(v) => match answer(v) {
                 Some(r) => reply(&mut out, "200 OK", &r.to_string()),
                 None => write!(
                     out,
@@ -407,6 +531,49 @@ impl McpServer {
                 &json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":e.to_string()}})
                     .to_string(),
             ),
+        }
+    }
+}
+
+/// Largest request body
+const MAX_BODY: usize = 8 * 1024 * 1024;
+
+/// Body in pieces (`Transfer-Encoding: chunked`), as clients send it that do not know its length
+fn read_chunked(r: &mut impl BufRead) -> std::io::Result<Vec<u8>> {
+    fn bad() -> std::io::Error {
+        std::io::ErrorKind::InvalidData.into()
+    }
+    fn line(r: &mut impl BufRead) -> std::io::Result<String> {
+        let mut l = String::new();
+        r.take(4096).read_line(&mut l)?;
+        if l.ends_with('\n') { Ok(l.trim().to_string()) } else { Err(bad()) }
+    }
+    let mut body = Vec::new();
+    loop {
+        let l = line(r)?;
+        let size = l.split(';').next().unwrap_or("").trim();
+        if size.is_empty() || !size.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(bad());
+        }
+        // too large for a number is too large anyway
+        let n = usize::from_str_radix(size, 16).unwrap_or(usize::MAX);
+        if n > MAX_BODY - body.len() {
+            return Err(std::io::ErrorKind::FileTooLarge.into());
+        }
+        if n == 0 {
+            // headers may follow; they end with an empty line
+            for _ in 0..64 {
+                if line(r)?.is_empty() {
+                    return Ok(body);
+                }
+            }
+            return Err(bad());
+        }
+        let at = body.len();
+        body.resize(at + n, 0);
+        r.read_exact(&mut body[at..])?;
+        if !line(r)?.is_empty() {
+            return Err(bad());
         }
     }
 }
@@ -444,14 +611,14 @@ mod tests {
     use super::*;
     use crate::tools::{shown, TOOLS};
 
-    fn server() -> McpServer {
+    pub(crate) fn server() -> McpServer {
         McpServer::new(
             Arc::new(Mutex::new(Document::new(Project::new("MCP-Test")))),
             None,
         )
     }
 
-    fn call(s: &McpServer, name: &str, args: Value) -> Value {
+    pub(crate) fn call(s: &McpServer, name: &str, args: Value) -> Value {
         let r = s.handle(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}})).unwrap();
         r["result"].clone()
     }
@@ -622,14 +789,14 @@ mod tests {
     }
 
     /// HTTP endpoint for one test; stopped (port freed, thread joined) when dropped, also on panic.
-    struct Http {
-        addr: SocketAddr,
+    pub(crate) struct Http {
+        pub addr: SocketAddr,
         stop: Arc<AtomicBool>,
         thread: Option<std::thread::JoinHandle<()>>,
     }
 
     impl Http {
-        fn start(s: McpServer) -> Self {
+        pub fn start(s: McpServer) -> Self {
             let stop = Arc::new(AtomicBool::new(false));
             let (addr, t) = s.serve_http_until(0, "secret".into(), stop.clone()).unwrap();
             Self { addr, stop, thread: Some(t) }
@@ -646,14 +813,14 @@ mod tests {
     }
 
     /// Client socket with a read timeout: a server that never answers fails the test instead of hanging it.
-    fn connect(addr: SocketAddr) -> TcpStream {
+    pub(crate) fn connect(addr: SocketAddr) -> TcpStream {
         let c = TcpStream::connect(addr).unwrap();
         c.set_read_timeout(Some(std::time::Duration::from_secs(20))).unwrap();
         c
     }
 
     /// Everything until the server closes; a reset counts as the end, a timeout fails.
-    fn read_reply(c: &mut TcpStream) -> String {
+    pub(crate) fn read_reply(c: &mut TcpStream) -> String {
         let mut s = String::new();
         if let Err(e) = c.read_to_string(&mut s) {
             let timeout = matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut);
@@ -662,7 +829,7 @@ mod tests {
         s
     }
 
-    fn http(addr: SocketAddr, raw: &[u8]) -> String {
+    pub(crate) fn http(addr: SocketAddr, raw: &[u8]) -> String {
         let mut c = connect(addr);
         let _ = c.write_all(raw);
         let _ = c.shutdown(std::net::Shutdown::Write);

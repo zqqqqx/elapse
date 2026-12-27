@@ -871,6 +871,7 @@ dependencies = [
  "cl-fx",
  "cl-media",
  "image",
+ "log",
  "serde_json",
  "tempfile",
  "uuid",

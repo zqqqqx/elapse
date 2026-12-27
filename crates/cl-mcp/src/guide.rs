@@ -13,7 +13,7 @@ Rules: times are seconds on the timeline (floats, exact to the microsecond); raw
 A cut moves everything after it, so never reuse times or clip lists from before a cut: read them again. \
 Never guess what is said or shown, listen or look. Every write is one undo step; undo takes back only MCP steps. \
 The user may edit at the same time; results then carry user_edited. Offer them to work in the background (work_in_background), and do so when asked: their view stays still. \
-Slow tools answer with a job_id after about 20 s: call job_status until the result is there, never start the same work twice.";
+A call that takes long answers with a job_id (after 10 s, tools with a 'wait' after that, 20 s by default): call job_status until the result is there, never start the same work twice. Send a new request_id (a UUID) with every write: if the answer got lost, repeat the call with the same one and it is not done twice. If you sent none, read the timeline before you repeat a write.";
 
 /// (name, text)
 pub const TOPICS: &[(&str, &str)] = &[

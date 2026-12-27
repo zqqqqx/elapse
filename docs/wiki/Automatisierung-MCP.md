@@ -37,6 +37,8 @@ Solange ein Client arbeitet, zeigt ein violetter Abspielkopf mit der Aufschrift 
 
 **Im Hintergrund.** Sag dem Agenten in seinem Programm, dass er im Hintergrund arbeiten soll, dann bleiben Zeitleiste, Abspielkopf und Player bei dir; nur die Markierungen in der Zeitleiste zeigen, was er tut. Der Agent bietet das von sich aus an, wenn er merkt, dass du auch schneidest. Solange du das tust, bleibt deine Ansicht ohnehin stehen, Strg+Z nimmt deine eigenen Schritte zurück und lässt die des Agenten stehen, und der Agent liest die Zeitleiste neu, bevor er an Stellen schneidet, die du verschoben hast. Habt ihr beide denselben Clip geändert, geh über den Verlauf zurück.
 
+**Wenn eine Antwort verloren geht.** Ein Agent kann jeder Änderung mit `request_id` einen Namen geben. Wiederholt er den Aufruf mit demselben Namen, macht Elapse die Änderung nicht zweimal, sondern gibt das erste Ergebnis zurück. Das merkt sich Elapse, bis du es schließt. Arbeiten, die lange dauern, antworten mit einer Auftragsnummer, mit der der Agent nach dem Ergebnis fragt.
+
 Änderungen über MCP sind ganz normale Bearbeitungsschritte: Sie erscheinen im Verlauf, und <kbd>Strg</kbd>+<kbd>Z</kbd> nimmt sie zurück.
 
 ## Ohne Fenster

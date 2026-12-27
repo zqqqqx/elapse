@@ -94,7 +94,9 @@ The app can be controlled by MCP clients (scripts, tools):
 scenes, loudness; analyses run on the source files, are cached in source time and handed out in
 timeline time), `edit.rs` (where a cut falls, ripple with fades as one undo step), `check.rs`
 (findings at each cut), `picture.rs` (frames, overview), `jobs.rs` (long work in the background: a
-call answers after 25 s at the latest, with a job number if need be), `guide.rs` (what a client is
+call answers after 10 s at the latest, with a job number if need be; tools with a `wait` of up to 25 s
+after about 28 s), `requests.rs` (writes named with a `request_id` are done once; the list outlives a
+restart of the server, not of the app), `guide.rs` (what a client is
 told; its op examples are tested against `EditOp`), `activity.rs` (live feed for the app).
 
 Rules: the document lock is never held during an analysis or render; every write is one history step
