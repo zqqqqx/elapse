@@ -36,6 +36,7 @@
 - A word wider than a whole line is now split in the export too instead of running out of the picture. Words that fit on a line of their own stay whole.
 - In the preview, tall fonts and text with changed line spacing now sit in the middle of their line and inside their box.
 - Arabic letters are now joined in the preview, too. Hebrew and Arabic with emoji, numbers or brackets show the words in the right order there, and accents written as separate characters keep the font of their letter.
+- On macOS, Hebrew and Arabic are no longer exported back to front.
 - Agents that use Elapse without its window now have the included fonts such as Anton.
 
 ### Deutsch
@@ -51,6 +52,7 @@
 - Ein Wort, das breiter als eine ganze Zeile ist, wird jetzt auch im Export geteilt, statt aus dem Bild zu laufen. Wörter, die in eine eigene Zeile passen, bleiben ganz.
 - In der Vorschau sitzen hohe Schriften und Text mit geändertem Zeilenabstand jetzt mittig in ihrer Zeile und in ihrem Kasten.
 - Arabische Buchstaben sind jetzt auch in der Vorschau verbunden. Hebräisch und Arabisch mit Emojis, Zahlen oder Klammern zeigen die Wörter dort in der richtigen Reihenfolge, und einzeln geschriebene Akzente behalten die Schrift ihres Buchstabens.
+- Auf macOS werden Hebräisch und Arabisch nicht mehr in verkehrter Reihenfolge exportiert.
 - Agenten, die Elapse ohne Fenster nutzen, haben jetzt die mitgelieferten Schriften wie Anton.
 
 ## 0.31.0 – 2026-12-27

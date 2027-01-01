@@ -373,6 +373,17 @@ const HLG_TO_SDR: &str = "zscale=t=bt709:p=bt709:m=bt709:r=tv,format=yuv420p10le
 /// off by `mobius` above 70 % so SDR colours stay as they are.
 const PQ_TO_SDR: &str = "zscale=t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,tonemap=mobius:param=0.7:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p10le";
 
+/// Does `drawtext` put right-to-left text in order by itself? Only if FFmpeg was built with FriBidi: the
+/// one for macOS is not, and has no `text_shaping`. Asked once.
+pub fn drawtext_turns() -> bool {
+    static TURNS: OnceLock<bool> = OnceLock::new();
+    *TURNS.get_or_init(|| {
+        ffmpeg_command()
+            .and_then(|mut c| Ok(c.args(["-hide_banner", "-h", "filter=drawtext"]).stdin(Stdio::null()).output()?))
+            .map_or(true, |o| String::from_utf8_lossy(&o.stdout).contains("text_shaping"))
+    })
+}
+
 /// Filters this FFmpeg has (`-filters`), asked once.
 fn has_filter(name: &str) -> bool {
     static LIST: OnceLock<String> = OnceLock::new();

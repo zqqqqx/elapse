@@ -720,7 +720,7 @@ fn text_sprite(ctx: &mut Ctx, c: &Clip, st: &TextStyle) -> Result<Option<Sprite>
             // make room. Not where they could end up on the left.
             let room = if !joined && cl_fonts::text::has_space(&faces[face]) { "  " } else { "" };
             let write = |name: String, r: std::ops::Range<usize>| -> Result<String> {
-                std::fs::write(ctx.workdir.join(&name), cl_fonts::text::drawn(&line.glyphs[r]) + room)?;
+                std::fs::write(ctx.workdir.join(&name), cl_fonts::text::drawn(&line.glyphs[r], cl_media::drawtext_turns()) + room)?;
                 Ok(name)
             };
             if glyphs.iter().any(|g| !blank(g.ch)) {

@@ -113,15 +113,18 @@ fn turned(c: char) -> char {
 
 /// Letters of one font and direction as text for `drawtext`. It turns right-to-left letters around by
 /// itself, but takes every line for a left-to-right one: spaces and brackets at the ends need a
-/// direction mark beside them, signs without letters are turned here.
-pub fn drawn(run: &[Glyph]) -> String {
+/// direction mark beside them, signs without letters are turned here. `turns`: false for an FFmpeg that
+/// can't turn letters around (`cl_media::drawtext_turns`); it gets them as they stand from left to right.
+pub fn drawn(run: &[Glyph], turns: bool) -> String {
     let logical = run.iter().map(|g| g.ch);
     if run.iter().all(|g| !g.rtl) {
         logical.collect()
-    } else if run.iter().any(|g| right_to_left(g.ch)) {
+    } else if turns && run.iter().any(|g| right_to_left(g.ch)) {
         ['\u{200F}'].into_iter().chain(logical).chain(['\u{200F}']).collect()
     } else {
-        run.iter().rev().map(|g| g.look).collect()
+        // accents stay behind their letter; the later letters of a ligature are already in its first one
+        let letters: Vec<&[Glyph]> = run.chunk_by(|_, g| joins(g.ch)).collect();
+        letters.into_iter().rev().flatten().filter(|g| g.look != ' ' || g.ch == ' ').map(|g| g.look).collect()
     }
 }
 
@@ -536,7 +539,8 @@ mod tests {
     fn inter_comes_first_and_others_fill_its_gaps() {
         let f = faces(None);
         assert_eq!(f[0].name, INTER);
-        let l = layout(&f, "a😀\u{FE0F}b", None);
+        // a rocket: the system font of Linux has faces like 😀 itself
+        let l = layout(&f, "a🚀\u{FE0F}b", None);
         let g = &l.lines[0].glyphs;
         assert_eq!(g.iter().map(|g| f[g.face].name.as_str()).collect::<Vec<_>>(), [INTER, "text:emoji", INTER]);
         assert_eq!(g.iter().map(|g| g.at).collect::<Vec<_>>(), [0, 1, 8]);
@@ -652,6 +656,21 @@ mod tests {
         // no such letter in the font: letter and accent together from the same other one
         let g = &layout(&f, "x\u{323}", None).lines[0].glyphs;
         assert!(g.iter().all(|x| x.face == g[0].face && (x.x - g[0].x) < x.w.max(g[0].w) + 0.01), "{g:?}");
+    }
+
+    /// An FFmpeg without FriBidi (macOS) draws what it gets from left to right: Hebrew came out mirrored
+    #[test]
+    fn right_to_left_text_is_turned_here_if_ffmpeg_cannot() {
+        let run = |t: &str| {
+            let g = |(at, ch)| Glyph { at, ch, look: turned(ch), face: 0, x: 0.0, w: 0.0, shift: (0.0, 0.0), first: true, rtl: true };
+            t.char_indices().map(g).collect::<Vec<_>>()
+        };
+        assert_eq!(drawn(&run("(אב) ג"), true), "\u{200F}(אב) ג\u{200F}");
+        assert_eq!(drawn(&run("(אב) ג"), false).chars().collect::<Vec<_>>(), ['ג', ' ', '(', 'ב', 'א', ')']);
+        // the point stays behind its letter, the second half of a ligature is left out
+        let mut l = run("א\u{5B8}ב\u{5D2}");
+        l[3].look = ' ';
+        assert_eq!(drawn(&l, false).chars().collect::<Vec<_>>(), ['ב', 'א', '\u{5B8}']);
     }
 
     /// Arabic letters drawn one by one look joined, a ligature is drawn once
