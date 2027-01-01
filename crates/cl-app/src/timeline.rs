@@ -1265,17 +1265,21 @@ fn clip_visible(cr: Rect, view: Rect) -> bool {
 const TINY_PX: f32 = 3.0;
 /// Minimum width of a clip or bar (px) so it stays visible when far zoomed out
 const BAR_MIN: f32 = 1.5;
-/// Gap (px) drawn at the end of every clip, so clips that touch are told apart. Display only:
-/// hits, trimming, snapping and times use the real end.
-const CLIP_GAP: f32 = 2.0;
 
-/// Visible area of the clip whose real area is `cr`. The start stays, film strip and waveform hang
-/// on it. The gap is whole physical pixels, so it keeps its width while scrolling; narrow clips give
-/// up at most about a quarter, those shown as plain bars nothing.
-fn shown_rect(cr: Rect, ppp: f32) -> Rect {
+/// Visible area of the clip whose real area is `cr`, with `AppSettings::clip_gap` left free at its
+/// end. Display only: hits, trimming, snapping and times use the real end. The start stays, film strip
+/// and waveform hang on it. The gap is whole physical pixels, so it keeps its width while scrolling;
+/// narrow clips give up at most about a quarter, those shown as plain bars nothing.
+fn shown_rect(cr: Rect, gap: f32, ppp: f32) -> Rect {
     let w = cr.width();
-    let gap = if w < TINY_PX { 0.0 } else { round_px((w * 0.25).min(CLIP_GAP), ppp) };
+    let gap = if w < TINY_PX { 0.0 } else { round_px((w * 0.25).min(gap), ppp) };
     Rect::from_min_max(cr.min, pos2(cr.right() - gap, cr.bottom()))
+}
+
+/// Corners of a clip: square on the sides where it joins its neighbour without a gap.
+fn clip_corners(left: bool, right: bool) -> egui::CornerRadius {
+    let r = |joined: bool| if joined { 0 } else { theme::R_CTRL as u8 };
+    egui::CornerRadius { nw: r(left), sw: r(left), ne: r(right), se: r(right) }
 }
 
 /// Height of the waveform at the bottom of a video clip whose picture area is `body_h` high: at most
@@ -2975,6 +2979,7 @@ impl App {
         let lanes_clip = Rect::from_min_max(pos2(x0, lanes.top()), rect.max);
         let p = painter.with_clip_rect(lanes_clip);
         let mut waves = WaveMeshes { map: std::mem::take(&mut self.timeline.cache.waves), tess: None };
+        let clip_gap = self.settings.clip_gap;
         let fast = theme::anim(theme::MOTION_FAST);
         let glides = std::mem::take(&mut self.timeline.motion.glides);
         let born = std::mem::take(&mut self.timeline.motion.born);
@@ -2989,19 +2994,22 @@ impl App {
             if !clip_visible(cr, lanes_clip) {
                 continue;
             }
-            let (end, cr) = (cr.right(), shown_rect(cr, ui.ctx().pixels_per_point()));
+            let (end, cr) = (cr.right(), shown_rect(cr, clip_gap, ui.ctx().pixels_per_point()));
             let mut q = p.clone();
             q.multiply_opacity(fade_alpha((now_s - g.t0) as f32, fast, false));
             let rooms = clip_rooms(cr, lanes_clip, false);
             let mut h = make_head(ui.ctx(), &mut self.timeline.cache.kern, &g.clip, &self.project, None);
             let labels = head_galleys(&mut h, ui.ctx(), rooms.1, rooms.2);
-            self.draw_clip(&q, &g.clip, &g.track, cr, end, lanes_clip, rect.right(), x0, false, false, rooms.0, labels, None);
+            self.draw_clip(&q, &g.clip, &g.track, cr, end, lanes_clip, rect.right(), x0, false, false, (false, false), rooms.0, labels, None);
         }
         for row in rows.iter().filter(|r| r.track != REC_ROW) {
             let tr = &tracks[row.track];
             // far zoomed out: very narrow clips as plain bars, neighbours merged
             let mut bar: Option<(Rect, Color32)> = None;
-            for c0 in &tr.clips {
+            // in its own place, not dragged or gliding
+            let rests = |c: &Clip| !ghost.contains_key(&c.id) && !glides.contains_key(&c.id);
+            let meet = |a: &Clip, b: &Clip| clip_gap <= 0.0 && a.end() == b.start && rests(a) && rests(b);
+            for (i, c0) in tr.clips.iter().enumerate() {
                 let (mut s, mut e) = (c0.start.as_secs_f64(), c0.end().as_secs_f64());
                 let mut r = row.rect;
                 let mut is_ghost = false;
@@ -3036,7 +3044,11 @@ impl App {
                     p.rect_filled(b, 1.0, col);
                 }
                 // from here on `cr` is the visible area, `end` the real end of the clip
-                let (end, cr) = (cr.right(), shown_rect(cr, ui.ctx().pixels_per_point()));
+                let (end, cr) = (cr.right(), shown_rect(cr, clip_gap, ui.ctx().pixels_per_point()));
+                let joined = (
+                    i > 0 && meet(&tr.clips[i - 1], c0),
+                    tr.clips.get(i + 1).is_some_and(|n| meet(c0, n)),
+                );
                 let live = self.live.as_ref().is_some_and(|l| l.id == c0.id);
                 let missing = matches!(&c0.content, ClipContent::Media { media, .. } if self.timeline.cache.missing.contains(media));
                 let rooms = clip_rooms(cr, lanes_clip, missing);
@@ -3087,7 +3099,8 @@ impl App {
                     }
                     None => &p,
                 };
-                self.draw_clip(pc, &c, tr, cr, end, lanes_clip, rect.right(), x0, is_ghost, missing, rooms.0, labels, w);
+                let round = clip_corners(joined.0, joined.1);
+                self.draw_clip(pc, &c, tr, cr, end, lanes_clip, rect.right(), x0, is_ghost, missing, joined, rooms.0, labels, w);
                 self.proxy_line(ctx, pc, &c, cr);
                 self.compound_line(pc, &c, cr);
                 self.agent_glow(pc, cr, c.id, now_s);
@@ -3151,18 +3164,18 @@ impl App {
                 if hovered_clip == Some(c.id) && !sel {
                     p.rect_stroke(
                         cr,
-                        theme::R_CTRL,
+                        round,
                         Stroke::new(1.0_f32, Color32::from_white_alpha(90)),
                         egui::StrokeKind::Inside,
                     );
                 }
                 if replace_clip == Some(c.id) {
-                    p.rect_filled(cr, theme::R_CTRL, theme::ACCENT().gamma_multiply(0.3));
+                    p.rect_filled(cr, round, theme::ACCENT().gamma_multiply(0.3));
                 }
                 if drop_clip == Some(c.id) {
                     p.rect_stroke(
                         cr,
-                        theme::R_CTRL,
+                        round,
                         Stroke::new(2.0_f32, theme::ACCENT()),
                         egui::StrokeKind::Inside,
                     );
@@ -3170,7 +3183,7 @@ impl App {
                 if sel {
                     p.rect_stroke(
                         cr,
-                        theme::R_CTRL,
+                        round,
                         Stroke::new(
                             if self.selected == Some(c.id) {
                                 2.0_f32
@@ -3747,6 +3760,7 @@ impl App {
         x0: f32,
         ghost: bool,
         missing: bool,
+        joined: (bool, bool),
         head_x: f32,
         (head, body_text): (Option<std::sync::Arc<egui::Galley>>, Option<std::sync::Arc<egui::Galley>>),
         waves: Option<&mut WaveMeshes>,
@@ -3760,7 +3774,8 @@ impl App {
         if ghost {
             col = col.gamma_multiply(0.85);
         }
-        p.rect_filled(cr, theme::R_CTRL, col);
+        let round = clip_corners(joined.0, joined.1);
+        p.rect_filled(cr, round, col);
         let band = Rect::from_min_max(
             cr.min,
             pos2(cr.right(), (cr.top() + BAND_H).min(cr.bottom())),
@@ -3768,7 +3783,7 @@ impl App {
         if c.group.is_some() {
             p.rect_stroke(
                 cr.shrink(0.5),
-                theme::R_CTRL,
+                round,
                 Stroke::new(1.0_f32, Color32::from_white_alpha(140)),
                 egui::StrokeKind::Inside,
             );
@@ -3777,12 +3792,7 @@ impl App {
             // colour label as a head band
             p.rect_filled(
                 band,
-                egui::CornerRadius {
-                    nw: theme::R_CTRL as u8,
-                    ne: theme::R_CTRL as u8,
-                    sw: 0,
-                    se: 0,
-                },
+                egui::CornerRadius { sw: 0, se: 0, ..round },
                 crate::navigate::marker_color(l).gamma_multiply(0.85),
             );
         }
@@ -3943,12 +3953,7 @@ impl App {
         // title band
         p.rect_filled(
             band,
-            egui::CornerRadius {
-                nw: theme::R_CTRL as u8,
-                ne: theme::R_CTRL as u8,
-                sw: 0,
-                se: 0,
-            },
+            egui::CornerRadius { sw: 0, se: 0, ..round },
             Color32::from_black_alpha(80),
         );
         if missing {
@@ -3991,7 +3996,12 @@ impl App {
         }
         // locked and hidden tracks darkened
         if tr.locked || tr.hidden {
-            p.rect_filled(cr, theme::R_CTRL, Color32::from_black_alpha(110));
+            p.rect_filled(cr, round, Color32::from_black_alpha(110));
+        }
+        // the cut between joined clips: one physical pixel, otherwise clips of one colour look like one
+        if joined.0 {
+            let line = Rect::from_min_size(cr.min, vec2(1.0 / p.ctx().pixels_per_point(), cr.height()));
+            p.rect_filled(line, 0.0, Color32::from_black_alpha(110));
         }
     }
 
@@ -5193,22 +5203,23 @@ mod tests {
     #[test]
     fn shown_clip_ends_before_the_next_one() {
         let r = |a: f32, w: f32| Rect::from_min_max(pos2(a, 0.0), pos2(a + w, 10.0));
-        assert_eq!(shown_rect(r(10.0, 100.0), 1.0), r(10.0, 98.0));
+        assert_eq!(shown_rect(r(10.0, 100.0), 2.0, 1.0), r(10.0, 98.0));
+        assert_eq!(shown_rect(r(10.0, 100.0), 0.0, 1.0), r(10.0, 100.0), "no gap set: full length");
         // whole physical pixels at every scaling, the same wherever the clip lies
         for ppp in [1.0, 1.25, 1.5, 1.75, 2.0] {
-            let px = (100.0 - shown_rect(r(0.0, 100.0), ppp).width()) * ppp;
+            let px = (100.0 - shown_rect(r(0.0, 100.0), 2.0, ppp).width()) * ppp;
             assert!((px - px.round()).abs() < 1e-3 && px >= 2.0, "{px} px at {ppp}");
             // from the narrowest clip on: starts in place, stays visible, never wider than it is
             let mut w = BAR_MIN;
             while w < 40.0 {
-                let s = shown_rect(r(7.3, w), ppp);
+                let s = shown_rect(r(7.3, w), 2.0, ppp);
                 assert_eq!(s.min, r(7.3, w).min);
                 assert!(s.width() >= BAR_MIN - 1e-3 && s.width() <= w + 1e-3, "{w} px -> {} at {ppp}", s.width());
                 assert!(w < TINY_PX + 0.1 || s.right() < r(7.3, w).right(), "{w} px has a gap at {ppp}");
                 w += 0.1;
             }
         }
-        assert_eq!(shown_rect(r(10.0, 2.0), 1.0), r(10.0, 2.0), "plain bars merge, no gap");
+        assert_eq!(shown_rect(r(10.0, 2.0), 2.0, 1.0), r(10.0, 2.0), "plain bars merge, no gap");
     }
 
     #[test]
@@ -5219,9 +5230,9 @@ mod tests {
         assert_eq!([0.7, 1.0, 1.5, 2.2].map(|f| h(ROW_H, f)), [3.1, 6.4, 11.8, 18.0]);
     }
 
-    /// Drawn frame: two touching clips show the gap, and the cached waveform follows the track height
+    /// Drawn frame: touching clips are flush and square where they meet unless a gap is set, and the cached waveform follows the track height
     #[test]
-    fn touching_clips_are_drawn_apart_and_waveform_follows_height() {
+    fn touching_clips_follow_the_gap_setting_and_waveform_follows_height() {
         let ctx = egui::Context::default();
         let mut app = crate::saving::tests::test_app_with(ctx.clone());
         let m = MediaRef {
@@ -5241,9 +5252,10 @@ mod tests {
         let mut p = Project::new("Gap");
         let mut t = Track::new(TrackKind::Video);
         t.main = true;
-        for i in 0..2 {
+        // the first two touch, the third follows after a real gap of 1 s
+        for start in [0.0, 3.0, 7.0] {
             let content = ClipContent::Media { media: m.id, kind: MediaKind::Video };
-            t.clips.push(Clip::new(content, Time::from_secs_f64(i as f64 * 3.0), Time::from_secs_f64(3.0)));
+            t.clips.push(Clip::new(content, Time::from_secs_f64(start), Time::from_secs_f64(3.0)));
         }
         let (track, first) = (t.id, t.clips[0].id);
         app.waves.insert((m.id, 0), vec![1.0; 60 * WAVE_PER_SEC as usize]);
@@ -5263,23 +5275,34 @@ mod tests {
                 app.sync_project();
             }
             let col = theme::clip_color(TrackKind::Video);
-            let mut clips: Vec<Rect> = out.unwrap().shapes.iter().filter_map(|s| match &s.shape {
-                egui::Shape::Rect(r) if r.fill == col && r.rect.height() > BAND_H => Some(r.rect),
+            let mut clips: Vec<(Rect, egui::CornerRadius)> = out.unwrap().shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.fill == col && r.rect.height() > BAND_H => Some((r.rect, r.corner_radius)),
                 _ => None,
             }).collect();
-            clips.sort_by(|a, b| a.left().total_cmp(&b.left()));
+            clips.sort_by(|a, b| a.0.left().total_cmp(&b.0.left()));
             (clips, app.timeline.cache.waves[&first].1.calc_bounds().height())
+        };
+        let check = |app: &App, clips: &[(Rect, egui::CornerRadius)], gap: f32, joined: [(bool, bool); 3]| {
+            let pps = app.timeline.pps;
+            assert_eq!(clips.len(), 3, "{clips:?}");
+            for (i, start) in [0.0, 3.0, 7.0].into_iter().enumerate() {
+                let (r, round) = clips[i];
+                assert!((r.left() - clips[0].0.left() - start * pps).abs() < 0.01, "starts stay in place: {clips:?}");
+                assert!((r.width() - (3.0 * pps - gap)).abs() < 0.01, "gap {gap}: {clips:?}");
+                assert_eq!(round, clip_corners(joined[i].0, joined[i].1), "gap {gap}, clip {i}");
+            }
         };
         let mut waves = Vec::new();
         for height in [1.0, 1.5, 2.2] {
             app.apply(EditOp::SetTrackView { track, collapsed: false, height });
             app.sync_project();
             let (clips, wave) = settle(&mut app);
-            assert_eq!(clips.len(), 2, "{clips:?}");
-            assert!((clips[1].left() - clips[0].right() - CLIP_GAP).abs() < 0.01, "{clips:?}");
-            assert!((clips[1].left() - clips[0].left() - 3.0 * app.timeline.pps).abs() < 0.01, "starts stay in place");
+            check(&app, &clips, 0.0, [(false, true), (true, false), (false, false)]);
             waves.push(wave);
         }
+        app.settings.clip_gap = 2.0;
+        let (clips, _) = settle(&mut app);
+        check(&app, &clips, 2.0, [(false, false); 3]);
         // up to 1 px of smoothing at the ends of the bars
         for (w, want) in waves.iter().zip([13.0, 21.6, 33.6]) {
             assert!((w - want).abs() <= 1.5, "{waves:?}");

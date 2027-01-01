@@ -43,6 +43,8 @@ pub struct AppSettings {
     pub close_to_home: bool,
     /// Horizontal scrollbar under the timeline tracks
     pub timeline_scrollbar: bool,
+    /// Gap (px) the timeline draws between clips that touch; 0 = flush
+    pub clip_gap: f32,
     pub image_duration: f32,
     pub text_duration: f32,
     pub transition_duration: f32,
@@ -159,6 +161,7 @@ impl Default for AppSettings {
             start_on_home: true,
             close_to_home: false,
             timeline_scrollbar: true,
+            clip_gap: 0.0,
             image_duration: 5.0,
             text_duration: 3.0,
             transition_duration: 0.5,
@@ -295,6 +298,7 @@ impl AppSettings {
         let c = |v: f32, lo: f32, hi: f32, d: f32| if v.is_finite() { v.clamp(lo, hi) } else { d };
         let d = Self::default();
         self.ui_scale = c(self.ui_scale, 0.6, 2.0, d.ui_scale);
+        self.clip_gap = c(self.clip_gap, 0.0, 6.0, d.clip_gap);
         self.image_duration = c(self.image_duration, 0.5, 30.0, d.image_duration);
         self.text_duration = c(self.text_duration, 0.5, 30.0, d.text_duration);
         self.transition_duration = c(self.transition_duration, 0.1, 3.0, d.transition_duration);
@@ -355,6 +359,7 @@ impl AppSettings {
                 self.start_on_home = d.start_on_home;
                 self.close_to_home = d.close_to_home;
                 self.timeline_scrollbar = d.timeline_scrollbar;
+                self.clip_gap = d.clip_gap;
                 self.layout = d.layout;
                 self.layout_locked = d.layout_locked;
             }
@@ -846,6 +851,12 @@ impl App {
                     theme::apply(&ctx);
                 }
                 widgets::toggle_row(ui, "Scrollbar in the timeline", &mut self.settings.timeline_scrollbar);
+                theme::row(ui, "Clip gap", |ui| {
+                    let mut v = self.settings.clip_gap;
+                    if Slider::new(&mut v, 0.0..=6.0).suffix(" px").decimals(0).default(0.0).show(ui).changed {
+                        self.settings.clip_gap = v.round();
+                    }
+                });
                 theme::row(ui, "Interface", |ui| {
                     let mut v = self.settings.ui_scale;
                     let e = Slider::new(&mut v, 0.6..=2.0)
@@ -1469,7 +1480,7 @@ mod tests {
     #[test]
     fn odd_settings_files_are_sanitized() {
         let mut s: AppSettings = serde_json::from_str(
-            r#"{"lang":"en","unbekannt":{"x":[1,2]},"ui_scale":99,"image_duration":-3,"text_duration":1e30,
+            r#"{"lang":"en","unbekannt":{"x":[1,2]},"ui_scale":99,"clip_gap":50,"image_duration":-3,"text_duration":1e30,
                 "transition_duration":0,"anim_duration":1e-9,"backup_minutes":0,"backup_keep":999999,
                 "new_rate":{"num":30,"den":0},"proxy_h":0}"#,
         )
@@ -1478,6 +1489,7 @@ mod tests {
         s.sanitize();
         assert_eq!((s.ui_scale, s.image_duration, s.text_duration), (2.0, 0.5, 30.0));
         assert_eq!((s.transition_duration, s.anim_duration), (0.1, 0.1));
+        assert_eq!(s.clip_gap, 6.0);
         assert_eq!((s.backup_minutes, s.backup_keep), (1, 500));
         assert_eq!(s.new_fps, cl_core::Rational::new(30, 1), "frame rate with denominator 0");
         assert_eq!(s.proxy_h, 540);
@@ -1512,6 +1524,7 @@ mod tests {
             s.accent = "#FF0000".into();
             s.signal = "blue".into();
             s.ui_scale = 1.4;
+            s.clip_gap = 3.0;
             s.layout.assets_right = true;
             s.layout_locked = true;
             s.backup_keep = 7;

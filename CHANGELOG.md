@@ -10,6 +10,7 @@
 **New**
 
 **Improved**
+- **Touching clips sit flush again.** The timeline no longer draws a small gap between clips that touch. If you want one, set it under Settings → General → Clip gap.
 
 **Fixed**
 
@@ -18,6 +19,7 @@
 **Neu**
 
 **Verbessert**
+- **Aneinanderliegende Clips schließen wieder bündig ab.** Die Zeitleiste zeichnet keine kleine Lücke mehr zwischen Clips, die sich berühren. Wenn du eine möchtest, stellst du sie unter Einstellungen → Allgemein → Clip-Abstand ein.
 
 **Behoben**
 

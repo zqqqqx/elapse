@@ -37,6 +37,7 @@ Proxys, Vorschaubilder und Projektbilder. **Cache leeren** schafft Platz; alles 
 - **Akzentfarbe:** die Farbe von Schaltflächen, Auswahl und Abspielkopf.
 - **Anordnung:** wo Medien, Player und Inspektor sitzen. **Zeitleiste über die ganze Breite** zieht die Zeitleiste unter alle anderen.
 - **Scrollleiste in der Zeitleiste:** die schmale Leiste am unteren Rand der Zeitleiste. Standardmäßig an.
+- **Clip-Abstand:** wie viel Platz die Zeitleiste zwischen Clips zeichnet, die sich berühren, 0 bis 6 Pixel. Standardmäßig 0, dann schließen sie bündig ab. Nur Anzeige, dein Video ändert sich nicht.
 - **Oberfläche:** die Größe von allem, für kleine oder sehr große Bildschirme.
 - **Beim Start die Projektübersicht zeigen:** mit der Projektübersicht starten statt mit dem letzten Projekt.
 - **Beim Schließen zur Projektübersicht:** Das X des Fensters speichert das Projekt und öffnet die Projektübersicht, statt das Programm zu beenden. Ein zweites X beendet es.
