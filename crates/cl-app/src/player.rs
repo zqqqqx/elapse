@@ -3055,6 +3055,182 @@ mod transition_tests {
         }
     }
 
+    /// Coverage of a text by letters and box in the preview, drawn from the shapes and egui's font
+    /// atlas like the graphics card does (project pixels, `w`×`h`): (letters, box), 0–255 each
+    fn preview_ink(app: &mut App, st: &TextStyle, (w, h): (usize, usize)) -> (Vec<u8>, Option<[f32; 4]>) {
+        let ctx = egui::Context::default();
+        app.register_fonts(&ctx);
+        let _ = ctx.run(Default::default(), |_| {});
+        app.apply_pending_fonts(&ctx);
+        let out = ctx.run(egui::RawInput::default(), |ctx| {
+            let painter = egui::Painter::new(ctx.clone(), egui::LayerId::background(), Rect::from_min_size(pos2(0.0, 0.0), vec2(w as f32, h as f32)));
+            app.draw_text(&painter, st, pos2(w as f32 / 2.0, h as f32 / 2.0), 1.0, 0.0, 1.0, w as f32, None);
+        });
+        let atlas = ctx.fonts(|f| f.image());
+        let mut ink = vec![0u8; w * h];
+        let mut bg = None;
+        for s in &out.shapes {
+            match &s.shape {
+                egui::Shape::Path(p) => bg = Some([p.points[0].x, p.points[0].y, p.points[2].x, p.points[2].y]),
+                egui::Shape::Text(ts) => {
+                    for m in ts.galley.rows.iter().map(|r| &r.visuals.mesh) {
+                        for q in m.vertices.chunks_exact(4) {
+                            let (a, b) = (q[0], q[3]);
+                            for dy in 0..(b.pos.y - a.pos.y).round() as i32 {
+                                for dx in 0..(b.pos.x - a.pos.x).round() as i32 {
+                                    let (x, y) = ((ts.pos.x + a.pos.x).round() as i32 + dx, (ts.pos.y + a.pos.y).round() as i32 + dy);
+                                    if (0..w as i32).contains(&x) && (0..h as i32).contains(&y) {
+                                        let v = atlas.pixels[(a.uv.y as usize + dy as usize) * atlas.size[0] + a.uv.x as usize + dx as usize];
+                                        let o = &mut ink[y as usize * w + x as usize];
+                                        *o = (*o).max((v * 255.0) as u8);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        (ink, bg)
+    }
+
+    /// Bug (up to 0.31.0): text without a chosen font was Inter in the preview and Segoe UI in the
+    /// export, and the box around it had other rules, also with a chosen font. Both draw the same
+    /// letters in the same places now: compared are the pixels of the letters, their bounds and the box.
+    #[test]
+    fn text_and_box_match_the_export_pixel_by_pixel() {
+        if !cl_media::test_tools() {
+            return;
+        }
+        let mut app = crate::saving::tests::test_app();
+        // scripts the bundled fonts lack, in fonts of Windows
+        let mut scripts = Vec::new();
+        for (files, family, name, text) in [
+            (["Nirmala.ttc", "Nirmala.ttf"], "Nirmala UI", "Hindi", "हिन्दी में क्षत्रिय और मित्र हैं"),
+            (["Nirmala.ttc", "Nirmala.ttf"], "Nirmala UI", "Bengali", "বাংলা ক্ষুদ্র শ্রী"),
+            (["Nirmala.ttc", "Nirmala.ttf"], "Nirmala UI", "Tamil", "தமிழ் கொடு ஸ்ரீ"),
+            (["LeelawUI.ttf", "LeelawUI.ttf"], "Leelawadee UI", "Khmer and Thai", "ខ្មែរ ស្រី ที่นี่ น้ำ"),
+            (["malgun.ttf", "malgun.ttf"], "Malgun Gothic", "Korean apart", "\u{1112}\u{1161}\u{11AB}\u{1100}\u{116E}\u{11A8} 한국"),
+            (["arial.ttf", "arial.ttf"], "Arial", "Arabic", "مرحبا ✔ بالعالم 2026"),
+            (["arial.ttf", "arial.ttf"], "Arial", "Arabic, lam and alef", "السلام لا إسلام"),
+            (["segoeui.ttf", "segoeui.ttf"], "Segoe UI", "Arabic, lam and alef in halves", "السلام لا إسلام"),
+        ] {
+            match files.iter().map(|f| std::path::Path::new("C:/Windows/Fonts").join(f)).find(|f| f.is_file()) {
+                Some(f) => {
+                    app.fonts.lock().unwrap().import_file(&f).unwrap();
+                    scripts.push((name, family, text));
+                }
+                None if cfg!(windows) => panic!("{name}: {} is missing", files[0]),
+                None => eprintln!("{name}: skipped (no Windows fonts)"),
+            }
+        }
+        let fonts = app.font_files();
+        for (name, family, _) in &scripts {
+            assert!(fonts.contains_key(*family), "{name}: {family} not in {:?}", fonts.keys());
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (w, h) = (960usize, 540usize);
+        let base = TextStyle { size: 80.0, shadow: false, background: Some([0, 0, 160, 255]), ..Default::default() };
+        let named = |f: &str, t: &str| TextStyle { text: t.into(), font_family: Some(f.into()), ..base.clone() };
+        let plain = |t: &str| TextStyle { text: t.into(), ..base.clone() };
+        let mut cases = vec![
+            ("no font", plain("Halb AVATAR gy")),
+            ("arrows stay letters", plain("a -> b 3x4")),
+            ("Anton", named("Anton", "Halb Og")),
+            ("Pacifico", named("Pacifico", "Halb Og")),
+            ("missing font", named("No Such Font", "Halb Og")),
+            ("spacing", TextStyle { line_spacing: 1.6, ..plain("Eins\nZwei gy") }),
+            ("left", TextStyle { align: -1, ..plain("Eins\nZweimal gy") }),
+            ("right", TextStyle { align: 1, ..plain("Eins\nZweimal gy") }),
+            ("wrapped", plain("Ein langer Satz, der von selbst umbricht und drei Zeilen hat")),
+            ("one long word", plain("Donaudampfschifffahrtsgesellschaftskapitän")),
+            ("emoji", plain("Hi 😀 du ✔")),
+            ("emoji, Anton", named("Anton", "Hi 😀 du")),
+            ("Cyrillic and Greek", plain("Привет Ωμέγα")),
+            ("in no font", plain("A 漢字 B")),
+            ("bold", TextStyle { bold: true, ..plain("Halb gy") }),
+            ("Hebrew with emoji", plain("שלום 😀 עולם טוב")),
+            ("Hebrew with number and brackets", plain("שלום (עולם) 26!")),
+            ("Hebrew, colored word", {
+                let mut st = plain("שלום 😀 עולם טוב");
+                st.color_chars(7..11, Some([255, 255, 254, 255]));
+                st
+            }),
+            ("Hebrew with emoji and outline", TextStyle { outline: Some((4.0, [255, 255, 255, 255])), ..plain("שלום 😀 (עולם) טוב") }),
+            ("Hebrew after Latin", plain("abc 😀 שלום (עולם)")),
+            ("accents apart", named("Luckiest Guy", "Cafe\u{301} scho\u{308}n")),
+            ("accent the font can't join", plain("x\u{323}q\u{301} m")),
+            ("Halb gj, spacing 1", plain("Halb gj")),
+            ("Halb gj, spacing 0.7", TextStyle { line_spacing: 0.7, ..plain("Halb gj") }),
+            ("Halb gj, spacing 2", TextStyle { line_spacing: 2.0, ..plain("Halb gj") }),
+            ("two lines, spacing 0.7", TextStyle { line_spacing: 0.7, ..plain("Halb gj\nHalb gj") }),
+            ("two lines, spacing 2", TextStyle { line_spacing: 2.0, ..plain("Halb gj\nHalb gj") }),
+            ("Pacifico gj", named("Pacifico", "Halb gj")),
+            ("Pacifico gj, spacing 2", TextStyle { line_spacing: 2.0, ..named("Pacifico", "Halb gj") }),
+        ];
+        cases.extend(scripts.iter().map(|(name, family, text)| (*name, named(family, text))));
+        let mut at = std::collections::HashMap::new();
+        let far = |a: [f32; 4], b: [f32; 4]| (0..4).map(|i| (a[i] - b[i]).abs()).fold(0.0, f32::max);
+        let mut bad = Vec::new();
+        for (name, st) in cases {
+            let (pv, bg) = preview_ink(&mut app, &st, (w, h));
+            let mut p = text_project(&st);
+            (p.settings.width, p.settings.height) = (w as u32, h as u32);
+            let out = dir.path().join("t.mp4");
+            let r = |f: Option<&str>| f.and_then(|f| fonts.get(f).cloned());
+            let mut s = cl_export::ExportSettings::from_project(&p);
+            s.quality = cl_export::Quality::Higher;
+            let job = cl_export::build(&p, &s, &r, &out).unwrap();
+            cl_export::run(&job, std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)), |_| {}).unwrap();
+            let o = cl_media::ffmpeg_command().unwrap().args(["-v", "error", "-i"]).arg(&out).args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "-"]).output().unwrap();
+            assert_eq!(o.stdout.len(), w * h * 4);
+            // letters are white: red is only in them; blue is in letters and box
+            let ex: Vec<u8> = o.stdout.chunks_exact(4).map(|c| c[0]).collect();
+            let bounds = |on: &dyn Fn(usize) -> bool| {
+                let mut b = [f32::MAX, f32::MAX, 0.0f32, 0.0f32];
+                for i in (0..w * h).filter(|i| on(*i)) {
+                    let (x, y) = ((i % w) as f32, (i / w) as f32);
+                    b = [b[0].min(x), b[1].min(y), b[2].max(x + 1.0), b[3].max(y + 1.0)];
+                }
+                b
+            };
+            let (pi, ei) = (bounds(&|i| pv[i] > 110), bounds(&|i| ex[i] > 110));
+            let (pb, eb) = (bg.unwrap().map(|v| v.clamp(0.0, 960.0)), bounds(&|i| o.stdout[i * 4 + 2] > 80 && ex[i] < 20));
+            // letters: share of the ink that has none of the other side within 2 px
+            let near = |m: &[u8], i: usize| {
+                let (x, y) = ((i % w) as i32, (i / w) as i32);
+                (-2..=2).any(|dy| (-2..=2).any(|dx| (0..w as i32).contains(&(x + dx)) && (0..h as i32).contains(&(y + dy)) && m[((y + dy) * w as i32 + x + dx) as usize] > 60))
+            };
+            let alone = |a: &[u8], b: &[u8]| {
+                let ink: Vec<usize> = (0..w * h).filter(|i| a[*i] > 160).collect();
+                assert!(ink.len() > 500, "{name}: no text");
+                ink.iter().filter(|i| !near(b, **i)).count() as f32 / ink.len() as f32
+            };
+            let off = alone(&pv, &ex).max(alone(&ex, &pv));
+            let line = format!("{name}: letters {:.1} px, box {:.1} px, {:.1} % beside | preview {pi:?} {pb:?} export {ei:?} {eb:?}", far(pi, ei), far(pb, eb), off * 100.0);
+            eprintln!("{line}");
+            // a double print has no bounds of its own in `preview_ink`'s threshold: 1 px more
+            // hinting: FFmpeg stretches the thin tips of Arial's Arabic letters upwards
+            let top = if name.starts_with("Arabic") { 5.0 } else { 3.0 };
+            if (0..4).any(|i| (pi[i] - ei[i]).abs() > if i == 1 { top } else { 3.0 }) || far(pb, eb) > 2.0 || off > 0.01 {
+                bad.push(line);
+            }
+            if ei[1] < eb[1] || ei[3] > eb[3] || pi[1] < pb[1] || pi[3] > pb[3] {
+                bad.push(format!("{name}: letters hang out of the box, export {ei:?} {eb:?}"));
+            }
+            at.insert(name, (pi, ei));
+        }
+        // more or less space between lines moves a single line nowhere
+        for (a, b) in [("Halb gj, spacing 1", "Halb gj, spacing 0.7"), ("Halb gj, spacing 1", "Halb gj, spacing 2"), ("Pacifico gj", "Pacifico gj, spacing 2")] {
+            let (a, c) = (at[a], at[b]);
+            if far(a.0, c.0) > 1.0 || far(a.1, c.1) > 1.0 {
+                bad.push(format!("{b}: moved from {:?} to {:?}", a.1, c.1));
+            }
+        }
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
     /// Text shapes of the preview (320×180, scale 1) in drawing order
     fn preview_shapes(app: &App, st: &TextStyle) -> Vec<egui::epaint::TextShape> {
         let ctx = egui::Context::default();
@@ -3682,6 +3858,42 @@ fn player_bar_never_runs_under_the_play_button() {
     assert_eq!(timecode_size(200.0, 100.0), theme::FS_TITLE);
     assert_eq!(timecode_size(90.0, 100.0), theme::FS_UI, "narrow: smaller time");
     assert!(fits_beside(60.0, 40.0) && !fits_beside(42.0, 40.0));
+}
+
+/// Moves the letters egui has set (in lines as in `set`, one glyph per character) to their places from
+/// the shared layout; the top left corner of the text block is 0, 0.
+fn place_glyphs(galley: &egui::Galley, set: &cl_fonts::text::Layout, px: f32, pitch: f32, align: i8) -> std::sync::Arc<egui::Galley> {
+    let mut out = galley.clone();
+    let round = |v: f32| (v * galley.pixels_per_point).round() / galley.pixels_per_point;
+    let width = set.width * px;
+    out.mesh_bounds = Rect::NOTHING;
+    for (i, (row, line)) in out.rows.iter_mut().zip(&set.lines).enumerate() {
+        let left = match align {
+            a if a < 0 => 0.0,
+            a if a > 0 => width - line.width * px,
+            _ => (width - line.width * px) / 2.0,
+        };
+        let top = i as f32 * pitch;
+        let mut v = row.visuals.glyph_vertex_range.start;
+        for (g, to) in row.glyphs.iter_mut().zip(&line.glyphs) {
+            let pos = pos2(left + (to.x + to.shift.0) * px, top + pitch / 2.0 + (set.baselines[to.face] - to.shift.1) * px);
+            // letters without a picture (spaces) have no corners in the mesh
+            if g.uv_rect.min != g.uv_rect.max {
+                let by = |new: f32, old: f32, off: f32| round(new + off) - round(old + off);
+                let d = vec2(by(pos.x, g.pos.x, g.uv_rect.offset.x), by(pos.y, g.pos.y, g.uv_rect.offset.y));
+                for c in row.visuals.mesh.vertices.iter_mut().skip(v).take(4) {
+                    c.pos += d;
+                }
+                v += 4;
+            }
+            (g.pos, g.advance_width) = (pos, to.w * px);
+        }
+        row.rect = Rect::from_min_size(pos2(left, top), vec2(line.width * px, pitch));
+        row.visuals.mesh_bounds = row.visuals.mesh.calc_bounds();
+        out.mesh_bounds = out.mesh_bounds.union(row.visuals.mesh_bounds);
+    }
+    out.rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, pitch * set.lines.len() as f32));
+    std::sync::Arc::new(out)
 }
 
 impl App {
@@ -4708,79 +4920,77 @@ impl App {
     ) -> egui::Vec2 {
         let (txt, own) = st.shown();
         let px = (st.size * k).max(2.0);
-        let font = egui::FontId::new(px, self.font_family(st.font_family.as_deref()));
-        let wrap = if st.auto_wrap {
-            canvas_w * 0.9
-        } else {
-            f32::INFINITY
-        };
+        // fonts, line breaks and places of the letters: the same as in the export
+        let faces = self.text_faces(st.font_family.as_deref());
+        let set = cl_fonts::text::layout(&faces, &txt, st.auto_wrap.then_some(canvas_w * 0.9 / px));
+        let pitch = px * cl_fonts::text::LINE * st.line_spacing.max(0.5);
+        let families: Vec<egui::FontFamily> = faces.iter().map(|f| self.font_family(if f.name.starts_with("text:") { Some(&f.name) } else { st.font_family.as_deref() })).collect();
         let a = |c: [u8; 4]| crate::fx_mask::premultiplied([c[0], c[1], c[2], (c[3] as f32 * alpha) as u8]);
         // karaoke: byte range of the highlighted words and their colour
         let hi = st.karaoke.as_ref().zip(lit).and_then(|(kar, lit)| {
             let w = cl_core::word_ranges(&txt);
             Some((w.get(lit.start)?.start..w.get(lit.end - 1)?.end, a(kar.color)))
         });
-        // pieces of one color (whitespace shows none). All layers are laid out in the same pieces: there
-        // is no kerning between them, so outline and shadow would not lie under their letters
-        let mut runs: Vec<(std::ops::Range<usize>, Color32)> = Vec::new();
-        for ((at, ch), own) in txt.char_indices().zip(own) {
-            let col = match &hi {
-                Some((r, hc)) if r.contains(&at) => *hc,
-                _ => a(own.unwrap_or(st.color)),
-            };
-            let end = at + ch.len_utf8();
-            match runs.last_mut() {
-                Some((r, c)) if *c == col || ch.is_whitespace() => r.end = end,
-                _ => runs.push((at..end, col)),
+        let own: std::collections::HashMap<usize, [u8; 4]> = txt.char_indices().zip(own).filter_map(|((at, _), c)| Some((at, c?))).collect();
+        // pieces of one font and color (whitespace shows none)
+        let mut runs: Vec<(String, usize, Color32)> = Vec::new();
+        for (i, line) in set.lines.iter().enumerate() {
+            if i > 0 {
+                match runs.last_mut() {
+                    Some(r) => r.0.push('\n'),
+                    None => runs.push(("\n".into(), 0, a(st.color))),
+                }
+            }
+            for g in &line.glyphs {
+                let col = match &hi {
+                    Some((r, hc)) if r.contains(&g.at) => *hc,
+                    _ => a(own.get(&g.at).copied().unwrap_or(st.color)),
+                };
+                match runs.last_mut() {
+                    Some((t, f, c)) if *f == g.face && (*c == col || g.ch.is_whitespace()) => t.push(g.look),
+                    _ => runs.push((g.look.into(), g.face, col)),
+                }
             }
         }
+        let size = vec2(set.width * px, pitch * set.lines.len() as f32);
         // `all`: everything in one color (outline, shadow)
-        let job = |all: Option<Color32>| {
+        let lay = |all: Option<Color32>| {
             let mut j = egui::text::LayoutJob::default();
-            let fmt = |color| egui::TextFormat {
-                font_id: font.clone(),
-                color,
-                line_height: Some(px * 1.25 * st.line_spacing.max(0.5)),
-                italics: st.italic,
-                ..Default::default()
-            };
-            if runs.is_empty() {
-                j.append("", 0.0, fmt(a(st.color)));
+            for (t, f, col) in &runs {
+                let fmt = egui::TextFormat {
+                    font_id: egui::FontId::new(px * faces[*f].scale, families[*f].clone()),
+                    color: all.unwrap_or(*col),
+                    line_height: Some(pitch),
+                    italics: st.italic,
+                    ..Default::default()
+                };
+                j.append(t, 0.0, fmt);
             }
-            for (r, col) in &runs {
-                j.append(&txt[r.clone()], 0.0, fmt(all.unwrap_or(*col)));
-            }
-            j.wrap.max_width = wrap;
-            j.halign = match st.align {
-                x if x < 0 => egui::Align::LEFT,
-                x if x > 0 => egui::Align::RIGHT,
-                _ => egui::Align::Center,
-            };
-            j
+            j.wrap.max_width = f32::INFINITY;
+            place_glyphs(&p.layout_job(j), &set, px, pitch, st.align)
         };
-        let galley = p.layout_job(job(None));
-        let size = galley.size();
+        let galley = lay(None);
         let rot = |v: egui::Vec2| {
             let (s, c) = angle.sin_cos();
             vec2(v.x * c - v.y * s, v.x * s + v.y * c)
         };
-        // anchor point for TextShape: top left of the galley (with centre alignment the
-        // galley lies around x = 0)
-        let x_off = match st.align {
-            x if x < 0 => -size.x / 2.0,
-            x if x > 0 => size.x / 2.0,
-            _ => 0.0,
-        };
-        let anchor = center + rot(vec2(x_off, -size.y / 2.0));
+        let mut anchor = center + rot(-size / 2.0);
+        if angle == 0.0 {
+            // egui puts every print on whole pixels: from here the bold one is always equally far away
+            let ppp = p.ctx().pixels_per_point();
+            anchor = (anchor * ppp).round() / ppp;
+        }
         if let Some(bg) = st.background {
-            let pad = (px * 0.25).max(3.0);
+            let pad = cl_fonts::text::box_pad(px, k);
+            // tall fonts and tight lines: the letters reach out of the block
+            let over = set.over(pitch / px) * px;
             let pts: Vec<egui::Pos2> = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
                 .iter()
                 .map(|(sx, sy)| {
                     center
                         + rot(vec2(
-                            sx * (size.x / 2.0 + pad),
-                            sy * (size.y / 2.0 + pad * 0.6),
+                            sx * (size.x / 2.0 + pad.0),
+                            sy * (size.y / 2.0 + over + pad.1),
                         ))
                 })
                 .collect();
@@ -4799,7 +5009,7 @@ impl App {
             let total = sh.color[3] as f32 / 255.0 * alpha;
             let each = ((1.0 - (1.0 - total).powf(1.0 / n)) * 255.0).round() as u8;
             let [r, g, b, _] = sh.color;
-            let sg = p.layout_job(job(Some(crate::fx_mask::premultiplied([r, g, b, each]))));
+            let sg = lay(Some(crate::fx_mask::premultiplied([r, g, b, each])));
             for (ri, (radius, count)) in rings.into_iter().enumerate() {
                 for i in 0..count {
                     // the outer ring between the inner one's copies
@@ -4809,12 +5019,12 @@ impl App {
                 }
             }
         } else if st.shadow && (dx, dy) != (0, 0) {
-            let sg = p.layout_job(job(Some(a(sh.color))));
+            let sg = lay(Some(a(sh.color)));
             let off = rot(vec2(dx as f32, dy as f32) * k);
             p.add(egui::epaint::TextShape::new(anchor + off, sg, Color32::BLACK).with_angle(angle));
         }
         if let Some((w, col)) = st.outline {
-            let og = p.layout_job(job(Some(a(col))));
+            let og = lay(Some(a(col)));
             let r = (w * k).clamp(0.6, 12.0);
             for i in 0..12 {
                 let ang = i as f32 / 12.0 * std::f32::consts::TAU;
@@ -4828,12 +5038,11 @@ impl App {
                 );
             }
         }
-        p.add(egui::epaint::TextShape::new(anchor, galley, a(st.color)).with_angle(angle));
+        p.add(egui::epaint::TextShape::new(anchor, galley.clone(), a(st.color)).with_angle(angle));
         if st.bold {
             // imitate bold when the font has no bold face of its own
-            let g2 = p.layout_job(job(None));
             p.add(
-                egui::epaint::TextShape::new(anchor + rot(vec2(px * 0.03, 0.0)), g2, a(st.color))
+                egui::epaint::TextShape::new(anchor + rot(vec2(px * 0.03, 0.0)), galley, a(st.color))
                     .with_angle(angle),
             );
         }

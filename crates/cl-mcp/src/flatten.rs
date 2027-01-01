@@ -461,6 +461,7 @@ impl McpServer {
             if !plan.not_included.is_empty() {
                 v["not_included"] = json!(plan.not_included);
             }
+            crate::picture::note_missing(&mut v, &seen, &fonts, range);
             Ok(v.into())
         })
     }

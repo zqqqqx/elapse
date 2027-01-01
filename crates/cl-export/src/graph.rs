@@ -8,7 +8,7 @@ use std::path::Path;
 use cl_core::*;
 use cl_fx::{atempo_chain, fx_graph, piecewise_expr, speed_setpts, ChainOpts, Src};
 
-use crate::{default_font, f, ExportError, FontResolver, Result};
+use crate::{f, ExportError, FontResolver, Result};
 
 /// Filter graph under construction.
 pub(crate) struct Ctx<'a> {
@@ -618,49 +618,21 @@ fn crop_layer(ctx: &mut Ctx, input: &str, bw: u32, bh: u32, k: Crop) -> String {
 const ITALIC_SHEAR: f32 = 0.25;
 
 fn text_sprite(ctx: &mut Ctx, c: &Clip, st: &TextStyle) -> Result<Option<Sprite>> {
-    let Some((font_path, idx)) =
-        (ctx.fonts)(st.font_family.as_deref()).or_else(|| default_font().map(|p| (p, 0)))
-    else {
-        return Ok(None);
-    };
+    use cl_fonts::text::blank;
+    let faces = cl_fonts::text::faces((ctx.fonts)(st.font_family.as_deref()).as_ref());
     let n = ctx.label("t");
-    // one copy per font file, not per text clip (1000 subtitles × 15 MB font)
-    let key = font_path.to_string_lossy();
-    let h = key.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
-    let font_file = format!(
-        "font_{h:016x}.{}",
-        font_path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("ttf")
-    );
-    if !ctx.workdir.join(&font_file).is_file() {
-        std::fs::copy(&font_path, ctx.workdir.join(&font_file))?;
-    }
-    let data = std::fs::read(&font_path).unwrap_or_default();
     // project file/MCP can contain 1e6 (MCP sets at most 600)
     let size = st.size.clamp(1.0, 1000.0);
-    let (mut txt, colors) = st.shown();
-    // wrapping only changes whitespace: the other characters keep their order
-    let mut own = txt.chars().zip(colors).filter(|(ch, _)| !ch.is_whitespace()).map(|(_, col)| col).collect::<Vec<_>>().into_iter();
-    if st.auto_wrap {
-        txt = cl_fonts::wrap_text(
-            &data,
-            idx,
-            size,
-            &txt,
-            ctx.w as f32 * 0.9 / c.transform.scale.max(0.05),
-        );
-    }
-    let lines: Vec<&str> = txt.split('\n').collect();
-    let width = |l: &str| cl_fonts::text_width(&data, idx, size, l).unwrap_or(size * 0.6 * l.chars().count() as f32);
-    let tw = lines.iter().map(|l| width(l)).fold(0.0f32, f32::max);
-    let ls = st.line_spacing.max(0.5);
-    // line spacing like the preview (egui: line height 1.25 × size × line spacing)
-    let pitch = size * 1.25 * ls;
-    let (asc, desc) = cl_fonts::v_metrics(&data, idx, size).unwrap_or((size * 0.9, size * 0.25));
-    let block = pitch * lines.len() as f32;
-    let th = (size * 1.3 * ls * lines.len() as f32).max(block);
+    let (txt, colors) = st.shown();
+    let own: std::collections::HashMap<usize, [u8; 4]> = txt.char_indices().zip(colors).filter_map(|((at, _), col)| Some((at, col?))).collect();
+    // fonts, line breaks and places of the letters: the same as in the preview
+    let set = cl_fonts::text::layout(&faces, &txt, st.auto_wrap.then(|| ctx.w as f32 * 0.9 / c.transform.scale.max(0.05) / size));
+    let tw = set.width * size;
+    let pitch = size * cl_fonts::text::LINE * st.line_spacing.max(0.5);
+    let block = pitch * set.lines.len() as f32;
+    let base = pitch / 2.0 + set.baselines[0] * size;
+    // tall fonts and tight lines: the letters reach out of the block
+    let over = set.over(pitch / size) * size;
     let outline = st.outline.map(|o| o.0).unwrap_or(0.0);
     // like the preview: whole project pixels, then times the export scale (`drawtext` takes integers)
     let scale = ctx.scale;
@@ -677,12 +649,13 @@ fn text_sprite(ctx: &mut Ctx, c: &Clip, st: &TextStyle) -> Result<Option<Sprite>
     let soft = st.shadow_style.filter(|s| st.shadow && s.sigma() > 0.0);
     let sigma = soft.map_or(0.0, |s| s.sigma() * scale);
     let fade = (3.0 * sigma).ceil();
-    let pad = (size * 0.4 + outline * 2.0 + 8.0).ceil() + reach as f32 + fade;
+    let (box_x, box_y) = cl_fonts::text::box_pad(size, scale);
+    let pad = (size * 0.4 + outline * 2.0 + 8.0).ceil() + over.ceil() + reach as f32 + fade;
     // very long lines without wrap: limit the area (the rest is outside the image anyway)
     // italic: shearing needs room at the sides
-    let slant = if st.italic { ITALIC_SHEAR * th } else { 0.0 };
+    let slant = if st.italic { ITALIC_SHEAR * block } else { 0.0 };
     let lw = (((tw + pad * 2.0 + slant).ceil() as u32 + 1) & !1).min(8192);
-    let lh = (((th + pad * 2.0).ceil() as u32 + 1) & !1).min(8192);
+    let lh = (((block + pad * 2.0).ceil() as u32 + 1) & !1).min(8192);
     let (lwf, lhf) = (lw as f32, lh as f32);
     let rgba = |c: [u8; 4]| {
         format!(
@@ -695,61 +668,98 @@ fn text_sprite(ctx: &mut Ctx, c: &Clip, st: &TextStyle) -> Result<Option<Sprite>
     };
     // every line with its own drawtext at a self-computed baseline: FFmpeg 8.1 draws a
     // line break in `textfile` as a box (and shifts the line), and `y_align=baseline`
-    // does not depend on the letters of the line. Lines centered in the block, font centered in the line.
+    // does not depend on the letters of the line. Lines centered in the block.
     let top = lhf / 2.0 - block / 2.0;
-    let mut files = Vec::new();
-    for (i, line) in lines.iter().enumerate().filter(|(_, l)| !l.trim().is_empty()) {
-        let baseline = top + i as f32 * pitch + (pitch - asc - desc) / 2.0 + asc;
-        let mut x = match st.align {
-            a if a < 0 => format!("{:.1}", (lwf - tw) / 2.0),
-            a if a > 0 => format!("{:.1}-text_w", (lwf + tw) / 2.0),
-            _ => "(w-text_w)/2".to_string(),
-        };
-        // a line with colored parts is drawn in pieces of one color: (start, color)
-        let mut runs: Vec<(usize, Option<[u8; 4]>)> = Vec::new();
-        for (at, _) in line.char_indices().filter(|(_, ch)| !ch.is_whitespace()) {
-            let col = own.next().flatten();
-            if runs.last().is_none_or(|r| r.1 != col) {
-                runs.push((at, col));
-            }
-        }
+    let mut lines: Vec<Vec<Run>> = Vec::new();
+    for (i, line) in set.lines.iter().enumerate().filter(|(_, l)| l.glyphs.iter().any(|g| !blank(g.ch))) {
+        let y = top + i as f32 * pitch;
         // a line wholly outside the (capped) layer draws nothing: no filter for it. Thousands of
         // chained drawtext filters overflow FFmpeg's filter thread stack (512 KB on macOS).
-        if baseline + desc + pad < 0.0 || baseline - asc - pad > lhf {
+        if y + pitch + pad < 0.0 || y - pad > lhf {
             continue;
         }
-        let file = format!("text_{n}_{i}.txt");
-        std::fs::write(ctx.workdir.join(&file), line.as_bytes())?;
-        let mut pieces: Vec<Piece> = Vec::new();
-        if runs.iter().any(|r| r.1.is_some()) {
-            // `drawtext` rounds the size, and its `text_w` is this width rounded up
-            if let Some(starts) = cl_fonts::char_starts(&data, idx, size.round(), line) {
-                runs_on_clusters(&mut runs, &starts);
-                let line_w = starts.last().map_or(0.0, |s| s.1).ceil();
-                // the same place as `x` above (one decimal), on `drawtext`'s grid of 1/64 px: it draws in
-                // quarter pixels, so a letter just below one would jump
-                let tenth = |v: f32| (v * 10.0).round() / 10.0;
-                let left = match st.align {
-                    a if a < 0 => tenth((lwf - tw) / 2.0),
-                    a if a > 0 => tenth((lwf + tw) / 2.0) - line_w,
-                    _ => (lwf - line_w) / 2.0,
-                };
-                let left = (left * 64.0).trunc() / 64.0;
-                x = format!("{left:.6}");
-                for (k, &(at, color)) in runs.iter().enumerate() {
-                    let end = runs.get(k + 1).map_or(line.len(), |r| r.0);
-                    let file = format!("text_{n}_{i}_{k}.txt");
-                    std::fs::write(ctx.workdir.join(&file), line[at..end].trim_end().as_bytes())?;
-                    let dx = starts.iter().rev().find(|s| s.0 <= at).map_or(0.0, |s| s.1);
-                    pieces.push(Piece { file, x: format!("{:.6}", left + dx), color });
-                }
+        // pieces of one color: they start only at a glyph of their own (not inside a ligature)
+        let mut parts: Vec<(usize, Option<[u8; 4]>)> = Vec::new();
+        for (k, g) in line.glyphs.iter().enumerate().filter(|(_, g)| g.first && !blank(g.ch)) {
+            let col = own.get(&g.at).copied();
+            if parts.last().is_none_or(|p| p.1 != col) {
+                parts.push((k, col));
             }
         }
-        files.push((file, x, format!("{baseline:.1}"), pieces));
+        let colored = parts.iter().any(|p| p.1.is_some());
+        let same = |a: &cl_fonts::text::Glyph, b: &cl_fonts::text::Glyph| (a.face, a.rtl) == (b.face, b.rtl);
+        let whole = line.glyphs.iter().all(|g| same(g, &line.glyphs[0]));
+        // `drawtext` rounds the size and adds up widths on FreeType's grid of 1/64 px
+        let mut order: Vec<usize> = (0..line.glyphs.len()).collect();
+        order.sort_by(|a, b| line.glyphs[*a].x.total_cmp(&line.glyphs[*b].x));
+        let mut xs = vec![0.0f32; order.len()];
+        let mut line_w = 0.0f32;
+        for k in order {
+            xs[k] = line_w;
+            line_w += (line.glyphs[k].w * size.round() * 64.0).round() / 64.0;
+        }
+        let line_w = line_w.ceil();
+        // left end of some letters: in right-to-left text that of the last one
+        let start = |r: std::ops::Range<usize>| xs[r].iter().copied().fold(f32::MAX, f32::min);
+        // the same place as `x` for a whole line below (one decimal), on that grid: it draws in
+        // quarter pixels, so a letter just below one would jump
+        let tenth = |v: f32| (v * 10.0).round() / 10.0;
+        let left = match st.align {
+            a if a < 0 => tenth((lwf - tw) / 2.0),
+            a if a > 0 => tenth((lwf + tw) / 2.0) - line_w,
+            _ => (lwf - line_w) / 2.0,
+        };
+        let left = (left * 64.0).trunc() / 64.0;
+        let mut runs = Vec::new();
+        let mut from = 0;
+        for glyphs in line.glyphs.chunk_by(same) {
+            let to = from + glyphs.len();
+            let face = glyphs[0].face;
+            let joined = cl_fonts::text::joined(glyphs.iter().map(|g| g.ch));
+            // `drawtext` cuts off what the last letter reaches out of its width (handwriting): spaces
+            // make room. Not where they could end up on the left.
+            let room = if !joined && cl_fonts::text::has_space(&faces[face]) { "  " } else { "" };
+            let write = |name: String, r: std::ops::Range<usize>| -> Result<String> {
+                std::fs::write(ctx.workdir.join(&name), cl_fonts::text::drawn(&line.glyphs[r]) + room)?;
+                Ok(name)
+            };
+            if glyphs.iter().any(|g| !blank(g.ch)) {
+                let id = if whole { String::new() } else { format!("_f{from}") };
+                let file = write(format!("text_{n}_{i}{id}.txt"), from..to)?;
+                let mut pieces = Vec::new();
+                if colored || !whole {
+                    // what this run shows of the colored pieces
+                    for (k, &(at, color)) in parts.iter().enumerate() {
+                        let end = parts.get(k + 1).map_or(line.glyphs.len(), |p| p.0).min(to);
+                        let at = (at.max(from)..end).find(|k| !blank(line.glyphs[*k].ch));
+                        let Some(at) = at else { continue };
+                        let end = (at..end).rev().find(|k| !blank(line.glyphs[*k].ch)).map_or(at, |k| k + 1);
+                        pieces.push(Piece { file: write(format!("text_{n}_{i}{id}_{k}.txt"), at..end)?, x: format!("{:.6}", left + start(at..end)), color });
+                    }
+                }
+                runs.push(Run {
+                    font: font_file(ctx, &faces[face], joined)?,
+                    size: size * faces[face].scale,
+                    file,
+                    x: match st.align {
+                        _ if colored || !whole || !joined => format!("{:.6}", left + start(from..to)),
+                        a if a < 0 => format!("{:.1}", (lwf - tw) / 2.0),
+                        a if a > 0 => format!("{:.1}-text_w", (lwf + tw) / 2.0),
+                        _ => "(w-text_w)/2".to_string(),
+                    },
+                    y: format!("{:.1}", y + pitch / 2.0 + set.baselines[face] * size),
+                    pieces,
+                });
+            }
+            from = to;
+        }
+        lines.push(runs);
     }
-    let core = |dx: f32, col: [u8; 4], file: &str, x: &str, y: &str| {
+    let core = |dx: f32, col: [u8; 4], run: &Run, file: &str, x: &str, y: &str| {
         format!(
-            "drawtext=fontfile={font_file}:textfile={file}:expansion=none:fontsize={size:.1}:fontcolor={}:x={x}+{dx:.1}:y={y}:y_align=baseline",
+            "drawtext=fontfile={}:textfile={file}:expansion=none:fontsize={:.1}:fontcolor={}:x={x}+{dx:.1}:y={y}:y_align=baseline",
+            run.font,
+            run.size,
             rgba(col),
         )
     };
@@ -760,13 +770,13 @@ fn text_sprite(ctx: &mut Ctx, c: &Clip, st: &TextStyle) -> Result<Option<Sprite>
     // √a is the closer value (white 50 % box: 30 % → 36 %, 60 % → 59 %).
     let on_box = st.background.is_some_and(|bg| bg[3] == 255) && {
         let (dx, dy) = offset(st.shadow_style.unwrap_or_default());
-        dx.abs().max(dy.abs()) as f32 <= (size * 0.25).max(4.0)
+        let (above, below) = (base - size * 0.75 + over, pitch - base + over);
+        dx.abs() as f32 <= box_x && (-above - box_y..=below + box_y).contains(&(dy as f32))
     };
     let shadow_alpha = |a: f32| if on_box { a } else { a.sqrt() };
-    let draw_one = |col: [u8; 4], own: bool, (file, x, y, pieces): &(String, String, String, Vec<Piece>)| {
-        let split = own && !pieces.is_empty();
-        // in pieces: first only outline and shadow of the whole line, so none lies over a neighbour
-        let mut dt = core(0.0, if split { [col[0], col[1], col[2], 0] } else { col }, file, x, y);
+    // outline and shadow of a whole run, with its letters (or only below them: `col` see-through)
+    let print = |col: [u8; 4], run: &Run| {
+        let mut dt = core(0.0, col, run, &run.file, &run.x, &run.y);
         if let Some((bw, col)) = st.outline {
             dt.push_str(&format!(":borderw={bw:.1}:bordercolor={}", rgba(col)));
         }
@@ -784,41 +794,40 @@ fn text_sprite(ctx: &mut Ctx, c: &Clip, st: &TextStyle) -> Result<Option<Sprite>
             None if st.shadow => dt.push_str(&format!(":shadowx={def_dx}:shadowy={def_dy}:shadowcolor=black@{}", if on_box { "0.6".into() } else { format!("{:.3}", shadow_alpha(0.6)) })),
             None => {}
         }
-        // bold and italic like the preview (`draw_text` in the player) from the style's switches, not
-        // from the font file's weight: a second imprint offset by 3 % of the size, shear
-        let bold = st.bold.then_some(size * 0.03);
+        dt
+    };
+    // bold and italic like the preview (`draw_text` in the player) from the style's switches, not
+    // from the font file's weight: a second imprint offset by 3 % of the size, shear
+    let bold = st.bold.then_some(size * 0.03);
+    let draw_one = |col: [u8; 4], own: bool, runs: &Vec<Run>| {
+        let mut v = Vec::new();
+        // in pieces: first outline and shadow of the whole line, so none lies over a neighbour
+        let split = runs.len() > 1 || (own && !runs[0].pieces.is_empty());
+        v.extend(runs.iter().map(|r| print(if split { [col[0], col[1], col[2], 0] } else { col }, r)));
         if split {
             for dx in std::iter::once(0.0).chain(bold) {
-                for p in pieces {
-                    dt.push(',');
-                    dt.push_str(&core(dx, p.color.unwrap_or(col), &p.file, &p.x, y));
+                for r in runs {
+                    v.extend(r.pieces.iter().map(|p| core(dx, p.color.filter(|_| own).unwrap_or(col), r, &p.file, &p.x, &r.y)));
                 }
             }
         } else if let Some(dx) = bold {
-            dt.push(',');
-            dt.push_str(&core(dx, col, file, x, y));
+            v.push(core(dx, col, &runs[0], &runs[0].file, &runs[0].x, &runs[0].y));
         }
-        dt
+        v.join(",")
     };
     // box: one box around all lines (widest line × block), padding as before
     let backdrop = st.background.map(|bg| {
-        let b = (size * 0.25).max(4.0);
-        let x = match st.align {
-            a if a < 0 => (lwf - tw) / 2.0,
-            a if a > 0 => (lwf + tw) / 2.0 - tw,
-            _ => (lwf - tw) / 2.0,
-        };
         let r = |v: f32| v.round().max(0.0) as i64;
-        let (bx, by) = (r(x - b), r(top + (pitch - asc - desc) / 2.0 - b));
-        let bw = r(tw + 2.0 * b).min(lw as i64 - bx);
-        let bh = r(block - (pitch - asc - desc) + 2.0 * b).min(lh as i64 - by);
+        let (bx, by) = (r((lwf - tw) / 2.0 - box_x), r(top - over - box_y));
+        let bw = r(tw + 2.0 * box_x).min(lw as i64 - bx);
+        let bh = r(block + 2.0 * (over + box_y)).min(lh as i64 - by);
         format!("drawbox=x={bx}:y={by}:w={bw}:h={bh}:color={}:t=fill:replace=1", rgba(bg))
     });
     // `own`: with the colored parts (the karaoke highlight has only its color)
     let draw = |col: [u8; 4], own: bool| {
         // soft shadow: the box lies under the shadow layer
         let mut v: Vec<String> = backdrop.clone().filter(|_| soft.is_none()).into_iter().collect();
-        v.extend(files.iter().map(|line| draw_one(col, own, line)));
+        v.extend(lines.iter().map(|line| draw_one(col, own, line)));
         if v.is_empty() {
             "null".to_string()
         } else {
@@ -837,14 +846,14 @@ fn text_sprite(ctx: &mut Ctx, c: &Clip, st: &TextStyle) -> Result<Option<Sprite>
     let layer = format!("color=c=black@0.0:s={lw}x{lh}:r={}:d={},format=rgba", ctx.fps, f(dur + 1.0 / fps_value(&ctx.fps)));
     let boxes = match &st.karaoke {
         Some(k) => {
-            let geo = Geo { data: &data, idx, size, tw, lw, lh, pitch, align: st.align, bold: st.bold };
+            let geo = Geo { size, lw, lh, pitch, align: st.align, bold: st.bold };
             // word starts as frames of this layer by the preview's coverage rule (layer frame 0 is
             // the clip's first frame, see `place`): seconds against the layer's own `t` were off by
             // the clip start's distance to the frame grid
             let fps = Rational::parse(&ctx.fps).unwrap_or(Rational::new(30, 1));
             let f0 = c.start.first_frame_from(fps);
             let frames: Vec<i64> = k.starts(&st.text, c.duration).iter().map(|w| (c.start + *w).first_frame_from(fps) - f0).collect();
-            karaoke_states(&geo, &txt, &frames, k.fill, c.end().first_frame_from(fps) - f0)
+            karaoke_states(&geo, &set, &txt, &frames, k.fill, c.end().first_frame_from(fps) - f0)
         }
         None => Vec::new(),
     };
@@ -865,8 +874,9 @@ fn text_sprite(ctx: &mut Ctx, c: &Clip, st: &TextStyle) -> Result<Option<Sprite>
                 let (cut, out) = (ctx.label("kc"), ctx.label("ko"));
                 ctx.graph.push(format!("[{part}]crop={}:{}:{}:{}[{cut}]", b.w, b.h, b.x, b.y));
                 ctx.graph.push(format!(
-                    "[{cur}][{cut}]overlay={}:{}:format=rgb:enable='{}'[{out}]",
-                    b.x, b.y, b.enable
+                    // cleared first: see-through box and shadow must not add up
+                    "[{cur}]drawbox=x={}:y={}:w={}:h={}:color=black@0:t=fill:replace=1:enable='{}'[{out}c];[{out}c][{cut}]overlay={}:{}:format=rgb:enable='{}'[{out}]",
+                    b.x, b.y, b.w, b.h, b.enable, b.x, b.y, b.enable
                 ));
                 cur = out;
             }
@@ -880,17 +890,18 @@ fn text_sprite(ctx: &mut Ctx, c: &Clip, st: &TextStyle) -> Result<Option<Sprite>
         // colour so the blur only fades the alpha
         let [r, g, b, a] = sh.color;
         let ink = [r, g, b, 255];
-        let prints: Vec<String> = files
+        let prints: Vec<String> = lines
             .iter()
-            .map(|(file, x, y, _)| {
-                let y = format!("{y}{dy:+}");
-                let mut dt = core(dx as f32, ink, file, x, &y);
+            .flatten()
+            .map(|run| {
+                let y = format!("{}{dy:+}", run.y);
+                let mut dt = core(dx as f32, ink, run, &run.file, &run.x, &y);
                 if let Some((bw, _)) = st.outline {
                     dt.push_str(&format!(":borderw={bw:.1}:bordercolor={}", rgba(ink)));
                 }
                 if st.bold {
                     dt.push(',');
-                    dt.push_str(&core(dx as f32 + size * 0.03, ink, file, x, &y));
+                    dt.push_str(&core(dx as f32 + size * 0.03, ink, run, &run.file, &run.x, &y));
                 }
                 dt
             })
@@ -926,13 +937,26 @@ fn text_sprite(ctx: &mut Ctx, c: &Clip, st: &TextStyle) -> Result<Option<Sprite>
     }))
 }
 
-/// Colored pieces of a line (byte start, color) only at glyph cluster starts (`starts` from
-/// [`cl_fonts::char_starts`]): the letters of a ligature such as „fi“ are one glyph with one place,
-/// they take the color of its first letter instead of a piece drawn over it.
-pub(crate) fn runs_on_clusters(runs: &mut Vec<(usize, Option<[u8; 4]>)>, starts: &[(usize, f32)]) {
-    let mut first = true;
-    runs.retain(|r| std::mem::take(&mut first) || starts.iter().any(|s| s.0 == r.0));
-    runs.dedup_by(|cur, prev| cur.1 == prev.1);
+/// Copy of a font in the work folder: one per font, not per text clip (1000 subtitles × 15 MB font)
+fn font_file(ctx: &Ctx, face: &cl_fonts::text::Face, joined: bool) -> Result<String> {
+    let h = format!("{}{}{joined}", face.name, face.index).bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+    let ext = Path::new(&face.name).extension().and_then(|e| e.to_str()).filter(|e| e.chars().all(|c| c.is_ascii_alphanumeric())).unwrap_or("ttf");
+    let name = format!("font_{h:016x}.{ext}");
+    if !ctx.workdir.join(&name).is_file() {
+        std::fs::write(ctx.workdir.join(&name), cl_fonts::text::font_for_drawtext(face, joined))?;
+    }
+    Ok(name)
+}
+
+/// Part of a text line in one font
+struct Run {
+    font: String,
+    size: f32,
+    file: String,
+    x: String,
+    y: String,
+    /// Where the line has several colors or fonts: what is drawn over outline and shadow
+    pieces: Vec<Piece>,
 }
 
 /// Part of a text line in one color (`None` = the text's color): file and left edge for `drawtext`
@@ -943,12 +967,8 @@ struct Piece {
 }
 
 /// Dimensions of the text area for the karaoke cut-outs (as `drawtext` sets the text)
-struct Geo<'a> {
-    data: &'a [u8],
-    idx: u32,
+struct Geo {
     size: f32,
-    /// widest line (estimated like the area size)
-    tw: f32,
     lw: u32,
     lh: u32,
     /// Line spacing (as in `text_sprite`)
@@ -967,40 +987,41 @@ struct KBox {
     enable: String,
 }
 
-/// Rectangle per word of `txt` (already wrapped) on the text area, with the layer frames on which it
+/// Rectangle per word of `txt` and line it stands on, with the layer frames on which it
 /// is highlighted (`starts`: first frame per word, `end`: frames of the clip). The rectangles reach
 /// to the middle of the spaces and the line gaps: both versions differ only in
 /// the fill color of the letters, so small measuring errors don't show.
-fn karaoke_states(g: &Geo, txt: &str, starts: &[i64], fill: bool, end: i64) -> Vec<KBox> {
-    let width = |s: &str| cl_fonts::text_width(g.data, g.idx, g.size, s).unwrap_or(g.size * 0.6 * s.chars().count() as f32);
-    let space = width(" ");
+fn karaoke_states(g: &Geo, set: &cl_fonts::text::Layout, txt: &str, starts: &[i64], fill: bool, end: i64) -> Vec<KBox> {
+    let space = g.size * 0.25;
     let bold = if g.bold { g.size * 0.03 } else { 0.0 };
-    let lines: Vec<&str> = txt.split('\n').collect();
-    let n = lines.len() as f32;
-    let (lw, lh) = (g.lw as f32, g.lh as f32);
+    let n = set.lines.len();
+    let (lw, lh, tw) = (g.lw as f32, g.lh as f32, set.width * g.size);
+    let top = lh / 2.0 - g.pitch * n as f32 / 2.0;
     let mut out = Vec::new();
-    let mut i = 0;
-    for (li, line) in lines.iter().enumerate() {
-        let line_w = width(line);
-        let left = match g.align {
-            a if a < 0 => (lw - g.tw) / 2.0,
-            a if a > 0 => (lw + g.tw) / 2.0 - line_w,
-            _ => (lw - line_w) / 2.0,
-        };
-        let cy = lh / 2.0 + (li as f32 - (n - 1.0) / 2.0) * g.pitch;
-        let y0 = if li == 0 { 0.0 } else { (cy - g.pitch / 2.0).max(0.0) };
-        let y1 = if li + 1 == lines.len() { lh } else { (cy + g.pitch / 2.0).min(lh) };
-        for r in word_ranges(line) {
-            let Some(&a) = starts.get(i) else { break };
-            let next = starts.get(i + 1).copied();
-            i += 1;
-            let b = if fill { None } else { next };
-            // no frame of its own (shorter than a frame, or outside the clip): the preview never lights it
-            if a >= end || b.is_some_and(|b| b <= a.max(0)) {
+    for (i, r) in word_ranges(txt).into_iter().enumerate() {
+        let Some(&a) = starts.get(i) else { break };
+        let b = if fill { None } else { starts.get(i + 1).copied() };
+        // no frame of its own (shorter than a frame, or outside the clip): the preview never lights it
+        if a >= end || b.is_some_and(|b| b <= a.max(0)) {
+            continue;
+        }
+        // a word longer than a line stands on several
+        for (li, line) in set.lines.iter().enumerate() {
+            let mut it = line.glyphs.iter().filter(|g| r.contains(&g.at)).peekable();
+            if it.peek().is_none() {
                 continue;
             }
-            let x0 = (left + width(&line[..r.start]) - space / 2.0).max(0.0);
-            let x1 = (left + width(&line[..r.end]) + space / 2.0 + bold).min(lw);
+            let (w0, w1) = it.fold((f32::MAX, 0.0f32), |(a, b), g| (a.min(g.x), b.max(g.x + g.w)));
+            let line_w = line.width * g.size;
+            let left = match g.align {
+                a if a < 0 => (lw - tw) / 2.0,
+                a if a > 0 => (lw + tw) / 2.0 - line_w,
+                _ => (lw - line_w) / 2.0,
+            };
+            let y0 = if li == 0 { 0.0 } else { (top + li as f32 * g.pitch).max(0.0) };
+            let y1 = if li + 1 == n { lh } else { (top + (li + 1) as f32 * g.pitch).min(lh) };
+            let x0 = (left + w0 * g.size - space / 2.0).max(0.0);
+            let x1 = (left + w1 * g.size + space / 2.0 + bold).min(lw);
             let (x, y) = ((x0.floor() as u32).min(g.lw - 1), (y0.floor() as u32).min(g.lh - 1));
             let w = (x1.ceil() as u32).saturating_sub(x).clamp(1, g.lw - x);
             let h = (y1.ceil() as u32).saturating_sub(y).clamp(1, g.lh - y);

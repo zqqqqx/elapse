@@ -164,18 +164,9 @@ fn scale_keys(c: &mut Clip, p: Prop, f: impl Fn(f32) -> f32) {
 /// Size of a text block (font, wrap width in px; unlimited without `auto_wrap`)
 pub type Measure<'a> = &'a dyn Fn(&TextStyle, f32) -> (f32, f32);
 
-/// Text measurement as in the export (wrapping, font from `fonts`); each font is read only once.
+/// Text measurement as in the export (wrapping, font from `fonts`)
 pub fn text_measure(fonts: &crate::thumb::Fonts) -> impl Fn(&TextStyle, f32) -> (f32, f32) + '_ {
-    let cache = std::cell::RefCell::new(std::collections::HashMap::<Option<String>, std::rc::Rc<(Vec<u8>, u32)>>::new());
-    move |st: &TextStyle, wrap: f32| {
-        let f = cache.borrow_mut().entry(st.font_family.clone()).or_insert_with(|| crate::thumb::font_data(fonts, st.font_family.as_deref()).into()).clone();
-        let mut st = st.clone();
-        if st.auto_wrap && wrap.is_finite() {
-            let txt = if st.uppercase { st.text.to_uppercase() } else { st.text.clone() };
-            st.text = cl_fonts::wrap_text(&f.0, f.1, st.size.clamp(1.0, 1000.0), &txt, wrap);
-        }
-        crate::thumb::measure_in(&f.0, f.1, &st)
-    }
+    move |st: &TextStyle, wrap: f32| crate::thumb::measure(fonts, st, wrap)
 }
 
 /// Rebuild a snapshot for another format `w`×`h` (export in another aspect ratio, shorts).

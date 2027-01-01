@@ -305,7 +305,7 @@ pub(crate) const TOOLS: &[Tool] = &[
             "y": { "type": "number", "description": "Pixels from the center, down positive" },
             "animate_in": { "type": "string", "description": "How it appears: fade, slide-left (comes from the left), slide-right, slide-up (from below), slide-down, pop, zoom-in, rise …" },
             "animate_out": { "type": "string", "description": "How it leaves, same names" },
-            "font_family": { "type": "string", "description": "Family name of an imported or system font" },
+            "font_family": { "type": "string", "description": "Family name from list_fonts; without it the text is drawn in Inter" },
             "size": { "type": "number", "description": "Height of the letters in pixels of the project (default 64)" },
             "color": { "type": "string", "description": "#rrggbb" },
             "uppercase": { "type": "boolean" }
@@ -1159,6 +1159,11 @@ impl McpServer {
                     act.end(seq);
                 });
                 return r;
+            }
+            if let (Some(f), "add_text" | "set_clip") = (text(a, "font_family"), name) {
+                if !self.fonts().contains_key(f) {
+                    picture::name_missing(&mut o.value, [f.to_string()]);
+                }
             }
             if tool.write {
                 let d = self.lock();
@@ -2800,7 +2805,11 @@ impl McpServer {
         self.jobs.run("frames", wait_secs(a), move |job| {
             let pics = look::frames(&p, &times, picture::size(&p, w), &fonts, job)?;
             let cells = times.iter().zip(pics).map(|(t, f)| Ok((format!("{:.3} s", t.as_secs_f64()), f?))).collect::<Result<Vec<_>, String>>()?;
-            answer(json!({ "times": times.iter().map(|t| ms(*t)).collect::<Vec<_>>() }), cells)
+            let mut v = json!({ "times": times.iter().map(|t| ms(*t)).collect::<Vec<_>>() });
+            for t in &times {
+                picture::note_missing(&mut v, &p, &fonts, (*t, *t));
+            }
+            answer(v, cells)
         })
     }
 
@@ -2830,6 +2839,9 @@ impl McpServer {
             let (Some(second), Some(first)) = (pics.pop(), pics.pop()) else { return Err("Internal error".into()) };
             let mut v = look::compared_json(&look::compare(&first?, &second?));
             (v["a"], v["b"]) = (json!(ms(x)), json!(ms(y)));
+            if media.is_none() {
+                picture::note_missing(&mut v, &p, &fonts, (x.min(y), x.max(y)));
+            }
             Ok(v.into())
         })
     }
@@ -2872,8 +2884,10 @@ impl McpServer {
             let parts = sense::sections(&p, None, from, to);
             let env = me.cache.envelope(&parts, from, to, None)?;
             let peak = env.iter().copied().fold(0.0f32, f32::max);
+            let mut value = json!({ "path": out, "from": ms(from), "to": ms(to), "loudest_db": round1(cl_analyze::audio::db(peak).max(-90.0)), "note": "Temporary file, for looking only; export makes the real one" });
+            picture::note_missing(&mut value, &p, &fonts, (from, to));
             Ok(Out {
-                value: json!({ "path": out, "from": ms(from), "to": ms(to), "loudest_db": round1(cl_analyze::audio::db(peak).max(-90.0)), "note": "Temporary file, for looking only; export makes the real one" }),
+                value,
                 images: vec![Arc::new(picture::jpeg(&picture::sheet(&cells, 4))?)], private: Some("pictures"),
             })
         })
@@ -2947,6 +2961,7 @@ impl McpServer {
             let m = cl_media::probe(&out).map_err(|e| format!("The file was written but can't be read back: {e}"))?;
             let mut v = json!({ "path": out, "megabytes": round1(size as f32 / 1e6), "duration": m.duration.as_secs_f64(), "width": m.width, "height": m.height, "has_audio": m.has_audio });
             if pictures {
+                picture::note_missing(&mut v, &p, &fonts, (from, to));
                 // looked for in the finished file: only decoding it small costs a fraction of the
                 // export, a pass of its own before it would read and compose everything twice
                 let fps = m.fps.map(|f| f.as_f64()).filter(|f| *f > 0.0);

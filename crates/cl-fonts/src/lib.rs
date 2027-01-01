@@ -8,6 +8,8 @@
 //! import), variable fonts (axes are read) and color fonts (COLR/sbix/CBDT/SVG).
 //! WOFF2 is detected and rejected with a clear message. Support follows in phase 1.
 
+pub mod text;
+
 use std::collections::{BTreeMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::io::Read;
@@ -523,80 +525,6 @@ impl FontLibrary {
     }
 }
 
-/// Ascent and descent of the font in pixels (both positive), for the baseline position.
-pub fn v_metrics(data: &[u8], index: u32, size: f32) -> Option<(f32, f32)> {
-    let face = ttf_parser::Face::parse(data, index).ok()?;
-    let k = size / face.units_per_em() as f32;
-    Some((face.ascender() as f32 * k, -(face.descender() as f32) * k))
-}
-
-/// Measures text width in pixels (advance widths, without kerning) – for line wrapping on export.
-pub fn text_width(data: &[u8], index: u32, size: f32, text: &str) -> Option<f32> {
-    let face = ttf_parser::Face::parse(data, index).ok()?;
-    let upem = face.units_per_em() as f32;
-    let fallback = face
-        .glyph_hor_advance(face.glyph_index(' ').unwrap_or_default())
-        .unwrap_or(0) as f32;
-    Some(
-        text.chars()
-            .map(|c| {
-                face.glyph_index(c)
-                    .and_then(|g| face.glyph_hor_advance(g))
-                    .map(|a| a as f32)
-                    .unwrap_or(fallback)
-            })
-            .sum::<f32>()
-            * size
-            / upem,
-    )
-}
-
-/// Where each character of a line starts when the line is shaped as a whole (with kerning, like
-/// FFmpeg's `drawtext`), as `(byte offset, x)`, at the end `(line.len(), width)`.
-/// shortcut: left to right only; right-to-left text needs its glyph order when it is colored in parts.
-pub fn char_starts(data: &[u8], index: u32, size: f32, line: &str) -> Option<Vec<(usize, f32)>> {
-    let face = rustybuzz::Face::from_slice(data, index)?;
-    let scale = size / face.units_per_em() as f32;
-    let mut buf = rustybuzz::UnicodeBuffer::new();
-    buf.push_str(line);
-    let glyphs = rustybuzz::shape(&face, &[], buf);
-    let mut x = 0.0;
-    let mut v = Vec::new();
-    for (info, pos) in glyphs.glyph_infos().iter().zip(glyphs.glyph_positions()) {
-        v.push((info.cluster as usize, x));
-        // FreeType's grid of 1/64 px, as in `drawtext`
-        x += (pos.x_advance as f32 * scale * 64.0).round() / 64.0;
-    }
-    v.push((line.len(), x));
-    Some(v)
-}
-
-/// Wraps text word by word at `max_width` (existing line breaks are kept).
-pub fn wrap_text(data: &[u8], index: u32, size: f32, text: &str, max_width: f32) -> String {
-    let mut lines = Vec::new();
-    for para in text.split('\n') {
-        let mut line = String::new();
-        // split at single spaces: multiple spaces (e.g. "D E R  F I L M") stay
-        for word in para.split(' ') {
-            let candidate = if line.is_empty() {
-                word.to_string()
-            } else {
-                format!("{line} {word}")
-            };
-            if !line.is_empty()
-                && text_width(data, index, size, &candidate).unwrap_or(0.0) > max_width
-            {
-                lines.push(std::mem::take(&mut line));
-                line = word.to_string();
-            } else {
-                line = candidate;
-            }
-        }
-        lines.push(line);
-    }
-    lines.join("\n")
-}
-
 /// Typical system font folders (only for listing, not for copying).
 pub fn system_font_dirs() -> Vec<PathBuf> {
     let mut v = Vec::new();
@@ -791,19 +719,6 @@ mod tests {
     }
 
     #[test]
-    fn measure_and_wrap() {
-        let Some(src) = sample_font() else { return };
-        let d = std::fs::read(src).unwrap();
-        let w1 = text_width(&d, 0, 100.0, "Hello").unwrap();
-        let w2 = text_width(&d, 0, 200.0, "Hello").unwrap();
-        assert!(w1 > 100.0 && (w2 / w1 - 2.0).abs() < 0.01);
-        let wrapped = wrap_text(&d, 0, 100.0, "one two three four five six", w1 * 1.5);
-        assert!(wrapped.lines().count() >= 3, "{wrapped}");
-        assert_eq!(wrapped.replace('\n', " "), "one two three four five six");
-        assert_eq!(wrap_text(&d, 0, 100.0, "D E R  F I L M", 1e6), "D E R  F I L M");
-    }
-
-    #[test]
     fn rejects_garbage_and_woff2() {
         assert!(matches!(
             inspect(b"hallo welt"),
@@ -847,31 +762,15 @@ mod tests {
         // truncated real font
         let Some(src) = sample_font() else { return };
         let data = std::fs::read(src).unwrap();
+        let dir = tempfile::tempdir().unwrap();
         for cut in [12, 100, 1000, data.len() / 2] {
             let _ = inspect(&data[..cut]);
-            let _ = text_width(&data[..cut], 0, 20.0, "Hello");
+            // as the font of a text: no panic
+            let p = dir.path().join(format!("{cut}.ttf"));
+            std::fs::write(&p, &data[..cut]).unwrap();
+            assert!(text::layout(&text::faces(Some(&(p, 0))), "Hello", Some(1.0)).lines.len() > 1);
         }
         assert!(inspect(&data).is_ok());
-        assert_eq!(text_width(&data, 99, 20.0, "x"), None, "index out of range");
-        assert_eq!(text_width(b"broken", 0, 20.0, "x"), None);
-    }
-
-    #[test]
-    fn wrap_edge_cases() {
-        let Some(src) = sample_font() else { return };
-        let d = std::fs::read(src).unwrap();
-        assert_eq!(wrap_text(&d, 0, 40.0, "", 100.0), "");
-        assert_eq!(wrap_text(&d, 0, 40.0, "a\n\nb", 1000.0), "a\n\nb");
-        assert_eq!(wrap_text(&d, 0, 40.0, "D E R  F I L M", 10_000.0), "D E R  F I L M");
-        // width 0: every word one line, no word disappears
-        let w = wrap_text(&d, 0, 40.0, "one two three", 0.0);
-        assert_eq!(w, "one\ntwo\nthree");
-        let long = "Donaudampfschifffahrtsgesellschaft";
-        assert_eq!(wrap_text(&d, 0, 40.0, long, 10.0), long);
-        let emoji = wrap_text(&d, 0, 40.0, "🎬🎬 مرحبا שלום", 50.0);
-        assert_eq!(emoji.replace('\n', " "), "🎬🎬 مرحبا שלום");
-        assert!(text_width(&d, 0, 0.0, "abc").unwrap() == 0.0);
-        assert!(text_width(&d, 0, 20.0, "").unwrap() == 0.0);
     }
 
     #[test]

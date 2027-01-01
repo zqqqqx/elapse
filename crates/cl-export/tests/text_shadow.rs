@@ -1,7 +1,6 @@
-//! Text shadow in the export graph: without a shadow style (`None`) the graph stays exactly as
-//! before the adjustable shadow (pinned strings), a set style reaches `drawtext` and the sprite pad.
-//! A fake font file makes the text metrics fall back to fixed values, so the strings do not depend
-//! on the fonts of the machine.
+//! Text shadow in the export graph: without a shadow style (`None`) the graph stays exactly as in
+//! the pinned strings, a set style reaches `drawtext` and the sprite pad. A fake font file makes the
+//! text fall back to the bundled Inter, so the strings do not depend on the fonts of the machine.
 
 use cl_core::*;
 use cl_export::{build, ExportSettings};
@@ -82,12 +81,16 @@ Zwei".into(), ..base.clone() }),
     ]
 }
 
-/// Graphs captured before the adjustable shadow (`None`) and before the soft shadow (hard styles):
-/// neither may change a single byte.
+/// Pinned graphs without a shadow style and with hard ones; captured anew when text got the layout it
+/// shares with the preview (after 0.31.0). `ELAPSE_SNAPSHOTS=1` writes them.
 #[test]
 fn graphs_without_shadow_style_stay_byte_identical() {
     let want = include_str!("snapshots/text_graphs.txt").replace("\r\n", "\n");
     let got: String = styles().iter().map(|(name, st)| format!("## {name}\n{}\n", graph(st))).collect();
+    if std::env::var_os("ELAPSE_SNAPSHOTS").is_some() {
+        std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/snapshots/text_graphs.txt"), &got).unwrap();
+        return;
+    }
     if want != got {
         for (w, g) in want.lines().zip(got.lines()) {
             assert_eq!(w, g);
@@ -160,7 +163,7 @@ fn soft_shadow_builds_its_own_layer() {
     assert!(!g.contains("shadowx"), "{g}");
     let layer = g.lines().find(|l| l.contains("gblur")).unwrap_or_else(|| panic!("{g}"));
     assert!(layer.starts_with("color=c=0xff0000@0.0:"), "{layer}");
-    assert!(layer.contains("fontcolor=0xff0000@1.000:x=(w-text_w)/2+12.0:y=") && layer.contains("-8:y_align=baseline"), "{layer}");
+    assert!(layer.contains("fontcolor=0xff0000@1.000:x=47.000000+12.0:y=") && layer.contains("-8:y_align=baseline"), "{layer}");
     assert!(layer.contains(",gblur=sigma=3.00,colorchannelmixer=aa=0.600["), "{layer}");
     // the text itself in its colour on its own layer, laid over the shadow
     assert!(g.contains("fontcolor=0xffffff@1.000"), "{g}");
@@ -180,27 +183,9 @@ fn soft_shadow_builds_its_own_layer() {
     assert!(!g.contains("gblur") && !g.contains("shadow"), "{g}");
 }
 
-/// The hard shadow's opacity compensation (√a where drawtext would square it) changed only the
-/// shadow alphas against the graphs of 0.17.1: everything else stays byte for byte.
+/// The hard shadow's opacity is compensated (√a) where drawtext would square it
 #[test]
-fn shadow_compensation_changes_only_the_shadow_alpha() {
-    let strip = |g: &str| {
-        let mut out = String::new();
-        for (i, part) in g.replace("\r\n", "\n").split("shadowcolor=").enumerate() {
-            if i > 0 {
-                out.push_str("shadowcolor=");
-                let (col, rest) = part.split_at(part.find('@').unwrap() + 1);
-                out.push_str(col);
-                out.push_str(rest.trim_start_matches(|c: char| c.is_ascii_digit() || c == '.'));
-            } else {
-                out.push_str(part);
-            }
-        }
-        out
-    };
-    let (old, new) = (include_str!("snapshots/text_graphs_0171.txt"), include_str!("snapshots/text_graphs.txt"));
-    assert_ne!(old.replace("\r\n", "\n"), new.replace("\r\n", "\n"));
-    assert_eq!(strip(old), strip(new));
+fn shadow_alpha_is_compensated_off_an_opaque_box() {
     // no box or a translucent one: √0.6; the default look on an opaque box that holds the shadow: 0.6
     let base = TextStyle { text: "Hello".into(), size: 44.0, ..Default::default() };
     assert!(graph(&base).contains("shadowcolor=black@0.775"));

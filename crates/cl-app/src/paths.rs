@@ -715,7 +715,11 @@ pub fn install_bundled_fonts() {
     for (n, b) in BUNDLED_FONTS {
         let p = d.join(n);
         if std::fs::metadata(&p).map(|m| m.len()).ok() != Some(b.len() as u64) {
-            let _ = std::fs::write(p, b);
+            // in one go: window and MCP server may do this at the same time, and read what is there
+            let tmp = d.join(format!("{n}.{}.tmp", std::process::id()));
+            if std::fs::write(&tmp, b).and_then(|_| std::fs::rename(&tmp, &p)).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
         }
     }
 }

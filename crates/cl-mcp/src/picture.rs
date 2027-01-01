@@ -23,8 +23,32 @@ pub fn jpeg(img: &RgbImage) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// Says in `v` which chosen fonts of the texts between `from` and `to` are not there: those texts are
+/// drawn in Inter, which nobody would notice otherwise.
+pub fn note_missing(v: &mut serde_json::Value, p: &Project, fonts: &Fonts, (from, to): (Time, Time)) {
+    let mut gone = std::collections::BTreeSet::new();
+    for (inside, tl) in p.levels() {
+        for c in tl.tracks.iter().filter(|t| !t.hidden).flat_map(|t| &t.clips) {
+            // times inside a compound clip are its own
+            if let ClipContent::Text(st) = &c.content {
+                if inside.is_some() || (c.start <= to && c.end() >= from) {
+                    gone.extend(st.font_family.clone().filter(|f| !fonts.contains_key(f)));
+                }
+            }
+        }
+    }
+    if !gone.is_empty() {
+        name_missing(v, gone);
+    }
+}
+
+pub fn name_missing(v: &mut serde_json::Value, gone: impl IntoIterator<Item = String>) {
+    v["missing_fonts"] = gone.into_iter().collect();
+    v["fonts_note"] = "Elapse does not have the fonts in missing_fonts, so their texts are drawn in Inter. Tell the user: they can import the font files, or choose a font from list_fonts.".into();
+}
+
 pub fn resolver(fonts: &Fonts) -> impl Fn(Option<&str>) -> Option<(PathBuf, u32)> + '_ {
-    |fam| fam.and_then(|f| fonts.get(f).cloned()).or_else(|| cl_export::default_font().map(|p| (p, 0)))
+    |fam| fam.and_then(|f| fonts.get(f).cloned())
 }
 
 /// Size with the project's aspect ratio, `w` wide at most, even
@@ -105,7 +129,10 @@ pub struct Pen(Option<FontVec>);
 
 impl Pen {
     pub fn new() -> Self {
-        Self(cl_export::default_font().and_then(|p| std::fs::read(p).ok()).and_then(|b| FontVec::try_from_vec(b).ok()))
+        // the labels hold spoken words of any language: the system font knows more letters than Inter
+        let f = cl_fonts::text::fallbacks();
+        let f = f.iter().find(|f| f.name == "text:system").unwrap_or(&f[0]);
+        Self(FontVec::try_from_vec(f.data.to_vec()).ok())
     }
 
     fn width(&self, s: &str, px: f32) -> i32 {

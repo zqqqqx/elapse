@@ -263,6 +263,8 @@ fn run_mcp_stdio(project: Option<std::path::PathBuf>) -> Result<(), Box<dyn std:
         None => Project::new("MCP project"),
     };
     let doc = Arc::new(Mutex::new(Document::new(proj)));
+    // Elapse may never have run with a window here
+    paths::install_bundled_fonts();
     let fonts = cl_fonts::FontLibrary::open(paths::font_dir())
         .ok()
         .map(|f| Arc::new(Mutex::new(f)));

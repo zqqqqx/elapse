@@ -2434,7 +2434,8 @@ fn every_text_style_reaches_the_export_like_the_preview() {
         assert_eq!(g.contains("shear=shx=0.25"), st.italic, "{name}: italic");
         assert_eq!(g.contains(":borderw="), st.outline.is_some(), "{name}: outline");
         // box as one rectangle around all lines
-        assert_eq!(g.contains("drawbox="), st.background.is_some(), "{name}: background");
+        let boxes = g.lines().any(|l| l.starts_with("color=") && l.contains("drawbox="));
+        assert_eq!(boxes, st.background.is_some(), "{name}: background");
         assert_eq!(g.contains("shadowx="), st.shadow, "{name}: shadow");
     }
 }

@@ -378,21 +378,8 @@ impl ExportSettings {
 pub const GIF_MAX_W: u32 = 720;
 pub const GIF_FPS: u32 = 15;
 
-/// Font resolution for text clips: family → (file, face index).
+/// Font resolution for text clips: family → (file, face index). `None`: the text is drawn in Inter, as in the preview.
 pub type FontResolver<'a> = &'a dyn Fn(Option<&str>) -> Option<(PathBuf, u32)>;
-
-/// System default font (when a text clip has no font set).
-pub fn default_font() -> Option<PathBuf> {
-    [
-        "C:/Windows/Fonts/segoeui.ttf",
-        "C:/Windows/Fonts/arial.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/System/Library/Fonts/Supplemental/Arial.ttf",
-    ]
-    .iter()
-    .map(PathBuf::from)
-    .find(|p| p.is_file())
-}
 
 /// A prepared FFmpeg call with its work folder (deleted on drop).
 pub struct Job {
@@ -4610,8 +4597,8 @@ mod tests {
         if !cl_media::test_tools() {
             return;
         }
-        if default_font().is_none() || cl_gpu::gpu().is_none() {
-            eprintln!("skipped (no default font or no GPU)");
+        if cl_gpu::gpu().is_none() {
+            eprintln!("skipped (no GPU)");
             return;
         }
         shader_pack();
@@ -4710,10 +4697,6 @@ mod tests {
     #[test]
     fn text_with_percent_and_backslash_is_literal() {
         if !cl_media::test_tools() {
-            return;
-        }
-        if default_font().is_none() {
-            eprintln!("skipped (no default font)");
             return;
         }
         let dir = tempfile::tempdir().unwrap();
@@ -5136,39 +5119,57 @@ mod tests {
         assert_eq!(ss(&p), 50.0);
     }
 
-    /// A color change inside a ligature („fi“ as one glyph) starts no piece of its own: that piece
-    /// would be drawn at the glyph's start, over the first letter. Changes at cluster starts stay.
+    /// Bug: the highlighted word was laid over the normal one with the box and shadow of its own, so a
+    /// see-through box was denser around it
     #[test]
-    fn colored_pieces_start_only_at_glyph_clusters() {
-        let (r, b) = (Some([255, 0, 0, 255]), Some([0, 0, 255, 255]));
-        // "ofice": `fi` one cluster at byte 1
-        let starts = [(0, 0.0), (1, 10.0), (3, 20.0), (4, 30.0), (5, 40.0)];
-        let mut runs = vec![(0, None), (1, r), (2, None), (3, b)];
-        graph::runs_on_clusters(&mut runs, &starts);
-        assert_eq!(runs, [(0, None), (1, r), (3, b)]);
-        // the change inside merges with the piece before it into one
-        let mut runs = vec![(0, r), (2, None), (3, r)];
-        graph::runs_on_clusters(&mut runs, &starts);
-        assert_eq!(runs, [(0, r)]);
-        // the first piece always stays, also after leading spaces
-        let mut runs = vec![(2, r)];
-        graph::runs_on_clusters(&mut runs, &starts);
-        assert_eq!(runs, [(2, r)]);
-
-        // a bundled font that shapes „fi“ as one glyph: the `i` has no place of its own
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../cl-app/assets/fonts");
-        let lig = std::fs::read_dir(&dir).unwrap().flatten().find_map(|e| {
-            let data = std::fs::read(e.path()).ok()?;
-            let starts = cl_fonts::char_starts(&data, 0, 48.0, "fi")?;
-            (!starts.iter().any(|s| s.0 == 1)).then_some(starts)
-        });
-        if let Some(starts) = lig {
-            let mut runs = vec![(0, r), (1, None)];
-            graph::runs_on_clusters(&mut runs, &starts);
-            assert_eq!(runs, [(0, r)]);
-        } else {
-            eprintln!("no bundled font with an fi ligature");
+    fn karaoke_keeps_a_see_through_box_even() {
+        if !cl_media::test_tools() {
+            return;
         }
+        let st = TextStyle {
+            text: "Eins zwei drei".into(),
+            size: 40.0,
+            shadow: false,
+            background: Some([255, 255, 255, 128]),
+            karaoke: Some(Karaoke { color: [0, 0, 255, 255], fill: false, words: Vec::new() }),
+            ..Default::default()
+        };
+        let mut p = Project::new("T");
+        (p.settings.width, p.settings.height) = (480, 120);
+        let mut t = Track::new(TrackKind::Text);
+        t.clips.push(Clip::new(ClipContent::Text(st), Time::ZERO, Time::from_secs_f64(1.0)));
+        p.timeline.tracks.push(t);
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("k.mp4");
+        let job = build(&p, &ExportSettings::from_project(&p), &|_| None, &out).unwrap();
+        run(&job, Arc::new(AtomicBool::new(false)), |_| {}).unwrap();
+        let o = cl_media::ffmpeg_command().unwrap().args(["-v", "error", "-ss", "0.5", "-i"]).arg(&out).args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]).output().unwrap();
+        // a row through the box above the letters: one gray from end to end
+        let row: Vec<u8> = (120..360).map(|x| o.stdout[(38 * 480 + x) * 3]).collect();
+        let (min, max) = (*row.iter().min().unwrap(), *row.iter().max().unwrap());
+        assert!(min > 100 && max < 156 && max - min < 6, "{min}..{max}");
+        assert!(o.stdout.chunks(3).any(|c| c[2] > 200 && c[0] < 90), "no word is highlighted");
+    }
+
+    /// A color change between two letters a font joins („fi“ as one glyph) colors the right letter:
+    /// the ligature is off in the export, as in the preview.
+    #[test]
+    fn colors_change_inside_a_ligature() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../cl-app/assets/fonts");
+        let font = dir.join("Pacifico-Regular.ttf");
+        assert!(font.is_file());
+        let mut st = TextStyle { text: "ofice".into(), ..Default::default() };
+        // red from the `f`, back inside the ligature, blue from the `c`
+        st.color_chars(1..2, Some([255, 0, 0, 255]));
+        st.color_chars(3..5, Some([0, 0, 255, 255]));
+        let mut p = Project::new("T");
+        let mut t = Track::new(TrackKind::Text);
+        t.clips.push(Clip::new(ClipContent::Text(st), Time::ZERO, Time::from_secs_f64(1.0)));
+        p.timeline.tracks.push(t);
+        let job = build(&p, &ExportSettings::from_project(&p), &|_| Some((font.clone(), 0)), &dir.join("never-written.mp4")).unwrap();
+        let mut files: Vec<_> = std::fs::read_dir(job.workdir.path()).unwrap().flatten().map(|e| e.path()).filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("text_")).collect();
+        files.sort();
+        assert_eq!(files.iter().map(|f| std::fs::read_to_string(f).unwrap().trim_end().to_string()).collect::<Vec<_>>(), ["ofice", "o", "f", "i", "ce"]);
     }
 
     #[test]

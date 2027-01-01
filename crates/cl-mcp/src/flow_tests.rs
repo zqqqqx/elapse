@@ -1530,3 +1530,26 @@ fn the_flicker_check_reports_progress_and_has_a_limit() {
     look::light(&p, (Time::ZERO, p.duration()), &picture::Fonts::new(), &job).unwrap();
     assert!(job.progress_now() > 0.95, "{}", job.progress_now());
 }
+
+/// Bug: a text in a font Elapse does not have was drawn in another one without a word
+#[test]
+fn missing_fonts_are_named() {
+    let Some(r) = rig() else { return };
+    let s = &r.s;
+    s.share.store(true, std::sync::atomic::Ordering::Relaxed);
+    let v = ok(s, "add_text", json!({ "text": "Hi", "start": 0, "duration": 1, "font_family": "No Such Font" }));
+    assert_eq!(v["missing_fonts"], json!(["No Such Font"]), "{v}");
+    let v = ok(s, "look_at", json!({ "times": [0.5] }));
+    assert_eq!(v["missing_fonts"], json!(["No Such Font"]), "{v}");
+    // not where the text does not show
+    assert!(ok(s, "look_at", json!({ "times": [3.0] })).get("missing_fonts").is_none());
+    let v = ok(s, "render_preview", json!({ "from": 0, "to": 1 }));
+    assert!(v["missing_fonts"] == json!(["No Such Font"]) && v["fonts_note"].as_str().unwrap().contains("Inter"), "{v}");
+    let v = ok(s, "export", json!({ "path": r.dir.path().join("o.mp4") }));
+    assert_eq!(v["missing_fonts"], json!(["No Such Font"]), "{v}");
+    // no font chosen: nothing is missing
+    let v = ok(s, "add_text", json!({ "text": "Hi", "start": 4, "duration": 1 }));
+    assert!(v.get("missing_fonts").is_none(), "{v}");
+    let v = ok(s, "export", json!({ "path": r.dir.path().join("p.mp4"), "from": 3 }));
+    assert!(v.get("missing_fonts").is_none(), "{v}");
+}

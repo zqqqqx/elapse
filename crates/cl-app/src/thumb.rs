@@ -177,29 +177,12 @@ pub fn project(
     p
 }
 
-/// Width and height of a text as in the export (font via `fonts`, otherwise system font)
-fn measure(fonts: &Fonts, st: &TextStyle) -> (f32, f32) {
-    let (data, idx) = font_data(fonts, st.font_family.as_deref());
-    measure_in(&data, idx, st)
-}
-
-/// Font file (content, index) of a family as in the export, otherwise the system font
-pub fn font_data(fonts: &Fonts, family: Option<&str>) -> (Vec<u8>, u32) {
-    let font = family.and_then(|f| fonts.get(f).cloned()).or_else(|| cl_export::default_font().map(|p| (p, 0)));
-    let data = font.as_ref().and_then(|f| std::fs::read(&f.0).ok()).unwrap_or_default();
-    (data, font.map_or(0, |f| f.1))
-}
-
-/// Like [`measure`] with an already read font
-pub fn measure_in(data: &[u8], idx: u32, st: &TextStyle) -> (f32, f32) {
-    let txt = if st.uppercase { st.text.to_uppercase() } else { st.text.clone() };
-    let lines: Vec<&str> = txt.split('\n').collect();
-    let tw = lines
-        .iter()
-        .map(|l| cl_fonts::text_width(data, idx, st.size, l).unwrap_or(st.size * 0.6 * l.chars().count() as f32))
-        .fold(0.0f32, f32::max);
+/// Width and height of a text as in preview and export; `wrap`: longest line in pixels
+pub fn measure(fonts: &Fonts, st: &TextStyle, wrap: f32) -> (f32, f32) {
+    let faces = cl_fonts::text::faces(st.font_family.as_deref().and_then(|f| fonts.get(f)));
+    let l = cl_fonts::text::layout(&faces, &st.shown().0, st.auto_wrap.then_some(wrap / st.size.clamp(1.0, 1000.0)));
     let border = st.outline.map_or(0.0, |o| 2.0 * o.0);
-    (tw + border, st.size * 1.3 * st.line_spacing.max(0.5) * lines.len() as f32 + border)
+    (l.width * st.size + border, st.size * 1.3 * st.line_spacing.max(0.5) * l.lines.len() as f32 + border)
 }
 
 /// Range `t` … `t + 2 frames` of `p` without audio as video in `w`×`h`
@@ -211,7 +194,7 @@ pub fn export_frames(p: &Project, t: Time, (w, h): (u32, u32), fonts: &Fonts, ou
     s.quality = cl_export::Quality::Higher;
     let frame = Time::from_secs_f64(1.0 / p.settings.fps.as_f64());
     s.range = Some((t, t + frame + frame));
-    let resolver = |fam: Option<&str>| fam.and_then(|f| fonts.get(f).cloned()).or_else(|| cl_export::default_font().map(|p| (p, 0)));
+    let resolver = |fam: Option<&str>| fam.and_then(|f| fonts.get(f).cloned());
     let job = cl_export::build(p, &s, &resolver, out).map_err(|e| e.to_string())?;
     cl_export::run(&job, Arc::new(AtomicBool::new(false)), |_| {}).map_err(|e| e.to_string())
 }
@@ -273,7 +256,7 @@ pub fn render(
         }
         _ => None,
     };
-    let p = project(&w.opts, &w.text, &frame, matte.as_deref(), color.as_ref(), &|st| measure(fonts, st));
+    let p = project(&w.opts, &w.text, &frame, matte.as_deref(), color.as_ref(), &|st| measure(fonts, st, f32::INFINITY));
     let video = dir.join(format!("thumb-{}.mp4", std::process::id()));
     let r = export_frames(&p, Time::ZERO, (W, H), fonts, &video).and_then(|_| first_png(&video, out));
     let _ = std::fs::remove_file(&video);

@@ -325,6 +325,10 @@ impl Project {
                 h = fnv(h, json(m).as_bytes());
             }
         }
+        if s.timeline.tracks.iter().flat_map(|t| &t.clips).any(|c| matches!(c.content, ClipContent::Text(_))) {
+            // after 0.31.0 texts are set in another way (default font, box): older renders don't count
+            h = fnv(h, b"text 2");
+        }
         fnv(h, json(&self.project_fonts).as_bytes())
     }
 

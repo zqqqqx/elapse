@@ -453,6 +453,8 @@ pub struct App {
     registered_fonts: HashSet<String>,
     /// egui takes over `set_fonts` only in the next frame. Until then new families stay here.
     pending_fonts: Option<HashSet<String>>,
+    /// Fonts per family for the layout of text clips ([`cl_fonts::text`])
+    text_faces: HashMap<String, Arc<[cl_fonts::text::Face]>>,
     /// Font names for the inspector (sorted, re-read at most every 2 s)
     pub font_names: Option<(Instant, Arc<Vec<String>>)>,
     /// Stereo check (one channel silent?) already started: files, last checked revision
@@ -745,6 +747,7 @@ impl App {
             caption_from_clip: false,
             registered_fonts: HashSet::new(),
             pending_fonts: None,
+            text_faces: HashMap::new(),
             font_names: None,
             silent_warmed: (HashSet::new(), u64::MAX),
             proxy_stats: None,
@@ -1260,44 +1263,28 @@ impl App {
             .get(&egui::FontFamily::Proportional)
             .cloned()
             .unwrap_or_default();
+        // text clips: chosen fonts by their family, the fallbacks by name; the layout says which one draws
         let mut names = HashSet::new();
-        // library + common system fonts for text templates
-        let mut sources: Vec<(String, PathBuf, u32)> = Vec::new();
-        for (family, faces) in lib.families() {
-            if let Some(face) = faces
-                .iter()
-                .min_by_key(|f| (f.info.italic, (f.info.weight as i32 - 400).abs()))
-            {
-                sources.push((family.clone(), face.path.clone(), face.info.index));
-            }
-        }
-        for (fam, file) in [
-            ("Georgia", "georgia.ttf"),
-            ("Impact", "impact.ttf"),
-            ("Arial", "arial.ttf"),
-            ("Segoe UI", "segoeui.ttf"),
-            ("Consolas", "consola.ttf"),
-            ("Comic Sans MS", "comic.ttf"),
-            ("Times New Roman", "times.ttf"),
-        ] {
-            let p = PathBuf::from("C:/Windows/Fonts").join(file);
-            if p.is_file() && !sources.iter().any(|s| s.0 == fam) {
-                sources.push((fam.to_string(), p, 0));
-            }
-        }
-        for (family, path, index) in sources {
-            let Ok(bytes) = std::fs::read(&path) else {
-                continue;
-            };
+        self.text_faces.clear();
+        let mut add = |family: &str, f: &cl_fonts::text::Face| {
             let key = format!("user:{family}");
-            let mut data = egui::FontData::from_owned(bytes);
-            data.index = index;
+            let mut data = egui::FontData::from_static(f.data);
+            data.index = f.index;
             defs.font_data.insert(key.clone(), data.into());
-            let mut chain = vec![key];
-            chain.extend(fallback.iter().cloned());
-            defs.families
-                .insert(egui::FontFamily::Name(family.clone().into()), chain);
-            names.insert(family);
+            let chain = std::iter::once(key).chain(fallback.iter().cloned()).collect();
+            defs.families.insert(egui::FontFamily::Name(family.into()), chain);
+            names.insert(family.to_string());
+        };
+        for f in cl_fonts::text::fallbacks() {
+            add(&f.name, f);
+        }
+        for (family, file) in lib.files() {
+            let faces = cl_fonts::text::faces(Some(&file));
+            // unreadable: the text is drawn in Inter
+            if faces[0].name != cl_fonts::text::INTER {
+                add(&family, &faces[0]);
+                self.text_faces.insert(family, faces.into());
+            }
         }
         drop(lib);
         ctx.set_fonts(defs);
@@ -1322,6 +1309,12 @@ impl App {
             Some(f) if self.registered_fonts.contains(f) => egui::FontFamily::Name(f.into()),
             _ => egui::FontFamily::Proportional,
         }
+    }
+
+    /// Fonts of a text clip as in the export: the chosen one, then the fallbacks
+    pub fn text_faces(&self, family: Option<&str>) -> Arc<[cl_fonts::text::Face]> {
+        static DEFAULT: std::sync::LazyLock<Arc<[cl_fonts::text::Face]>> = std::sync::LazyLock::new(|| cl_fonts::text::faces(None).into());
+        family.and_then(|f| self.text_faces.get(f)).unwrap_or(&DEFAULT).clone()
     }
 
     /// Font file for the export: library, then system fonts.

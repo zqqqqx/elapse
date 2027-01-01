@@ -10,6 +10,10 @@ serde.workspace = true
 thiserror.workspace = true
 ttf-parser = "0.25"
 rustybuzz = "0.20"
+unicode-bidi = "0.3"
+unicode-normalization = "0.1"
+# the emoji fonts of the preview (egui brings them): the export draws with the same files
+epaint_default_fonts = "0.31"
 flate2 = "1"
 
 [dev-dependencies]

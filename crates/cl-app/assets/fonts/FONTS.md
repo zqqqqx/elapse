@@ -35,5 +35,5 @@ License texts: `OFL-1.1.txt` and `LICENSE-Apache-2.0.txt`.
 
 Inter 4.1 from https://github.com/rsms/inter (npm package `inter-ui` 4.1.1), converted from
 WOFF2 to TTF without changes to the outlines; the characters of the private use area (U+E000–F8FF)
-are left out, because the icon font keeps its symbols there. It is the font of the user interface, not one of
-the text template fonts.
+are left out, because the icon font keeps its symbols there. It is the font of the user interface and of
+texts without a chosen font (built in, not in the font list).

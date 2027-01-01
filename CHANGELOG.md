@@ -11,8 +11,16 @@
 
 **Improved**
 - **Touching clips sit flush again.** The timeline no longer draws a small gap between clips that touch. If you want one, set it under Settings → General → Clip gap.
+- **Agents learn about missing fonts.** If a text uses a font Elapse doesn't have, the agent now gets told instead of the text silently appearing in another font.
 
 **Fixed**
+- **Text looks the same in the export as in the preview.** Text without a chosen font was exported in a different font than the preview showed (Segoe UI instead of Inter on Windows), and the box behind text had another size. Font, letter spacing, line breaks, box and emoji now follow the preview. Good to know for existing projects: if you export them again, texts can look a little different than before: those without a chosen font change their font, lines may wrap in other places, boxes are a little smaller or larger, and joined letters or swashes of some handwriting fonts no longer appear.
+- Karaoke on a see-through box: the box is no longer brighter or denser around the highlighted word in the export.
+- Handwriting fonts no longer lose the end of the last letter in the export.
+- A word wider than a whole line is now split in the export too instead of running out of the picture. Words that fit on a line of their own stay whole.
+- In the preview, tall fonts and text with changed line spacing now sit in the middle of their line and inside their box.
+- Arabic letters are now joined in the preview, too. Hebrew and Arabic with emoji, numbers or brackets show the words in the right order there, and accents written as separate characters keep the font of their letter.
+- Agents that use Elapse without its window now have the included fonts such as Anton.
 
 ### Deutsch
 
@@ -20,8 +28,16 @@
 
 **Verbessert**
 - **Aneinanderliegende Clips schließen wieder bündig ab.** Die Zeitleiste zeichnet keine kleine Lücke mehr zwischen Clips, die sich berühren. Wenn du eine möchtest, stellst du sie unter Einstellungen → Allgemein → Clip-Abstand ein.
+- **Agents erfahren von fehlenden Schriften.** Nutzt ein Text eine Schrift, die Elapse nicht hat, bekommt der Agent das jetzt gesagt, statt dass der Text stillschweigend in einer anderen Schrift erscheint.
 
 **Behoben**
+- **Text sieht im Export aus wie in der Vorschau.** Text ohne gewählte Schrift wurde in einer anderen Schrift exportiert, als die Vorschau zeigte (unter Windows Segoe UI statt Inter), und der Kasten hinter Text war anders groß. Schrift, Buchstabenabstand, Zeilenumbruch, Kasten und Emojis richten sich jetzt nach der Vorschau. Gut zu wissen für bestehende Projekte: Exportierst du sie neu, können Texte etwas anders aussehen als bisher: Ohne gewählte Schrift wechselt die Schrift, Zeilen können an anderen Stellen umbrechen, Kästen sind etwas kleiner oder größer, und verbundene Buchstaben oder Schmuckformen mancher Handschriften entfallen.
+- Karaoke auf halbtransparentem Kasten: Der Kasten ist im Export um das markierte Wort nicht mehr heller oder dichter.
+- Handschriften verlieren im Export nicht mehr das Ende des letzten Buchstabens.
+- Ein Wort, das breiter als eine ganze Zeile ist, wird jetzt auch im Export geteilt, statt aus dem Bild zu laufen. Wörter, die in eine eigene Zeile passen, bleiben ganz.
+- In der Vorschau sitzen hohe Schriften und Text mit geändertem Zeilenabstand jetzt mittig in ihrer Zeile und in ihrem Kasten.
+- Arabische Buchstaben sind jetzt auch in der Vorschau verbunden. Hebräisch und Arabisch mit Emojis, Zahlen oder Klammern zeigen die Wörter dort in der richtigen Reihenfolge, und einzeln geschriebene Akzente behalten die Schrift ihres Buchstabens.
+- Agents, die Elapse ohne Fenster nutzen, haben jetzt die mitgelieferten Schriften wie Anton.
 
 ## 0.31.0 – 2026-12-27
 
