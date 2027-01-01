@@ -10,6 +10,22 @@
 **New**
 
 **Improved**
+
+**Fixed**
+
+### Deutsch
+
+**Neu**
+
+**Verbessert**
+
+**Behoben**
+
+## 0.31.1 – 2027-01-02
+
+### English
+
+**Improved**
 - **Touching clips sit flush again.** The timeline no longer draws a small gap between clips that touch. If you want one, set it under Settings → General → Clip gap.
 - **Agents learn about missing fonts.** If a text uses a font Elapse doesn't have, the agent now gets told instead of the text silently appearing in another font.
 
@@ -24,11 +40,9 @@
 
 ### Deutsch
 
-**Neu**
-
 **Verbessert**
 - **Aneinanderliegende Clips schließen wieder bündig ab.** Die Zeitleiste zeichnet keine kleine Lücke mehr zwischen Clips, die sich berühren. Wenn du eine möchtest, stellst du sie unter Einstellungen → Allgemein → Clip-Abstand ein.
-- **Agents erfahren von fehlenden Schriften.** Nutzt ein Text eine Schrift, die Elapse nicht hat, bekommt der Agent das jetzt gesagt, statt dass der Text stillschweigend in einer anderen Schrift erscheint.
+- **Agenten erfahren von fehlenden Schriften.** Nutzt ein Text eine Schrift, die Elapse nicht hat, bekommt der Agent das jetzt gesagt, statt dass der Text stillschweigend in einer anderen Schrift erscheint.
 
 **Behoben**
 - **Text sieht im Export aus wie in der Vorschau.** Text ohne gewählte Schrift wurde in einer anderen Schrift exportiert, als die Vorschau zeigte (unter Windows Segoe UI statt Inter), und der Kasten hinter Text war anders groß. Schrift, Buchstabenabstand, Zeilenumbruch, Kasten und Emojis richten sich jetzt nach der Vorschau. Gut zu wissen für bestehende Projekte: Exportierst du sie neu, können Texte etwas anders aussehen als bisher: Ohne gewählte Schrift wechselt die Schrift, Zeilen können an anderen Stellen umbrechen, Kästen sind etwas kleiner oder größer, und verbundene Buchstaben oder Schmuckformen mancher Handschriften entfallen.
@@ -37,7 +51,7 @@
 - Ein Wort, das breiter als eine ganze Zeile ist, wird jetzt auch im Export geteilt, statt aus dem Bild zu laufen. Wörter, die in eine eigene Zeile passen, bleiben ganz.
 - In der Vorschau sitzen hohe Schriften und Text mit geändertem Zeilenabstand jetzt mittig in ihrer Zeile und in ihrem Kasten.
 - Arabische Buchstaben sind jetzt auch in der Vorschau verbunden. Hebräisch und Arabisch mit Emojis, Zahlen oder Klammern zeigen die Wörter dort in der richtigen Reihenfolge, und einzeln geschriebene Akzente behalten die Schrift ihres Buchstabens.
-- Agents, die Elapse ohne Fenster nutzen, haben jetzt die mitgelieferten Schriften wie Anton.
+- Agenten, die Elapse ohne Fenster nutzen, haben jetzt die mitgelieferten Schriften wie Anton.
 
 ## 0.31.0 – 2026-12-27
 
