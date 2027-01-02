@@ -21,6 +21,22 @@
 
 **Behoben**
 
+## 0.31.2 – 2027-01-02
+
+### English
+
+**Fixed**
+- **Exports with many 4K clips finish.** With dozens of 4K clips the export could run out of memory and fail. Elapse now works through such projects in sections.
+- If an export does fail, the message now names the cause.
+- The sample text for fonts now says Elapse instead of the old name Cutline.
+
+### Deutsch
+
+**Behoben**
+- **Exporte mit vielen 4K-Clips laufen durch.** Bei Dutzenden 4K-Clips konnte dem Export der Arbeitsspeicher ausgehen, dann brach er ab. Elapse rechnet solche Projekte jetzt in Abschnitten.
+- Schlägt ein Export doch fehl, nennt die Meldung jetzt die Ursache.
+- Der Beispieltext für Schriften nennt jetzt Elapse statt des alten Namens Cutline.
+
 ## 0.31.1 – 2027-01-02
 
 ### English
