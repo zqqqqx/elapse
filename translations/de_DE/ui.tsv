@@ -2181,3 +2181,29 @@ Room tone	Raumton
 Agent is moving a clip	Agent verschiebt einen Clip
 Playhead follows the agent	Abspielkopf folgt dem Agenten
 The player shows each change right away, but your own position is lost. The timeline follows either way.	Der Player zeigt jede Änderung sofort, aber deine eigene Position geht verloren. Die Zeitleiste folgt in jedem Fall.
+Ask each time	Jedes Mal fragen
+Agent goes on there	Agent arbeitet dort weiter
+Agent comes along	Agent kommt mit
+Stop the agent	Agent stoppen
+An agent is working here	Hier arbeitet ein Agent
+{} is still working in “{}”. What should happen to the work there?	{} arbeitet noch in „{}“. Was soll mit der Arbeit dort passieren?
+Let it go on here	Hier weiterarbeiten lassen
+It works on in the background, and Elapse saves the project.	Der Agent arbeitet im Hintergrund weiter, und Elapse speichert das Projekt.
+Take it along	Mitnehmen
+It works in the project you open next.	Der Agent arbeitet in dem Projekt, das du als Nächstes öffnest.
+Stop it	Stoppen
+It can change nothing until you ask it to go on.	Der Agent kann nichts mehr ändern, bis du ihn bittest weiterzumachen.
+Do not ask again	Nicht mehr fragen
+Agents are still working – quit anyway?	Agenten arbeiten noch – trotzdem beenden?
+What they have done so far is saved.	Was sie bisher gemacht haben, ist gespeichert.
+An agent has another project open	Ein Agent hat ein anderes Projekt offen
+Agents have {} other projects open	Agenten haben {} andere Projekte offen
+Not saved	Nicht gespeichert
+Agent	Agent
+The agent could not go on in its project: {}	Der Agent konnte in seinem Projekt nicht weiterarbeiten: {}
+An agent is working in this project. Stop it first (top right).	In diesem Projekt arbeitet ein Agent. Stoppe ihn zuerst (oben rechts).
+Agents are working in other projects. Stop them first (top right).	Agenten arbeiten in anderen Projekten. Stoppe sie zuerst (oben rechts).
+Agents may open other projects	Agenten dürfen andere Projekte öffnen
+If you ask for it, the agent opens one of your projects or starts a new one in the background. For that it sees the names of all your projects.	Wenn du es verlangst, öffnet der Agent eines deiner Projekte oder legt im Hintergrund ein neues an. Dafür sieht er die Namen aller deiner Projekte.
+Leaving~project	Verlassen
+What happens when you leave a project an agent is working in.	Was passiert, wenn du ein Projekt verlässt, in dem ein Agent arbeitet.

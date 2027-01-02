@@ -1,8 +1,7 @@
 //! Writes a client named with a `request_id`: after a lost answer it sends the same again and must
 //! not change the project twice.
 //!
-//! One list for all clients: the transport has no sessions, and the client's name is only that of
-//! the one that connected last. An id therefore belongs to the open project, not to a client.
+//! One list for all clients: an id belongs to the project it was used in, not to a client.
 //!
 //! The app keeps the list when it restarts the server ([`crate::Memory`]). It is not saved: after a
 //! restart of the app (or of the headless process) a repeated call is done again.

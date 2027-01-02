@@ -4,7 +4,7 @@
 use serde_json::{json, Value};
 
 /// Sent with `initialize`. Some clients cut it off at 2 KB: keep it below.
-pub const INSTRUCTIONS: &str = "Elapse is a video editor; you edit the project that is open in its window, live, next to the user. \
+pub const INSTRUCTIONS: &str = "Elapse is a video editor; you edit the project that is open in its window, live, next to the user. Other projects: open_project. Topic 'projects' tells how that works, 'window' where the user clicks. \
 Call guide (topic 'start') before the first edit: it explains timeline, tracks and the way to clean cuts.\n\
 Order of work: 1. project_info, list_timeline, list_media. 2. Perceive: overview, get_transcript, find_speakers, find_pauses, find_scenes, look_at. \
 3. Edit: cut_ranges with ALL ranges in one call, then level_speakers, move_clip, animate_clip, set_clip, set_transition, add_text. 4. check_cuts, repair, at most three rounds. \
@@ -21,6 +21,8 @@ pub const TOPICS: &[(&str, &str)] = &[
     ("cutting", CUTTING),
     ("recipes", RECIPES),
     ("ops", OPS),
+    ("projects", PROJECTS),
+    ("window", WINDOW),
 ];
 
 const START: &str = r#"# How Elapse works
@@ -37,6 +39,10 @@ const START: &str = r#"# How Elapse works
 
 **Side by side with the user.** They see every step of yours: timeline and playhead go where you work. If they ask you to work in the background, or say yes when you offer it, call `work_in_background`; their view then stays still. When a result has `user_edited`, they are editing too: leave the clips they touch alone, and offer the background once. If they moved clips, tools that take times refuse until you have read `list_timeline` again. `undo` takes back your own last step and keeps theirs; their Ctrl+Z keeps yours.
 
+**Which project.** You start in the project open in the window; `in_window` in `project_info` tells whether the user sees yours. They may leave it while you work, and you may work in another one: read topic `projects` before you call `open_project`, and when an answer carries `project_changed`.
+
+**Helping the user in the program.** Topic `window` says where things are in Elapse, with the labels in English and German. Read it before you tell the user to click something; never guess a menu.
+
 # Order of work
 
 1. `project_info`, then `list_timeline` and `list_media`. Empty timeline: `import_media`, then `add_media_clip`.
@@ -48,6 +54,62 @@ const START: &str = r#"# How Elapse works
 7. `render_preview` for a last look if you may see pictures. `export` only when the user asked for a file; tell them what is in its `warnings`. `find_flicker` looks for the same dangerous flicker before.
 
 At the end tell the user briefly: what was removed, the new duration, and anything you were not sure about.
+"#;
+
+const PROJECTS: &str = r#"# Several projects
+
+Every agent works in exactly one project at a time. Several agents can work at once, each in its own project or together in one. What the others do in your project shows up like the steps of the user: read `list_timeline` again when your times are refused.
+
+**In the window or not.** `project_info` has `in_window`. `true`: the user sees your project and each of your steps. `false`: it is open in the background. Everything works the same there, and Elapse saves it by itself every few seconds, but the user sees nothing of it: say more about what you did, and offer them to open the project (topic `window`) for a look.
+
+**Starting.** Work in the project you are in, unless the user names another one or asks for a new one.
+- `list_projects` shows all: `in_window` (the user has it open), `yours`, `other_agents` (another agent works in it: ask before you join).
+- `open_project` with `project` (name or path) or `new` (name of a new one). The user's window does not change. Tell them that you work in the background there and how they can look at it.
+- Refused because it is not allowed: the user decides that with a switch (topic `window`). Ask them to switch it on, or to open the project themselves.
+- Refused because it is open in another Elapse window: only the user can close it there.
+
+**When the user leaves your project,** Elapse asks them what happens to you:
+- They let you go on there: nothing changes for you except `in_window`. Go on; you need not ask.
+- They take you along: the next answer has `project_changed` with the old and the new project. Clip ids, times and everything you read belong to the old one. Do not simply continue the old task in the new project. If it is unclear what they want there, ask. To finish the old one, `open_project` with its name.
+- They stop you: every call is refused. End your work and say what is done and what is not. Only if they ask you to go on: `project_info` with `go_on: true`. You are then where you were, or in the window's project.
+
+`project_changed` also comes after Elapse was restarted; check with `project_info` where you are.
+
+**Long work** (transcripts, renders, exports) belongs to the project in which it began, wherever you are by then. A result marked `other_project` is from there.
+
+**At the end** name the project you worked in, and where the user finds it if it was not in the window.
+"#;
+
+const WINDOW: &str = r#"# Where things are in Elapse
+
+For telling the user where to click. Labels are given in both languages of the program; use the one the user writes in, exactly as it stands here. One step at a time, and say what they will see. You cannot click for them, and most things you can do yourself with a tool: do that instead.
+
+**Title bar.** Left: the logo and the house, both lead to the start page (“Back to projects” (German: „Zur Projektübersicht“)), and the menu. Right: the gear “Settings (Ctrl+,)” (German: „Einstellungen (Strg+,)“) and the button for exporting (Ctrl+E). A violet note there says what an agent is doing in the open project.
+
+**The robot with a number** in the title bar, left of the gear: projects that agents have open besides the one in the window. It is only there if there are any. A click lists them with the last action; each has the button “Open” (German: „Öffnen“), which shows the project with the agent still working in it, and a stop symbol (“Stop the agent” (German: „Agent stoppen“)).
+
+**Looking at your project** when it is in the background: click the robot, then “Open” (German: „Öffnen“) beside its name. Or on the start page click its picture; it is marked “Agent” (German: „Agent“). They see all your steps and can undo them with Ctrl+Z.
+
+**The question when leaving** a project you work in, titled “An agent is working here” (German: „Hier arbeitet ein Agent“):
+- “Let it go on here” (German: „Hier weiterarbeiten lassen“): you go on in the background.
+- “Take it along” (German: „Mitnehmen“): you work in the project they open next.
+- “Stop it” (German: „Stoppen“): you can do nothing more until they ask you to go on.
+- With “Do not ask again” (German: „Nicht mehr fragen“) Elapse keeps the answer.
+
+**Settings for agents:** gear, then “MCP interface” (German: „MCP-Schnittstelle“) on the left.
+- “Pictures and transcript for agents” (German: „Bilder und Transkript für Agenten“): lets you see frames and read speech. On by default, but the user may have switched it off.
+- “Agents may open other projects” (German: „Agenten dürfen andere Projekte öffnen“): for `list_projects` and `open_project`.
+- The choice “Leaving” (German: „Verlassen“): the answer kept from the question above; “Ask each time” (German: „Jedes Mal fragen“) brings the question back.
+- “Playhead follows the agent” (German: „Abspielkopf folgt dem Agenten“): whether the player jumps to what you change.
+- “Read only (allow no changes)” (German: „Nur lesen (keine Änderungen erlauben)“): can only be changed while “Enable MCP server” (German: „MCP-Server aktivieren“) is off. Switching that off ends your connection.
+
+**Models for speech and speakers:** gear, then “Models (local AI)” (German: „Modelle (lokale KI)“).
+
+**Going back.** Ctrl+Z, or “Edit history” (German: „Bearbeitungsverlauf“) in the menu: all steps, yours marked as MCP. Older states of the file: “Backups …” (German: „Sicherungen …“) in the menu.
+
+**Missing files:** “Relink media …” (German: „Medien neu verknüpfen …“) in the menu.
+
+**Rename, duplicate or delete a project:** on the start page, the three dots that appear on its picture's title. Renaming and deleting is refused while an agent has the project open.
 "#;
 
 const CUTTING: &str = r#"# Clean cuts

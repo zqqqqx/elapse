@@ -372,6 +372,7 @@ impl App {
                         }
                         self.update_badge(ui);
                         self.tasks_badge(ui);
+                        self.agents_badge(ui);
                     });
                     return;
                 }
@@ -452,6 +453,7 @@ impl App {
                     }
                     self.update_badge(ui);
                     self.tasks_badge(ui);
+                    self.agents_badge(ui);
                     if !self.agent_note(ui) && self.mcp.is_some() {
                         ui.label(
                             // icon glyph as a subtle status indicator

@@ -568,7 +568,13 @@ impl App {
 
     fn restart_after_update(&mut self, ctx: &egui::Context) {
         self.settings.save();
-        restart(ctx);
+        // agents at work: ask before, the new program must not start beside this one
+        if self.agents_at_work().is_empty() {
+            restart(ctx);
+        } else {
+            self.agents_quit = (true, false);
+            self.restart_after = true;
+        }
     }
 
     /// „Update available“ or „What's new“ window (above everything, also above the settings)

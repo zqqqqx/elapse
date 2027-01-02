@@ -29,13 +29,19 @@ Any other client that speaks MCP over HTTP works the same way.
 
 ### Pictures and transcript
 
-An agent usually sends what it reads to an AI service on the internet. That is why **Pictures and transcript for agents** is off at first: the agent then works with pauses, scenes, beats and loudness, which are only numbers. Switch it on to let the agent look at frames and read what is said. Speech is always recognized on your own computer. Names of files, the texts on your timeline and the project itself are visible to a connected client either way.
+An agent usually sends what it reads to an AI service on the internet. With **Pictures and transcript for agents** (Settings → MCP interface) it may look at frames and read what is said; this is on by default once you switch on the MCP server, which itself is off. If you do not want that, switch it off: the agent then works with pauses, scenes, beats and loudness, which are only numbers. Speech is always recognized on your own computer. Names of files, the texts on your timeline and the project itself are visible to a connected client either way.
 
 ### You see what the agent does
 
 While a client is working, a violet playhead marked **Agent** shows where it is and what it is doing, changed clips light up, and a small picture in the player shows what it is looking at. The timeline and your own playhead go there too, so the player shows each change, unless you are scrolling, dragging or playing at that moment. To keep your playhead where it is, switch off **Playhead follows the agent** in Settings → MCP interface. A second after the last action all of it is gone. You steer the agent in its own program and can go on editing; a cut of the agent never lands on a timeline you have changed in the meantime.
 
 **In the background.** Tell the agent in its program to work in the background, and timeline, playhead and player stay where you are; only the marks in the timeline show what it does. The agent offers this by itself when it notices that you are editing too. While you do, your view stays put anyway, Ctrl+Z takes back your own steps and keeps the agent's, and the agent reads the timeline again before it cuts at places you have moved. If both of you changed the same clip, use the history to go back.
+
+**When you open another project.** If you leave a project while an agent is working in it, Elapse asks what should happen: **Let it go on here** (it works on in the background and Elapse saves the project), **Take it along** (it works in the project you open next) or **Stop it**. **Do not ask again** keeps the answer; you change it in Settings → MCP interface. When you open the project again you see the agent's work live and can undo it step by step.
+
+**Several agents at once.** Each connected agent works in one project, and different agents can work in different ones. A robot with a number in the title bar shows how many projects agents have open besides yours; click it to see them, open one or stop its agent. On the start page these projects are marked **Agent**; they cannot be renamed or deleted until the agent is stopped or half an hour has passed without any work. If you quit Elapse while agents work, it asks first. Everything is saved either way.
+
+**Projects by name.** You can tell an agent "cut the project Holiday" or "start a new project". It opens it in the background and leaves your window alone. For that it sees the names of all your projects. To forbid it, switch off **Agents may open other projects** in Settings → MCP interface.
 
 **When an answer gets lost.** An agent can name each change with a `request_id`. If it then repeats the call with the same name, Elapse does not make the change twice but returns the first result. Elapse remembers this until you close it. Work that takes long answers with a job number, which the agent uses to ask for the result.
 
@@ -69,6 +75,7 @@ For scripts and batch work, Elapse can serve one project file directly:
 | `check_cuts`, `render_preview` | Check the cuts and the result: gaps, halved words and clicks first, equal findings together, whole kinds can be left out |
 | `export` | Write the finished video; existing files are not replaced without asking, and it warns about fast flicker |
 | `apply_ops` | Any edit operation the editor itself uses, several at once, all or nothing |
+| `list_projects`, `open_project` | Find a project and work in it, or in a new one, without changing your window |
 | `work_in_background` | Work without moving your timeline, playhead and player |
 | `undo`, `redo`, `history` | Step through the edit history; your own steps are safe from the agent |
 | `job_status`, `cancel_job` | Follow or cancel long work |

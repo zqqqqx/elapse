@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use cl_core::*;
 use eframe::egui;
 
+use crate::agent_rooms::Then;
 use crate::app::App;
 use crate::tasks::TaskDone;
 
@@ -704,11 +705,20 @@ impl App {
             }
             at += b - a;
         }
+        let done = self.i18n.t_num("recap-done", "count", ms.len() as i64);
+        self.new_recap(p, done);
+    }
+
+    pub(crate) fn new_recap(&mut self, p: Project, done: String) {
+        if self.agents_hold() {
+            self.ask_about_agents(Then::Recap(Box::new(p), done));
+            return;
+        }
         if !self.new_project() {
             return;
         }
         self.set_doc(p);
-        self.toast(self.i18n.t_num("recap-done", "count", ms.len() as i64));
+        self.toast(done);
     }
 }
 

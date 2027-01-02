@@ -43,6 +43,11 @@ thread_local! {
     static WITHIN: RefCell<Option<(Arc<AtomicBool>, Arc<AtomicU64>)>> = const { RefCell::new(None) };
 }
 
+/// Was the job this thread works on canceled?
+pub fn cancelled_here() -> bool {
+    WITHIN.with_borrow(|w| w.as_ref().is_some_and(|(c, _)| c.load(Ordering::Relaxed)))
+}
+
 impl Job {
     pub fn new(what: &'static str) -> Self {
         Job {
@@ -226,6 +231,14 @@ impl Jobs {
         }
         job.cancel.store(true, Ordering::Relaxed);
         Ok("canceling")
+    }
+
+    /// Cancel everything that works on the project `doc` ([`cl_core::Document::id`])
+    pub fn cancel_on(&self, doc: u64) {
+        let s = self.0.lock().unwrap();
+        for j in s.jobs.values().chain(&s.writes).filter(|j| j.doc.load(Ordering::Relaxed) == doc) {
+            j.cancel.store(true, Ordering::Relaxed);
+        }
     }
 
     /// `job` changes the project: see [`Self::settle`]

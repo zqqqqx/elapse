@@ -18,6 +18,7 @@ use crate::playcore::{AudioIn, Cmd, Mode, PlayCore, Tick};
 use crate::preview::{Decoder, Job, Starter};
 use crate::record::Recorder;
 use crate::settings::{AppSettings, McpRunning, Section};
+use crate::agent_rooms::Then;
 use crate::theme::{self, icon};
 use crate::{paths, timeline::TimelineState};
 
@@ -369,6 +370,21 @@ pub struct App {
     pub font_scope_project: bool,
     pub mcp: Option<McpRunning>,
     pub mcp_memory: cl_mcp::Memory,
+    /// Agents and the projects they work in (see `agent_rooms.rs`)
+    pub hub: cl_mcp::hub::Hub,
+    pub agent_files: Arc<Mutex<crate::agent_rooms::FileSettings>>,
+    /// Projects open for agents without the window, as of this frame
+    pub agent_rooms: Vec<cl_mcp::hub::RoomInfo>,
+    /// Question what happens to the agents of the project about to be left
+    pub leaving: Option<crate::agent_rooms::Leaving>,
+    /// Its answer, for the leaving that follows
+    pub on_leave: Option<crate::agent_rooms::OnLeave>,
+    /// Question about quitting while agents work: open, answered with yes
+    pub agents_quit: (bool, bool),
+    /// That question is about the restart after an update
+    pub restart_after: bool,
+    /// This frame's close request leads to the start page
+    pub close_held: bool,
     pub agent: crate::agent_live::AgentLive,
     pub player_max: bool,
     pub ui_scale: f32,
@@ -572,9 +588,12 @@ impl App {
         };
         let last_used = crate::quick::load_last_used();
         crate::audio::set_volume(last_used.3);
+        let doc = Arc::new(Mutex::new(Document::new(project.clone())));
+        let mcp_memory = cl_mcp::Memory::default();
+        let (hub, agent_files) = crate::agent_rooms::hub(doc.clone(), &mcp_memory, &cc.egui_ctx);
         let mut app = Self {
             volume: last_used.3,
-            doc: Arc::new(Mutex::new(Document::new(project.clone()))),
+            doc,
             project,
             revision: 0,
             project_epoch: 0,
@@ -679,7 +698,15 @@ impl App {
             last_saved: None,
             font_scope_project: false,
             mcp: None,
-            mcp_memory: Default::default(),
+            mcp_memory,
+            hub,
+            agent_files,
+            agent_rooms: Vec::new(),
+            leaving: None,
+            on_leave: None,
+            agents_quit: (false, false),
+            restart_after: false,
+            close_held: false,
             agent: Default::default(),
             player_max: false,
             export: ExportDialog::default(),
@@ -2536,18 +2563,28 @@ impl App {
     /// at revision 0 again – otherwise a restore would be taken as saved).
     pub fn set_doc(&mut self, proj: Project) {
         *self.doc.lock().unwrap_or_else(|e| e.into_inner()) = Document::new(proj);
+        self.take_doc(self.doc.clone());
+        self.saved_revision = UNSAVED;
+    }
+
+    /// Show `doc` in the editor, also one that was worked on elsewhere.
+    pub(crate) fn take_doc(&mut self, doc: Arc<Mutex<Document>>) {
+        self.doc = doc;
         // views of the old project's open compounds do not belong to this one
         self.compounds.clear_levels();
         self.tasks.next_generation();
         self.drops.list.clear();
         self.revision = u64::MAX;
         self.sync_project();
-        self.saved_revision = UNSAVED;
     }
 
     /// `false`: the old project could not be saved, it stays open.
     pub fn new_project(&mut self) -> bool {
-        if !self.flush_before_leaving() {
+        if self.agents_hold() {
+            self.ask_about_agents(Then::New);
+            return false;
+        }
+        if !self.leave_project() {
             return false;
         }
         self.cancel_load();
@@ -2568,6 +2605,10 @@ impl App {
     pub fn change_projects_dir(&mut self, new: PathBuf) {
         let old = paths::projects_dir();
         if new == old {
+            return;
+        }
+        if !self.hub.rooms().is_empty() {
+            self.settings_error = Some(crate::tr("Agents are working in other projects. Stop them first (top right)."));
             return;
         }
         // save the open project first and release files (running playback keeps them open)
@@ -2687,9 +2728,7 @@ impl App {
     fn release_lock(&mut self) {
         if let Some(l) = self.lock_file.take() {
             // remove only our own lock
-            if std::fs::read_to_string(&l).is_ok_and(|s| s.trim() == std::process::id().to_string()) {
-                let _ = std::fs::remove_file(l);
-            }
+            paths::free_lock(&l);
         }
     }
 
@@ -2698,6 +2737,7 @@ impl App {
     /// own question. If leaving fails, the close goes through as before (`on_exit` rescues the
     /// state), so a close request is never blocked for good.
     fn close_to_home(&mut self, ctx: &egui::Context) {
+        self.close_held = false;
         if !ctx.input(|i| i.viewport().close_requested()) {
             return;
         }
@@ -2706,17 +2746,23 @@ impl App {
             return;
         }
         self.go_home();
-        if self.screen == Screen::Home {
+        if self.screen == Screen::Home || self.leaving.is_some() {
+            self.close_held = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
     }
 
     pub fn go_home(&mut self) {
-        if !self.flush_before_leaving() {
+        if self.agents_hold() {
+            self.ask_about_agents(Then::Home);
+            return;
+        }
+        let left = self.project.clone();
+        if !self.leave_project() {
             return;
         }
         self.cancel_load();
-        crate::applog::project("closed", &self.project, None);
+        crate::applog::project("closed", &left, None);
         // every way back into the editor resets it anyway: free the project's frames, textures and
         // decoder caches right now
         self.reset_editor();
@@ -3906,6 +3952,7 @@ impl eframe::App for App {
         // window close button during an export: ask first
         self.export.guard_close(ctx);
         self.close_to_home(ctx);
+        self.agent_rooms_tick(ctx);
         egui::TopBottomPanel::top("top")
             .exact_height(theme::TITLE_H)
             .frame(
@@ -4120,6 +4167,7 @@ impl eframe::App for App {
         self.cancel_import();
         self.brand_flush();
         let flushed = self.flush_before_leaving();
+        self.close_agent_rooms();
         // let everything waiting be written (save thread) before the program ends
         if !self.saver.wait_idle(Duration::from_secs(60)) {
             eprintln!("Saving on exit takes too long");

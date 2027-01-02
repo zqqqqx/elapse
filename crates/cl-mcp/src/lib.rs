@@ -17,6 +17,7 @@ pub mod activity;
 mod check;
 mod edit;
 mod guide;
+pub mod hub;
 mod jobs;
 mod look;
 mod picture;
@@ -24,9 +25,12 @@ mod requests;
 mod sense;
 mod sound;
 mod tools;
+pub use guide::topic as guide_text;
 pub use tools::remove_half_files;
 #[cfg(test)]
 mod flow_tests;
+#[cfg(test)]
+mod hub_tests;
 #[cfg(test)]
 mod transport_tests;
 
@@ -45,7 +49,7 @@ pub struct McpServer {
     /// Set by the app while no project is open (start screen): write tools refuse then, because
     /// the next project opened replaces what they would change.
     pub closed: Arc<AtomicBool>,
-    /// May pictures and transcript go to the client? Off until the user allows it in the settings:
+    /// May pictures and transcript go to the client? Off until the app says so (a setting):
     /// a client usually passes on what it reads to a language model on the internet.
     pub share: Arc<AtomicBool>,
     /// Folder with the speech models
@@ -63,6 +67,10 @@ pub struct McpServer {
     stop: Arc<AtomicBool>,
     /// Revision and length of the project right after the write of the running call
     wrote: Arc<Mutex<Option<(u64, Time)>>>,
+    /// Several clients in several projects (running app)
+    pub hub: Option<hub::Hub>,
+    /// Where the client of this call sits
+    seat: Option<hub::Seat>,
     /// A call answers after this long at the latest, with a job number if it is not done (tools
     /// with a `wait` of their own: after that and a little more)
     patience: Duration,
@@ -147,6 +155,8 @@ impl McpServer {
             requests: Default::default(),
             stop: Default::default(),
             wrote: Default::default(),
+            hub: None,
+            seat: None,
             patience: Duration::from_secs(10),
             client: Arc::new(Mutex::new("unknown".into())),
         }
@@ -222,7 +232,7 @@ impl McpServer {
                 }))
             }
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({ "tools": tools::list(self.read_only) })),
+            "tools/list" => Ok(json!({ "tools": tools::list(self.read_only, self.seat.is_some()) })),
             "tools/call" => {
                 let name = params.get("name").and_then(Value::as_str).unwrap_or("");
                 let args = params.get("arguments").cloned().unwrap_or(json!({}));
@@ -421,6 +431,7 @@ impl McpServer {
         let (mut len, mut auth, mut origin, mut host) =
             (0usize, String::new(), None::<String>, String::new());
         let (mut complete, mut encoding, mut expects) = (false, None::<String>, false);
+        let mut session = String::new();
         loop {
             let mut h = String::new();
             if head.read_line(&mut h)? == 0 {
@@ -435,6 +446,7 @@ impl McpServer {
                     "content-length" => len = v.trim().parse().unwrap_or(0),
                     "authorization" => auth = v.trim().to_string(),
                     "origin" => origin = Some(v.trim().to_string()),
+                    "mcp-session-id" => session = v.trim().to_string(),
                     "host" => host = v.trim().to_ascii_lowercase(),
                     "transfer-encoding" => encoding = Some(v.trim().to_ascii_lowercase()),
                     "expect" => expects = v.trim().eq_ignore_ascii_case("100-continue"),
@@ -517,15 +529,28 @@ impl McpServer {
         if self.stop.load(Ordering::Relaxed) {
             return reply(&mut out, "503 Service Unavailable", r#"{"error":"stopped"}"#);
         }
-        let answer = |v: Value| {
+        // a new connection gets an id of its own and sends it with every call from then on
+        let begins = |v: &Value| v["method"] == "initialize";
+        let mut given = String::new();
+        let mut answer = |v: Value| {
+            let seated = self.hub.as_ref().map(|h| {
+                let key = if begins(&v) { h.connect() } else { std::mem::take(&mut session) };
+                if begins(&v) {
+                    given = format!("Mcp-Session-Id: {key}\r\n");
+                }
+                let calls = |v: &Value| v["method"] == "tools/call";
+                h.seat(self, &key, calls(&v) || v.as_array().is_some_and(|l| l.iter().any(calls)))
+            });
+            let srv = seated.as_ref().unwrap_or(self);
             let id = v.get("id").cloned().unwrap_or(Value::Null);
             // a panic would close the connection without a word
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.handle(v)))
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| srv.handle(v)))
                 .unwrap_or_else(|_| Some(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32603, "message": "Internal error" } })))
         };
         match serde_json::from_slice::<Value>(&body) {
             Ok(v) => match answer(v) {
-                Some(r) => reply(&mut out, "200 OK", &r.to_string()),
+                // the header goes with the status line
+                Some(r) => reply(&mut out, format!("200 OK\r\n{given}").trim_end(), &r.to_string()),
                 None => write!(
                     out,
                     "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"

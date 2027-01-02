@@ -757,6 +757,11 @@ impl ExportDialog {
         }
     }
 
+    /// Is the question about quitting during an export open?
+    pub fn asks_close(&self) -> bool {
+        self.quit_ask
+    }
+
     /// The close request is the export's: held off with the question open, or quitting confirmed
     pub fn owns_close(&self) -> bool {
         self.quit_ask || self.quit_ok

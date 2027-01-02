@@ -55,7 +55,7 @@ pub struct AgentLive {
 }
 
 /// Own color, also when the user's playhead is violet
-fn color() -> Color32 {
+pub(crate) fn color() -> Color32 {
     let (dark, light) = (Color32::from_rgb(0xA9, 0x8B, 0xFA), Color32::from_rgb(0x74, 0x45, 0xD6));
     if theme::SIGNAL() == dark || theme::SIGNAL() == light {
         return if theme::dark() { Color32::from_rgb(0x4F, 0xC3, 0xD9) } else { Color32::from_rgb(0x0E, 0x7C, 0x93) };
@@ -64,7 +64,7 @@ fn color() -> Color32 {
 }
 
 /// Text of an action, translated
-fn text(e: &Entry) -> String {
+pub(crate) fn text(e: &Entry) -> String {
     let s = match (e.kind, e.removed) {
         (Kind::Cut, Some(t)) => format!("Agent removed {:.1} s", t.as_secs_f64()),
         (k, _) => match k {

@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use cl_core::{AnimRef, Clip, ClipContent, ClipId, Document, EditOp, OpSource, Project, TextStyle, Time, TrackId, TrackKind};
 use eframe::egui::{self, RichText};
 
+use crate::agent_rooms::Then;
 use crate::app::{App, Screen};
 use crate::paths;
 use crate::theme::{self, icon};
@@ -228,7 +229,11 @@ impl App {
         }
     }
 
-    fn new_from_project(&mut self, mut proj: Project) {
+    pub(crate) fn new_from_project(&mut self, mut proj: Project) {
+        if self.agents_hold() {
+            self.ask_about_agents(Then::Template(Box::new(proj)));
+            return;
+        }
         if !self.new_project() {
             return;
         }

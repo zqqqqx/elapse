@@ -70,6 +70,10 @@ pub struct AppSettings {
     pub mcp_share: bool,
     /// The user's playhead goes where an agent works, so the player shows it
     pub mcp_follow: bool,
+    /// MCP clients may open and create projects by themselves
+    pub mcp_open_projects: bool,
+    /// Agents working in a project the user leaves
+    pub mcp_on_leave: crate::agent_rooms::OnLeave,
     /// Recently opened projects (also outside the project folder)
     pub recent: Vec<PathBuf>,
     /// Check GitHub for updates at startup
@@ -176,8 +180,10 @@ impl Default for AppSettings {
             mcp_port: 7316,
             mcp_read_only: false,
             mcp_token: String::new(),
-            mcp_share: false,
+            mcp_share: true,
             mcp_follow: true,
+            mcp_open_projects: true,
+            mcp_on_leave: Default::default(),
             recent: Vec::new(),
             auto_update: true,
             update_popup: true,
@@ -257,13 +263,14 @@ impl AppSettings {
             .ok()
             .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
             .and_then(|v| v["mcp_share"].as_bool())
-            .unwrap_or(false)
+            .unwrap_or_else(|| Self::default().mcp_share)
     }
     pub fn load() -> Self {
         let mut s: AppSettings = paths::read_json_or_quarantine(&Self::path());
         if let Some(name) = crate::legacy::layout_name(&s.layout.name) {
             s.layout.name = name.into();
         }
+        s.share_from_the_start();
         // Migration from phase 1 (separate file for the UI scale)
         if !Self::path().is_file() {
             s.ui_scale = crate::chrome::load_ui_scale();
@@ -294,6 +301,15 @@ impl AppSettings {
     }
     /// Bring values of hand-edited or foreign files into the ranges of the sliders
     /// (otherwise e.g. frame rate 0 in a new project or clips 10^30 s long).
+    /// Before 0.32 agents got pictures and transcript only once switched on. It is on by default now;
+    /// whoever has used the server before (there is a token) keeps what they had.
+    fn share_from_the_start(&mut self) {
+        let old = self.last_version.as_deref().and_then(cl_update::Version::parse) < cl_update::Version::parse("0.32.0");
+        if old && self.mcp_token.is_empty() {
+            self.mcp_share = true;
+        }
+    }
+
     fn sanitize(&mut self) {
         let c = |v: f32, lo: f32, hi: f32, d: f32| if v.is_finite() { v.clamp(lo, hi) } else { d };
         let d = Self::default();
@@ -402,8 +418,6 @@ pub struct McpRunning {
     pub port: u16,
     pub token: String,
     pub read_only: bool,
-    /// `true` while no project is open: the server refuses write tools then
-    pub closed: Arc<AtomicBool>,
     /// `AppSettings::mcp_share`, changes take effect at once
     pub share: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
@@ -479,11 +493,9 @@ impl App {
         srv.generated = Some(paths::generated_dir());
         let share = srv.share.clone();
         share.store(self.settings.mcp_share, Ordering::Relaxed);
-        let ctx = self.ui_ctx.clone();
-        srv.activity.on_change(move || ctx.request_repaint());
-        self.agent.follow(srv.activity.clone());
-        let closed = srv.closed.clone();
-        closed.store(self.screen != crate::app::Screen::Editor, Ordering::Relaxed);
+        srv.hub = Some(self.hub.clone());
+        self.hub.window_closed(self.screen != crate::app::Screen::Editor);
+        self.agent.follow(self.hub.window_activity());
         let stop = Arc::new(AtomicBool::new(false));
         match srv.serve_http_until(self.settings.mcp_port, token.clone(), stop.clone()) {
             Ok((addr, thread)) => {
@@ -497,7 +509,6 @@ impl App {
                     port: addr.port(),
                     token,
                     read_only: self.settings.mcp_read_only,
-                    closed,
                     share,
                     stop,
                     thread: Some(thread),
@@ -512,6 +523,8 @@ impl App {
 
     pub fn stop_mcp(&mut self) {
         self.mcp = None;
+        // nobody can go on with them; one that cannot be saved stays and is tried again
+        self.hub.close_all();
         let _ = std::fs::remove_file(paths::data_dir().join("mcp.json"));
     }
 
@@ -1164,6 +1177,28 @@ impl App {
                         .small()
                         .color(theme::TEXT_DIM()),
                 );
+                widgets::toggle_row(ui, "Agents may open other projects", &mut self.settings.mcp_open_projects);
+                ui.label(
+                    RichText::new(crate::tr("If you ask for it, the agent opens one of your projects or starts a new one in the background. For that it sees the names of all your projects."))
+                        .small()
+                        .color(theme::TEXT_DIM()),
+                );
+                theme::row(ui, "Leaving~project", |ui| {
+                    let all = crate::agent_rooms::OnLeave::ALL;
+                    let cur = self.settings.mcp_on_leave;
+                    egui::ComboBox::from_id_salt("set-mcp-leave")
+                        .selected_text(crate::tr(all.iter().find(|o| o.0 == cur).map_or("", |o| o.1)))
+                        .show_ui(ui, |ui| {
+                            for (o, name) in all {
+                                ui.selectable_value(&mut self.settings.mcp_on_leave, o, crate::tr(name));
+                            }
+                        });
+                });
+                ui.label(
+                    RichText::new(crate::tr("What happens when you leave a project an agent is working in."))
+                        .small()
+                        .color(theme::TEXT_DIM()),
+                );
                 if let Some((port, token, ro)) = running {
                     theme::section(ui, "Connection");
                     theme::row(ui, "Status", |ui| {
@@ -1377,7 +1412,7 @@ mod tests {
             let doc = Arc::new(std::sync::Mutex::new(cl_core::Document::new(cl_core::Project::new("t"))));
             let stop = Arc::new(AtomicBool::new(false));
             let (addr, t) = cl_mcp::McpServer::new(doc, None).serve_http_until(port, "x".into(), stop.clone())?;
-            Ok::<_, std::io::Error>(McpRunning { port: addr.port(), token: "x".into(), read_only: false, closed: Default::default(), share: Default::default(), stop, thread: Some(t) })
+            Ok::<_, std::io::Error>(McpRunning { port: addr.port(), token: "x".into(), read_only: false, share: Default::default(), stop, thread: Some(t) })
         };
         // Restarting on the port just freed must work every time. Seen in CI on Linux: the bind
         // failed five times in a row with AddrInUse while other tests were starting FFmpeg – a
@@ -1477,6 +1512,19 @@ mod tests {
 
     /// Hand-edited, foreign or old files: foreign fields do no harm, missing ones come
     /// from the default, nonsense values land in the allowed range.
+    /// The server is off at first; switched on, agents may see pictures and transcript, except where
+    /// the user had decided otherwise.
+    #[test]
+    fn agents_see_pictures_by_default_but_old_choices_stay() {
+        let d = AppSettings::default();
+        assert!(!d.mcp_enabled && d.mcp_share);
+        for (version, token, share) in [(Some("0.31.1"), "", true), (Some("0.31.1"), "used", false), (Some("0.32.0"), "", false), (Some("0.33.0"), "used", false), (None, "", true)] {
+            let mut s = AppSettings { last_version: version.map(String::from), mcp_token: token.into(), mcp_share: false, ..Default::default() };
+            s.share_from_the_start();
+            assert_eq!(s.mcp_share, share, "{version:?} {token}");
+        }
+    }
+
     #[test]
     fn odd_settings_files_are_sanitized() {
         let mut s: AppSettings = serde_json::from_str(
@@ -1535,8 +1583,10 @@ mod tests {
             s.proxy_h = 1080;
             s.mcp_enabled = true;
             s.mcp_port = 9000;
-            s.mcp_share = true;
+            s.mcp_share = false;
             s.mcp_follow = false;
+            s.mcp_open_projects = false;
+            s.mcp_on_leave = crate::agent_rooms::OnLeave::Stop;
             s.shortcuts.insert("undo".into(), "Q".into());
             s.auto_update = false;
             s.update_popup = false;
@@ -1562,7 +1612,7 @@ mod tests {
         // everything changed can be reset via some section – except what stays on purpose
         let keep = [
             "lang", "recent", "projects_dir", "onboarding_done", "lib_downloads", "proxy_h", "mcp_enabled",
-            "mcp_port", "mcp_share", "mcp_follow", "auto_update", "update_popup", "plugin_states", "import_capcut",
+            "mcp_port", "mcp_share", "mcp_follow", "mcp_open_projects", "mcp_on_leave", "auto_update", "update_popup", "plugin_states", "import_capcut",
         ];
         for (k, v) in base.as_object().unwrap() {
             if *v != def[k] {

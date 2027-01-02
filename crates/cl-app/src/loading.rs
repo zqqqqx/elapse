@@ -19,6 +19,7 @@ use cl_core::{ClipContent, MediaKind, Project};
 use cl_import::{Progress, Status, Step};
 use eframe::egui::{self, vec2, RichText};
 
+use crate::agent_rooms::{OnLeave, Then};
 use crate::app::{App, Screen};
 use crate::theme::{self, icon};
 use crate::widgets;
@@ -406,7 +407,15 @@ impl App {
     /// Put a loaded project into the editor.
     pub fn apply_loaded(&mut self, p: &Path, done: Loaded, t0: Option<Instant>) {
         let s = crate::app::section("load: leave the old project");
-        if !self.flush_before_leaving() {
+        // the same project once more: its agents stay in it
+        if self.project_path.as_deref() == Some(p) && !self.hub.at_work().is_empty() {
+            self.on_leave.get_or_insert(OnLeave::Stay);
+        }
+        if self.agents_hold() {
+            self.ask_about_agents(Then::Opened(p.to_path_buf(), Box::new(done), t0));
+            return;
+        }
+        if !self.leave_project() {
             return;
         }
         self.reset_editor();
@@ -416,9 +425,11 @@ impl App {
         // a compound not rendered yet is no missing file: it renders in the background
         self.missing_open = done.present.iter().any(|(p, ok)| !ok && !cl_core::is_compound_path(p));
         self.presence.set_all(done.present, n);
-        self.set_doc(done.project);
+        if !self.join_agent(p) {
+            self.set_doc(done.project);
+            self.saved_revision = self.revision;
+        }
         crate::applog::project("opened", &self.project, t0);
-        self.saved_revision = self.revision;
         self.project_path = Some(p.to_path_buf());
         drop(s);
         let s = crate::app::section("load: lock and settings");

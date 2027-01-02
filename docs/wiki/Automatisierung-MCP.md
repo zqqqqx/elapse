@@ -29,13 +29,19 @@ Jeder andere Client, der MCP über HTTP spricht, funktioniert genauso.
 
 ### Bilder und Transkript
 
-Ein Agent schickt das, was er liest, meist an einen KI-Dienst im Internet. Deshalb ist **Bilder und Transkript für Agenten** zuerst aus: Der Agent arbeitet dann mit Pausen, Szenen, Beats und Lautstärke, also nur mit Zahlen. Schalte es ein, damit er Einzelbilder ansehen und lesen kann, was gesagt wird. Sprache wird immer auf deinem eigenen Computer erkannt. Dateinamen, die Texte auf deiner Zeitleiste und das Projekt selbst sieht ein verbundener Client in jedem Fall.
+Ein Agent schickt das, was er liest, meist an einen KI-Dienst im Internet. Mit **Bilder und Transkript für Agenten** (Einstellungen → MCP-Schnittstelle) darf er Einzelbilder ansehen und lesen, was gesagt wird; das ist standardmäßig an, sobald du den MCP-Server einschaltest. Der Server selbst ist zunächst aus. Willst du das nicht, schalte es aus: Der Agent arbeitet dann mit Pausen, Szenen, Beats und Lautstärke, also nur mit Zahlen. Sprache wird immer auf deinem eigenen Computer erkannt. Dateinamen, die Texte auf deiner Zeitleiste und das Projekt selbst sieht ein verbundener Client in jedem Fall.
 
 ### Du siehst, was der Agent tut
 
 Solange ein Client arbeitet, zeigt ein violetter Abspielkopf mit der Aufschrift **Agent**, wo er ist und was er tut. Die Zeitleiste und dein eigener Abspielkopf springen mit, damit der Player jede Änderung zeigt, solange du nicht selbst gerade scrollst, ziehst oder abspielst. Soll dein Abspielkopf stehen bleiben, schalte unter Einstellungen → MCP-Schnittstelle **Abspielkopf folgt dem Agenten** aus. Geänderte Clips leuchten auf, und ein kleines Bild im Player zeigt, was er gerade ansieht. Eine Sekunde nach der letzten Aktion ist alles wieder weg. Gesteuert wird der Agent in seinem eigenen Programm, und du kannst weiter schneiden: Ein Schnitt des Agenten landet nie auf einer Zeitleiste, die du inzwischen geändert hast.
 
 **Im Hintergrund.** Sag dem Agenten in seinem Programm, dass er im Hintergrund arbeiten soll, dann bleiben Zeitleiste, Abspielkopf und Player bei dir; nur die Markierungen in der Zeitleiste zeigen, was er tut. Der Agent bietet das von sich aus an, wenn er merkt, dass du auch schneidest. Solange du das tust, bleibt deine Ansicht ohnehin stehen, Strg+Z nimmt deine eigenen Schritte zurück und lässt die des Agenten stehen, und der Agent liest die Zeitleiste neu, bevor er an Stellen schneidet, die du verschoben hast. Habt ihr beide denselben Clip geändert, geh über den Verlauf zurück.
+
+**Wenn du ein anderes Projekt öffnest.** Verlässt du ein Projekt, in dem gerade ein Agent arbeitet, fragt Elapse, was passieren soll: **Hier weiterarbeiten lassen** (er arbeitet im Hintergrund weiter, und Elapse speichert das Projekt), **Mitnehmen** (er arbeitet in dem Projekt, das du als Nächstes öffnest) oder **Stoppen**. Mit **Nicht mehr fragen** merkt sich Elapse die Antwort; ändern kannst du sie unter Einstellungen → MCP-Schnittstelle. Öffnest du das Projekt wieder, siehst du die Arbeit des Agenten live und kannst sie Schritt für Schritt zurücknehmen.
+
+**Mehrere Agenten gleichzeitig.** Jeder verbundene Agent arbeitet in einem Projekt, verschiedene Agenten können in verschiedenen arbeiten. Ein Roboter mit einer Zahl in der Titelleiste zeigt, wie viele Projekte Agenten neben deinem offen haben; ein Klick zeigt sie, mit Öffnen und Stoppen. Auf der Startseite tragen diese Projekte die Markierung **Agent**. Umbenennen und löschen kannst du sie erst, wenn der Agent gestoppt ist oder eine halbe Stunde nichts getan hat. Beendest du Elapse, während Agenten arbeiten, fragt es vorher nach. Gespeichert wird in jedem Fall.
+
+**Projekte beim Namen.** Du kannst einem Agenten sagen „schneide das Projekt Urlaub“ oder „leg ein neues Projekt an“. Er öffnet es im Hintergrund und lässt dein Fenster in Ruhe. Dafür sieht er die Namen aller deiner Projekte. Willst du das nicht, schalte unter Einstellungen → MCP-Schnittstelle **Agenten dürfen andere Projekte öffnen** aus.
 
 **Wenn eine Antwort verloren geht.** Ein Agent kann jeder Änderung mit `request_id` einen Namen geben. Wiederholt er den Aufruf mit demselben Namen, macht Elapse die Änderung nicht zweimal, sondern gibt das erste Ergebnis zurück. Das merkt sich Elapse, bis du es schließt. Arbeiten, die lange dauern, antworten mit einer Auftragsnummer, mit der der Agent nach dem Ergebnis fragt.
 
@@ -69,6 +75,7 @@ Für Skripte und Stapelarbeit kann Elapse direkt eine Projektdatei bereitstellen
 | `check_cuts`, `render_preview` | Schnitte und Ergebnis prüfen: Lücken, halbe Wörter und Klicks zuerst, gleiche Befunde zusammengefasst, ganze Arten lassen sich weglassen |
 | `export` | Das fertige Video schreiben; vorhandene Dateien werden nicht ungefragt ersetzt, vor schnellem Flackern wird gewarnt |
 | `apply_ops` | Jede Bearbeitungsoperation, die der Editor selbst nutzt, auch mehrere auf einmal, alles oder nichts |
+| `list_projects`, `open_project` | Ein Projekt finden und darin oder in einem neuen arbeiten, ohne dein Fenster zu ändern |
 | `work_in_background` | Arbeiten, ohne Zeitleiste, Abspielkopf und Player zu bewegen |
 | `undo`, `redo`, `history` | Durch den Bearbeitungsverlauf gehen; deine eigenen Schritte sind vor dem Agenten sicher |
 | `job_status`, `cancel_job` | Lange Arbeiten verfolgen oder abbrechen |

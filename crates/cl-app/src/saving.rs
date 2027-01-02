@@ -47,7 +47,7 @@ pub fn coalesce(jobs: Vec<Job>) -> Vec<Job> {
     jobs.into_iter().zip(last).filter(|(_, keep)| *keep).map(|(j, _)| j).collect()
 }
 
-fn write(job: &Job) -> Result<(), String> {
+pub(crate) fn write(job: &Job) -> Result<(), String> {
     let json = job.project.to_json();
     match job.kind {
         Kind::Project => {

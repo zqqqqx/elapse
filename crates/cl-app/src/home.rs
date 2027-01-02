@@ -202,7 +202,7 @@ impl HomeState {
 }
 
 /// Cache of the project list: file → (modification time, size, entry)
-type ScanCache = std::sync::Arc<std::sync::Mutex<HashMap<PathBuf, (SystemTime, u64, Entry)>>>;
+pub type ScanCache = std::sync::Arc<std::sync::Mutex<HashMap<PathBuf, (SystemTime, u64, Entry)>>>;
 
 /// Projects in the project folder and recently opened ones: name, length, clips, format. Only
 /// what changed since last time is read (large projects otherwise cost seconds).
@@ -709,6 +709,7 @@ impl App {
                 );
             }
         }
+        self.agent_mark(p, r, path);
     }
 
     fn duplicate_project(&mut self, p: &Path) {
@@ -761,6 +762,9 @@ impl App {
                 keep = false;
             }
             if save && !name.trim().is_empty() {
+                if self.agent_has(&path) {
+                    return;
+                }
                 match rename_project(&path, name.trim()) {
                     Ok(Some(now)) if now != path => self.settings.recent.retain(|r| r != &path),
                     Ok(_) => {}
@@ -782,6 +786,9 @@ impl App {
                 crate::dialog::footer(ui, |ui| {
                     if ui.add(theme::danger("Delete")).clicked() {
                         close = true;
+                        if self.agent_has(&path) {
+                            return;
+                        }
                         // the other window would write the file again at once
                         if paths::lock_held_by_other(&paths::lock_path(&path), std::process::id()) {
                             self.toast_err(paths::OPEN_ELSEWHERE);

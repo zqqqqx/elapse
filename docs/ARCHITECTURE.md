@@ -97,11 +97,18 @@ timeline time), `edit.rs` (where a cut falls, ripple with fades as one undo step
 call answers after 10 s at the latest, with a job number if need be; tools with a `wait` of up to 25 s
 after about 28 s), `requests.rs` (writes named with a `request_id` are done once; the list outlives a
 restart of the server, not of the app), `guide.rs` (what a client is
-told; its op examples are tested against `EditOp`), `activity.rs` (live feed for the app).
+told; its op examples are tested against `EditOp`), `activity.rs` (live feed for the app), `hub.rs`
+(running app: each connection, known by its `Mcp-Session-Id`, works at the window's project or in a
+`Room`, a project open without a window; a call gets a copy of the server with that document).
+
+The files of rooms (list, open, lock, save, backups) belong to the app: `cl-app/agent_rooms.rs`, also the
+question when a project is left and the list of agents. Leaving hands the document to a room, opening the
+project takes the same document back, so agents and undo steps stay.
 
 Rules: the document lock is never held during an analysis or render; every write is one history step
 or nothing, and `expected_revision` refuses it if the project changed; `undo` leaves the user's own
-steps alone. Pictures and transcript need `McpServer::share` (setting `mcp_share`, off by default).
+steps alone. Pictures and transcript need `McpServer::share` (setting `mcp_share`, on by default; the
+server itself is off by default).
 `structuredContent` is always an object and left out when there are pictures, because clients drop one
 or the other. `cl-app/agent_live.rs` draws the feed: playhead, glow, picture and note, only while
 something happens. Resources: `project://current`, `project://timeline`, `elapse://guide`. Prompt: `edit`.

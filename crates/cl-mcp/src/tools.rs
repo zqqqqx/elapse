@@ -3,7 +3,7 @@
 use crate::activity::Kind;
 use crate::edit::{self, Snap};
 use crate::jobs::{Job, MAX_WAIT};
-use crate::{requests, sense, sound};
+use crate::{hub, jobs, requests, sense, sound};
 use crate::{check, guide, look, picture, McpServer, Out, ToolErr, ToolResult};
 use cl_core::*;
 use serde_json::{json, Map, Value};
@@ -116,7 +116,18 @@ pub(crate) const TOOLS: &[Tool] = &[
         kind: Kind::Read,
         schema: || obj(json!({ "topic": { "type": "string", "enum": guide::TOPICS.iter().map(|t| t.0).collect::<Vec<_>>(), "description": "Default: start" } }), &[]),
     },
-    Tool { name: "project_info", description: "Project name, format (resolution, frame rate, aspect ratio), duration, revision, number of tracks/clips, and what you are allowed to do. warning: the footage is portrait and the project landscape, or the other way round.", write: false, kind: Kind::Read, schema: none },
+    Tool { name: "project_info", description: "Project name, format (resolution, frame rate, aspect ratio), duration, revision, number of tracks/clips, and what you are allowed to do. warning: the footage is portrait and the project landscape, or the other way round.", write: false, kind: Kind::Read, schema: || obj(json!({ "go_on": { "type": "boolean", "description": "Only after the user stopped you and then asked you to go on" } }), &[]) },
+    Tool { name: "list_projects", description: "The user's projects with name, path, length and age. in_window: the user has it open and sees it. yours: you work in it. other_agents: another agent works in it.", write: false, kind: Kind::Read, schema: none },
+    Tool {
+        name: "open_project",
+        description: "Work in another project, or in a new one, without changing what the user has open. All tools then work there; it is saved by itself. Only if the user named the project or asked for a new one; guide topic 'projects' first. Answers like project_info.",
+        write: false,
+        kind: Kind::Read,
+        schema: || obj(json!({
+            "project": { "type": "string", "description": "Name or path from list_projects" },
+            "new": { "type": "string", "description": "Instead: name of a new, empty project" }
+        }), &[]),
+    },
     Tool {
         name: "list_timeline",
         description: "Tracks with their clips: ID, label, start/end/duration, source range, and everything that differs from the default (speed, volume, fades, transition, disabled …). compound: true = a compound clip, with its name and the number of clips inside. Long timelines: use from/to.",
@@ -530,10 +541,14 @@ pub(crate) const TOOLS: &[Tool] = &[
     Tool { name: "cancel_job", description: "Cancels a running job.", write: false, kind: Kind::Read, schema: || obj(json!({ "job_id": { "type": "integer" } }), &["job_id"]) },
 ];
 
-pub(crate) fn list(read_only: bool) -> Vec<Value> {
+/// Tools about other projects (see [`crate::hub`])
+const ELSEWHERE: [&str; 2] = ["list_projects", "open_project"];
+
+/// `hub`: in the running app, where a client can change the project
+pub(crate) fn list(read_only: bool, hub: bool) -> Vec<Value> {
     TOOLS
         .iter()
-        .filter(|t| !(read_only && t.write))
+        .filter(|t| !(read_only && t.write) && (hub || !ELSEWHERE.contains(&t.name)))
         .map(|t| {
             let mut schema = (t.schema)();
             if t.write {
@@ -937,6 +952,13 @@ impl McpServer {
 
     fn write<T>(&self, mut d: std::sync::MutexGuard<'_, Document>, label: Option<&str>, f: impl FnOnce(&mut Document, &OpSource) -> cl_core::Result<T>) -> Result<T, ToolErr> {
         self.still_on()?;
+        // the room was given up, or the user stopped the agent
+        if self.closed.load(Ordering::Relaxed) {
+            return err("No project open");
+        }
+        if jobs::cancelled_here() {
+            return err("Canceled");
+        }
         let src = OpSource::Mcp(self.client_name());
         let before = layout(d.project());
         let r = match label {
@@ -1018,6 +1040,32 @@ impl McpServer {
     }
 
     pub(crate) fn call_tool(&self, name: &str, a: &Value) -> ToolResult {
+        if let Some(s) = &self.seat {
+            if s.stopped {
+                if name == "project_info" && flag(a, "go_on", false) {
+                    return s.go_on(self).call_tool(name, &json!({}));
+                }
+                return err("The user stopped you in Elapse. Nothing was done. Stop working and tell them so. Only if they ask you to go on: call project_info with go_on: true.");
+            }
+            if ELSEWHERE.contains(&name) {
+                return self.elsewhere(s, name, a);
+            }
+            if let Some(n) = &s.note {
+                let mut plain = self.clone();
+                if let Some(s) = &mut plain.seat {
+                    s.note = None;
+                }
+                return match plain.call_tool(name, a) {
+                    Ok(mut o) => {
+                        if let Some(v) = o.value.as_object_mut() {
+                            v.insert("project_changed".into(), json!(n));
+                        }
+                        Ok(o)
+                    }
+                    Err(ToolErr(e)) => err(format!("{e} ({n})")),
+                };
+            }
+        }
         let t = Instant::now();
         let mut r = self.call_in_time(name, a);
         let waits = TOOLS.iter().any(|t| t.name == name && (t.schema)()["properties"].get("wait").is_some());
@@ -1109,6 +1157,20 @@ impl McpServer {
             }
             (Some(_), Err(ToolErr(e))) => err(format!("{e} ({OTHER})")),
         }
+    }
+
+    /// Tools about which project the client works in
+    fn elsewhere(&self, seat: &hub::Seat, name: &str, a: &Value) -> ToolResult {
+        if name == "list_projects" {
+            return Ok(seat.list().map_err(ToolErr)?.into());
+        }
+        let srv = match (text(a, "project"), text(a, "new")) {
+            (Some(p), None) => seat.open(self, p),
+            (None, Some(_)) if self.read_only => Err("MCP access is set to read only".into()),
+            (None, Some(n)) if !n.trim().is_empty() => seat.create(self, n.trim()),
+            _ => Err("Pass either 'project' or 'new'".into()),
+        };
+        srv.map_err(ToolErr)?.call_tool("project_info", &json!({}))
     }
 
     fn call_quietly(&self, name: &str, a: &Value) -> ToolResult {
@@ -1225,8 +1287,13 @@ impl McpServer {
                     "allowed": {
                         "edit": !self.read_only && !self.closed.load(Ordering::Relaxed),
                         "pictures_and_transcript": self.share.load(Ordering::Relaxed),
+                        "open_projects": self.seat.as_ref().is_some_and(|s| s.may_open()),
                     },
                 });
+                // without a window the user sees none of it
+                if let Some(s) = &self.seat {
+                    v["in_window"] = json!(s.in_window);
+                }
                 warn(&mut v, main_misfit(p));
                 Ok(v.into())
             }
@@ -1586,6 +1653,7 @@ impl McpServer {
                 self.wrote(&d);
                 Ok(json!({ "redone": shown(&label) }).into())
             }
+            "list_projects" | "open_project" => err("Only in the running app; this one serves a single project"),
             "job_status" => {
                 let id = job_id(a)?;
                 let job = self.jobs.get(id)?;

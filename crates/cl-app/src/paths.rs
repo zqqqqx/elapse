@@ -278,6 +278,13 @@ pub fn lock_path(p: &Path) -> PathBuf {
     PathBuf::from(l)
 }
 
+/// Remove a lock file, if it is our own
+pub fn free_lock(lock: &Path) {
+    if std::fs::read_to_string(lock).is_ok_and(|s| s.trim() == std::process::id().to_string()) {
+        let _ = std::fs::remove_file(lock);
+    }
+}
+
 /// May this window write the project file `target`? Not while another running window holds its
 /// lock, and never the file it was locked out of when opening (its state would be stale).
 pub fn may_write(target: &Path, locked_out: Option<&Path>, me: u32) -> bool {
