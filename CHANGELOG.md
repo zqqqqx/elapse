@@ -21,9 +21,18 @@
 
 **Behoben**
 
-## 0.31.2 – 2027-01-02
+## 0.32.0 – 2027-01-02
 
 ### English
+
+**New**
+- **Agents keep working while you do something else.** If you leave a project an agent is working in, Elapse asks: let it go on there, take it along, or stop it. In the background it works on and Elapse saves the project. Open the project again and you see its work live, with the full history.
+- **Several agents, each in its own project.** The title bar shows how many are working elsewhere; a click lists them, with Open and Stop. On the start page their projects carry the mark "Agent".
+- **Agents open projects themselves.** Ask for it by name, or for a new project, and your window stays as it is. Switch it off under Settings → MCP interface.
+- Agents know how all this works and can tell you where to click in Elapse.
+
+**Improved**
+- **Agents see pictures and transcript by default.** When you switch on the MCP server, "Pictures and transcript for agents" is now on. The agent usually sends them to its AI service on the internet; you can switch it off in the same place. If you have used the server before, your choice stays. The server itself stays off until you switch it on.
 
 **Fixed**
 - **Exports with many 4K clips finish.** With dozens of 4K clips the export could run out of memory and fail. Elapse now works through such projects in sections.
@@ -31,6 +40,15 @@
 - The sample text for fonts now says Elapse instead of the old name Cutline.
 
 ### Deutsch
+
+**Neu**
+- **Agenten arbeiten weiter, während du etwas anderes machst.** Verlässt du ein Projekt, in dem ein Agent arbeitet, fragt Elapse: dort weiterarbeiten lassen, mitnehmen oder stoppen. Im Hintergrund arbeitet er weiter, und Elapse speichert das Projekt. Öffnest du es wieder, siehst du seine Arbeit live, mit dem ganzen Verlauf.
+- **Mehrere Agenten, jeder in seinem Projekt.** Die Titelleiste zeigt, wie viele anderswo arbeiten; ein Klick listet sie auf, mit Öffnen und Stoppen. Auf der Startseite tragen ihre Projekte die Markierung „Agent“.
+- **Agenten öffnen Projekte selbst.** Nenne den Namen oder verlange ein neues Projekt, dein Fenster bleibt dabei, wie es ist. Abschalten kannst du das unter Einstellungen → MCP-Schnittstelle.
+- Agenten wissen, wie das alles funktioniert, und können dir sagen, wo du in Elapse klicken musst.
+
+**Verbessert**
+- **Agenten sehen Bilder und Transkript standardmäßig.** Schaltest du den MCP-Server ein, ist „Bilder und Transkript für Agenten“ jetzt an. Der Agent schickt beides meist an seinen KI-Dienst im Internet; abschalten kannst du es an derselben Stelle. Hast du den Server schon benutzt, bleibt deine Wahl. Der Server selbst bleibt aus, bis du ihn einschaltest.
 
 **Behoben**
 - **Exporte mit vielen 4K-Clips laufen durch.** Bei Dutzenden 4K-Clips konnte dem Export der Arbeitsspeicher ausgehen, dann brach er ab. Elapse rechnet solche Projekte jetzt in Abschnitten.
