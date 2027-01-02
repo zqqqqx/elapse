@@ -18,6 +18,10 @@ pub const MAX_CMD: usize = 24_000;
 pub const MAX_INPUTS: usize = 40;
 /// Up to this many inputs it stays with the single pass as before.
 pub const SINGLE_INPUTS: usize = 150;
+/// At most this much picture (source pixels of all inputs) per FFmpeg: every open input holds decoded
+/// frames until its turn. Measured with 16 threads: 75 bytes per pixel in 8 bit, 120 in 10 bit, so a 4K clip
+/// takes 0.6 to 0.9 GB and 62 of them ran out of memory. This is 40 inputs in 1080p or 10 in 4K, 6 to 9 GB.
+pub const MAX_PIXELS: u64 = 40 * 1920 * 1080;
 /// Hard limit of the Windows command line (characters).
 pub const HARD_CMD: usize = 32_000;
 
@@ -38,6 +42,8 @@ pub struct Unit {
     pub end: Time,
     pub inputs: usize,
     pub chars: usize,
+    /// Source pixels of the picture inputs (memory, see [`MAX_PIXELS`])
+    pub pixels: u64,
     /// Audio (own FFmpeg per section) instead of picture
     pub audio: bool,
 }
@@ -53,12 +59,13 @@ pub(crate) fn units(p: &Project, start: Time, end: Time, video: bool, audio: boo
                 if b <= start || a >= end {
                     continue;
                 }
-                let mut u = Unit { start: a, end: b, inputs: 0, chars: 0, audio: false };
+                let mut u = Unit { start: a, end: b, inputs: 0, chars: 0, pixels: 0, audio: false };
                 for c in g {
                     let ClipContent::Media { media, kind: kind @ (MediaKind::Video | MediaKind::Image) } = &c.content else { continue };
                     let Some(m) = p.media(*media) else { continue };
                     u.inputs += 1;
                     u.chars += input_len(m);
+                    u.pixels += m.width as u64 * m.height as u64;
                     if let Some((mp, _)) = graph::matte_input(c, *kind == MediaKind::Image) {
                         u.inputs += 1;
                         u.chars += mp.len() + 48;
@@ -73,7 +80,7 @@ pub(crate) fn units(p: &Project, start: Time, end: Time, video: bool, audio: boo
     if audio {
         // a reverb tail keeps the input open after the clip end (`audible_clips` takes it in)
         let tail = |c: &Clip| Time::from_secs_f64(cl_fx::audio::reverb_tail(&c.audio));
-        v.extend(graph::audible_clips(p, start, end).map(|(c, m)| Unit { start: c.start, end: c.end() + tail(c), inputs: 1, chars: input_len(m), audio: true }));
+        v.extend(graph::audible_clips(p, start, end).map(|(c, m)| Unit { start: c.start, end: c.end() + tail(c), inputs: 1, chars: input_len(m), pixels: 0, audio: true }));
     }
     v.sort_by_key(|u| (u.start, u.end));
     v
@@ -111,10 +118,12 @@ pub fn grid_step(fps: Rational) -> Time {
 pub struct Limits {
     pub inputs: usize,
     pub chars: usize,
+    /// Soft in [`plan`]: what is visible at the same moment cannot be split
+    pub pixels: u64,
 }
 
 impl Limits {
-    pub const DEFAULT: Limits = Limits { inputs: MAX_INPUTS, chars: MAX_CMD };
+    pub const DEFAULT: Limits = Limits { inputs: MAX_INPUTS, chars: MAX_CMD, pixels: MAX_PIXELS };
 }
 
 /// (inputs, characters) of the units touching `a..b` – per FFmpeg (picture and audio run
@@ -134,9 +143,14 @@ fn cost(units: &[Unit], a: Time, b: Time) -> (usize, usize) {
     (v.0.max(au.0), v.1.max(au.1))
 }
 
+/// Source pixels of the picture units touching `a..b`.
+fn pixels(units: &[Unit], a: Time, b: Time) -> u64 {
+    units.iter().take_while(|u| u.start < b).filter(|u| u.end > a).map(|u| u.pixels).sum()
+}
+
 fn fits(units: &[Unit], a: Time, b: Time, base: usize, lim: Limits) -> bool {
     let (i, c) = cost(units, a, b);
-    i <= lim.inputs && c + base <= lim.chars
+    i <= lim.inputs && c + base <= lim.chars && pixels(units, a, b) <= lim.pixels
 }
 
 /// Does the whole range fit in one pass (one FFmpeg for picture and audio together)?
@@ -146,7 +160,7 @@ pub fn single_pass(units: &[Unit], start: Time, end: Time, base: usize, lim: Lim
         .take_while(|u| u.start < end)
         .filter(|u| u.end > start)
         .fold((0, 0), |(i, c), u| (i + u.inputs, c + u.chars));
-    i <= lim.inputs && c + base <= lim.chars
+    i <= lim.inputs && c + base <= lim.chars && pixels(units, start, end) <= lim.pixels
 }
 
 /// Splits `start..end` into sections that each cost at most `lim` (`base` = characters without
@@ -167,6 +181,8 @@ pub fn plan(units: &[Unit], start: Time, end: Time, step: Time, base: usize, lim
         let first = units.partition_point(|u| u.start < a);
         let back = units[..first].iter().filter(|u| u.end > a).copied();
         let local: Vec<Unit> = back.chain(units[first..].iter().copied()).collect();
+        // more picture at once than the limit: this section takes what its first step needs anyway
+        let lim = Limits { pixels: lim.pixels.max(pixels(&local, a, at(ka + 1).min(end))), ..lim };
         if fits(&local, a, end, base, lim) {
             out.push((a, end));
             return Ok(out);
@@ -255,10 +271,10 @@ mod tests {
     }
 
     fn u(a: f64, b: f64, inputs: usize) -> Unit {
-        Unit { start: s(a), end: s(b), inputs, chars: inputs * 200, audio: false }
+        Unit { start: s(a), end: s(b), inputs, chars: inputs * 200, pixels: 0, audio: false }
     }
 
-    const LIM: Limits = Limits { inputs: 10, chars: 1_000_000 };
+    const LIM: Limits = Limits { inputs: 10, chars: 1_000_000, pixels: 1_000 };
 
     #[test]
     fn grid_hits_frames_microseconds_and_samples() {
@@ -362,13 +378,30 @@ mod tests {
     }
 
     #[test]
+    fn large_pictures_split_before_the_input_count_does() {
+        let big = |a: f64, b: f64| Unit { pixels: 400, ..u(a, b, 1) };
+        // 6 clips in a row: 2 fit at a time; then 4 stacked ones, more than the limit in one moment
+        let mut units: Vec<Unit> = (0..6).map(|i| big(i as f64, i as f64 + 1.0)).collect();
+        units.extend((0..4).map(|_| big(6.0, 7.0)));
+        units.push(big(7.0, 8.0));
+        assert!(!single_pass(&units, s(0.0), s(8.0), 0, LIM));
+        assert!(single_pass(&units, s(0.0), s(2.0), 0, LIM));
+        let p = plan(&units, s(0.0), s(8.0), s(0.05), 0, LIM).unwrap();
+        check(&units, s(0.0), s(8.0), s(0.05), &p, LIM);
+        for (a, b) in &p {
+            let n = pixels(&units, *a, *b);
+            assert!(n <= if *b > s(6.0) { 1_600 } else { LIM.pixels }, "{a:?}..{b:?}: {n}");
+        }
+    }
+
+    #[test]
     fn long_paths_keep_every_section_below_the_limit() {
         // 2500 clips on 4 tracks with 260-character paths: characters limit before inputs
         let mut units = Vec::new();
         for t in 0..4 {
             for i in 0..625 {
                 let a = i as f64 * 2.5 + t as f64 * 0.3;
-                units.push(Unit { start: s(a), end: s(a + 2.5), inputs: 1, chars: 260 + 48, audio: t == 3 });
+                units.push(Unit { start: s(a), end: s(a + 2.5), inputs: 1, chars: 260 + 48, pixels: 0, audio: t == 3 });
             }
         }
         units.sort_by_key(|u| (u.start, u.end));

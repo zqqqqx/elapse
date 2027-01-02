@@ -546,7 +546,10 @@ fn build_with(p: &Project, s: &ExportSettings, fonts: FontResolver, out: &Path, 
     let s = &s.for_target((end - start).as_secs_f64(), graph::audible_clips(p, start, end).next().is_some());
     let units = sections::units(p, start, end, !s.format.audio_only(), wants_audio(s));
     let base = BASE_CHARS + out.as_os_str().len();
-    let one = sections::Limits { inputs: single.max(1), ..sections::Limits::DEFAULT };
+    // lossless intermediate files are huge and encoded twice: there only twice the picture is worth it
+    let heavy = !s.format.audio_only() && (s.format == Format::Gif || copy_unproven(s));
+    let pixels = if heavy { 2 * sections::MAX_PIXELS } else { sections::MAX_PIXELS };
+    let one = sections::Limits { inputs: single.max(1), pixels, ..sections::Limits::DEFAULT };
     let lim = sections::Limits { inputs: section.max(1), ..sections::Limits::DEFAULT };
     if sections::single_pass(&units, start, end, base, one) {
         let job = build_single(p, s, fonts, out, start, end)?;
@@ -565,6 +568,10 @@ fn build_with(p: &Project, s: &ExportSettings, fonts: FontResolver, out: &Path, 
             } else {
                 Err(ExportError::TooManyClips(t))
             }
+        }
+        // split only to save memory, and the drive has no room for the sections: one pass needs none
+        Err(ExportError::NoSpace { .. }) if sections::single_pass(&units, start, end, base, sections::Limits { pixels: u64::MAX, ..one }) => {
+            build_single(p, s, fonts, out, start, end)
         }
         r => r,
     }
@@ -1862,6 +1869,15 @@ fn hold_while(child: &Child, pause: fn(bool) -> bool, cancel: &AtomicBool, done:
     }
 }
 
+/// FFmpeg's error output for the message: the first lines and the last. Out of memory stands first and is
+/// followed by its consequences; a fatal error after many broken frames stands last.
+fn short_log(err: &str) -> String {
+    let lines: Vec<&str> = err.lines().filter(|l| !l.trim().is_empty()).collect();
+    let (head, rest) = lines.split_at(lines.len().min(3));
+    let tail = &rest[rest.len().saturating_sub(4)..];
+    head.iter().chain(tail).copied().collect::<Vec<_>>().join(" | ")
+}
+
 /// Starts FFmpeg in the job's work folder; on success returns the error output (log).
 /// `secs` = expected length (progress).
 fn run_ffmpeg(job: &Job, args: &[String], secs: f64, cancel: &AtomicBool, progress: &mut dyn FnMut(f32)) -> Result<String> {
@@ -1919,9 +1935,7 @@ fn run_ffmpeg(job: &Job, args: &[String], secs: f64, cancel: &AtomicBool, progre
                 return run_ffmpeg(job, &plain, secs, cancel, progress);
             }
         }
-        return Err(ExportError::Ffmpeg(
-            err.lines().rev().take(4).collect::<Vec<_>>().join(" | "),
-        ));
+        return Err(ExportError::Ffmpeg(short_log(&err)));
     }
     progress(1.0);
     Ok(err)
@@ -5622,6 +5636,61 @@ mod tests {
         p.media.push(m);
         p.timeline.tracks.push(t);
         p
+    }
+
+    /// Sentry CUTLINE-G: 62 clips in 4K in one FFmpeg ran out of memory, and the report had lost the cause.
+    #[test]
+    fn many_4k_clips_are_split_and_errors_keep_their_cause() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.mp4");
+        std::fs::write(&path, b"x").unwrap();
+        let project = |n: usize, (width, height): (u32, u32)| {
+            let m = MediaRef { id: MediaId::new(), path: path.clone(), kind: MediaKind::Video, duration: Time::from_secs_f64(5.0), width, height, fps: Some(Rational::new(60, 1)), has_audio: false, audio_streams: 0, video_codec: None, audio_codec: None, has_alpha: false };
+            let mut p = Project::new("4K");
+            let mut t = Track::new(TrackKind::Video);
+            t.clips.extend((0..n).map(|i| Clip::new(ClipContent::Media { media: m.id, kind: MediaKind::Video }, Time::from_secs_f64(0.5 * i as f64), Time::from_secs_f64(0.5))));
+            p.media.push(m);
+            p.timeline.tracks.push(t);
+            p
+        };
+        let job = |p: &Project| build(p, &ExportSettings { width: 320, height: 180, ..ExportSettings::from_project(p) }, &no_fonts, &dir.path().join("x.mp4")).unwrap();
+        let split = job(&project(62, (3840, 2160)));
+        assert!(split.sections() >= 6, "{}", split.sections());
+        for run in split.section_args() {
+            assert!(run.iter().filter(|a| *a == "-i").count() <= 10);
+        }
+        assert_eq!(job(&project(10, (3840, 2160))).sections(), 0);
+        assert_eq!(job(&project(40, (1920, 1080))).sections(), 0);
+
+        let log = "x264 [error]: malloc of size 44329344 failed\n\nb\nc\nd\ne\nf\ng\nh\n";
+        assert_eq!(short_log(log), "x264 [error]: malloc of size 44329344 failed | b | c | e | f | g | h");
+        assert_eq!(short_log("a\nb\nc\nd\n"), "a | b | c | d");
+    }
+
+    /// Real 4K export for a run under a memory cap: `ELAPSE_MEM_CLIP=<4K file of 3 s or more>`,
+    /// with `ELAPSE_MEM_SINGLE` in one pass as before 0.31.2
+    #[test]
+    #[ignore = "needs a 4K file and minutes of encoding"]
+    fn many_4k_clips_export_for_real() {
+        let m = cl_media::probe(Path::new(&std::env::var("ELAPSE_MEM_CLIP").unwrap())).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = Project::new("4K");
+        (p.settings.width, p.settings.height, p.settings.fps) = (3840, 2160, Rational::new(60, 1));
+        let mut t = Track::new(TrackKind::Video);
+        for i in 0..24 {
+            let mut c = Clip::new(ClipContent::Media { media: m.id, kind: MediaKind::Video }, Time::from_secs_f64(0.8 * i as f64), Time::from_secs_f64(0.8));
+            c.source_in = Time::from_secs_f64(0.6);
+            t.clips.push(c);
+        }
+        p.media.push(m);
+        p.timeline.tracks.push(t);
+        let out = dir.path().join("x.mp4");
+        // 1080p output: the encoder's own memory stays small
+        let s = ExportSettings { width: 1920, height: 1080, ..ExportSettings::from_project(&p) };
+        let job = if std::env::var_os("ELAPSE_MEM_SINGLE").is_some() { build_single(&p, &s, &no_fonts, &out, Time::ZERO, p.duration()) } else { build(&p, &s, &no_fonts, &out) }.unwrap();
+        eprintln!("sections: {}", job.sections());
+        run(&job, Arc::new(AtomicBool::new(false)), |_| {}).unwrap();
+        assert!((cl_media::probe(&out).unwrap().duration.as_secs_f64() - 19.2).abs() < 0.05);
     }
 
     /// Target size: two passes hit 85–100 % of the size; the log lives in the job's work folder
